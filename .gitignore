@@ -1,0 +1,9 @@
+.venv/
+target/
+.agent-backups/
+test-buddy-files/
+__pycache__/
+*.apk
+.env
+.idea/
+.vscode/

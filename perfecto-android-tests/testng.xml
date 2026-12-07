@@ -1,0 +1,27 @@
+<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+<!-- parallel="tests" + thread-count runs each <test> block on its own device at the same time -->
+<suite name="My Demo App - Perfecto Android" parallel="tests" thread-count="2">
+
+    <test name="Android - any free device">
+        <!-- Leave model empty to let Perfecto pick any available Android phone -->
+        <parameter name="model" value=""/>
+        <classes>
+            <class name="com.example.tests.LoginTest"/>
+            <class name="com.example.tests.CartTest"/>
+            <class name="com.example.tests.CheckoutTest"/>
+            <class name="com.example.tests.SortTest"/>
+            <class name="com.example.tests.CheckoutValidationTest"/>
+        </classes>
+    </test>
+
+    <!-- Uncomment to also run on a specific phone in parallel
+    <test name="Android - Galaxy S24">
+        <parameter name="model" value="Galaxy S24"/>
+        <classes>
+            <class name="com.example.tests.LoginTest"/>
+            <class name="com.example.tests.CartTest"/>
+            <class name="com.example.tests.CheckoutTest"/>
+        </classes>
+    </test>
+    -->
+</suite>
