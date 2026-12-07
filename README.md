@@ -1,4 +1,4 @@
-# Test Buddy: AI helpers for Android test automation (Appium + Perfecto)
+# Test Buddy: AI helpers for Android test automation (Appium + TestNG)
 
 A practice kit for Android mobile test automation, plus two helpers that write the test code for you.
 
