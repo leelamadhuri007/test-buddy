@@ -4,18 +4,18 @@ A practice kit for Android mobile test automation, plus two helpers that write t
 
 | Folder | What it is |
 |---|---|
-| [`perfecto-android-tests`](perfecto-android-tests) | Java 17 + Maven + Appium + TestNG tests (Page Object Model) for the Sauce Labs **My Demo App**. Runs on a free local Android emulator, or on the Perfecto device cloud. |
-| [`perfecto-test-agent`](perfecto-test-agent) | Helpers that turn a plain-English test idea into Java test code for that project. |
+| [`android-tests`](android-tests) | Java 17 + Maven + Appium + TestNG tests (Page Object Model) for the Sauce Labs **My Demo App**. Runs on a free local Android emulator, or on the Perfecto device cloud. |
+| [`test-agent`](test-agent) | Helpers that turn a plain-English test idea into Java test code for that project. |
 
 ## The two helpers
 
 - **Test Buddy** (`test_buddy.py`): free. You copy the request into the free claude.ai chat and copy the
   answer back. It checks that the code compiles before it saves anything. See
-  [TEST-BUDDY.md](perfecto-test-agent/TEST-BUDDY.md).
+  [TEST-BUDDY.md](test-agent/TEST-BUDDY.md).
 - **Agent** (`agent.py`): fully automatic, through the Claude API (needs a Claude Console account with
-  credits). See [perfecto-test-agent/README.md](perfecto-test-agent/README.md).
+  credits). See [test-agent/README.md](test-agent/README.md).
 
-- **GitHub Copilot** (no Claude needed): `perfecto-android-tests/.github/copilot-instructions.md` gives
+- **GitHub Copilot** (no Claude needed): `android-tests/.github/copilot-instructions.md` gives
   Copilot the same rules, and `.github/prompts/new-test.prompt.md` adds a `/new-test` command in VS Code.
   Use Copilot Chat in Agent mode.
 
@@ -27,11 +27,11 @@ The helpers only change test code (`src/test/java/` and `testng.xml`) and back u
    `uiautomator2` driver.
 2. Download the demo app `mda-2.3.0-27.apk` from
    https://github.com/saucelabs/my-demo-app-android/releases and set its path in
-   `perfecto-android-tests/src/test/resources/config.properties` (`localApp=`).
-3. Start an Android emulator and `appium`, then in `perfecto-android-tests` run `mvn test`.
+   `android-tests/src/test/resources/config.properties` (`localApp=`).
+3. Start an Android emulator and `appium`, then in `android-tests` run `mvn test`.
 4. Write a new test with Test Buddy:
    ```powershell
-   cd perfecto-test-agent
+   cd test-agent
    py -3.12 -m venv .venv
    .\.venv\Scripts\python.exe test_buddy.py "add 2 products to the cart and check the cart badge shows 2"
    ```

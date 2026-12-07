@@ -24,7 +24,7 @@ import anthropic
 from anthropic import beta_tool
 
 MODEL = "claude-opus-5-5"
-DEFAULT_PROJECT = Path(__file__).resolve().parent.parent / "perfecto-android-tests"
+DEFAULT_PROJECT = Path(__file__).resolve().parent.parent / "android-tests"
 
 # What the agent may change. Everything else in the project is read-only to it.
 WRITABLE_PREFIXES = ("src/test/java/",)

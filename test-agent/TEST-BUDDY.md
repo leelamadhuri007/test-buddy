@@ -1,6 +1,6 @@
 # Test Buddy: free test helper (no API key, no credits)
 
-`test_buddy.py` writes test code for the `perfecto-android-tests` project using the **free Claude chat at
+`test_buddy.py` writes test code for the `android-tests` project using the **free Claude chat at
 claude.ai**. You carry the text between the helper and the chat with copy and paste. It costs nothing; you only
 need a free claude.ai account.
 
@@ -21,8 +21,8 @@ Keep the two folders side by side, like this:
 
 ```
 some-folder\
-    perfecto-test-agent\      <- this folder (the helper)
-    perfecto-android-tests\   <- the test project
+    test-agent\      <- this folder (the helper)
+    android-tests\   <- the test project
 ```
 
 ## How to use it
@@ -45,7 +45,7 @@ Then follow what it prints:
 5. The helper **compiles the code in a scratch copy**, then shows you what will change.
    - If it doesn't compile, it copies a "please fix these errors" message for you. Paste it into the **same**
      chat, copy the new answer, and press Enter again (up to 3 times).
-6. Type **y** to save. Your original files are backed up in `perfecto-android-tests\.agent-backups\` first.
+6. Type **y** to save. Your original files are backed up in `android-tests\.agent-backups\` first.
 7. Run the new test with the `mvn test -Dtest=...` command from the summary.
 
 Options:

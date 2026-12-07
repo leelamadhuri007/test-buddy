@@ -28,7 +28,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_PROJECT = Path(__file__).resolve().parent.parent / "perfecto-android-tests"
+DEFAULT_PROJECT = Path(__file__).resolve().parent.parent / "android-tests"
 WORK_DIR = Path(__file__).resolve().parent / "test-buddy-files"  # prompt.txt / answer.txt live here
 CHAT_URL = "https://claude.ai/new"
 MAX_FIX_ROUNDS = 3

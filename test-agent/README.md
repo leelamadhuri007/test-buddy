@@ -1,7 +1,7 @@
 # Perfecto test agent
 
 Type a test action in plain English. The agent reads your Perfecto test project
-(`..\perfecto-android-tests`), writes the Java Appium/TestNG code for it (test method, page-object methods,
+(`..\android-tests`), writes the Java Appium/TestNG code for it (test method, page-object methods,
 test data, `testng.xml` entry), compiles it with Maven, fixes any compile errors, then shows you the code.
 
 It uses Claude Opus 5.5 through the Claude API. The agent loop runs on your PC because it reads and writes
@@ -54,9 +54,9 @@ Then run the new test on Perfecto from the test project, using the command the a
 ## What it can and can't change
 - It writes only `.java` files under `src/test/java/` and `testng.xml`.
   `pom.xml`, `config.properties` and the `base/` package (the Perfecto connection) are read-only to it.
-- Before it overwrites a file, the original is saved in `perfecto-android-tests\.agent-backups\<date-time>\`.
+- Before it overwrites a file, the original is saved in `android-tests\.agent-backups\<date-time>\`.
 - It only compiles. It never runs tests on Perfecto or uses your Perfecto token.
-- It uses element IDs from `perfecto-android-tests\app-elements.md` and the existing page classes. For an
+- It uses element IDs from `android-tests\app-elements.md` and the existing page classes. For an
   element that isn't listed there, it writes a `TODO_findWithAppiumInspector` placeholder and tells you, instead
   of guessing. When you test a different app, replace `app-elements.md` with that app's screens and IDs.
 
