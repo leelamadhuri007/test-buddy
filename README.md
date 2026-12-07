@@ -48,4 +48,4 @@ Details are in each folder's README.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Proprietary. All rights reserved. See [LICENSE](LICENSE). Do not copy or share without written permission.
