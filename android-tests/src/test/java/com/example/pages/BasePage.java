@@ -57,6 +57,50 @@ public abstract class BasePage {
         return waitFor(locator).getText();
     }
 
+    /** Text of the n-th element matching the locator (0 = first), waiting until there are enough of them. */
+    protected String textOf(By locator, int index) {
+        return wait.until(d -> {
+            java.util.List<WebElement> all = d.findElements(locator);
+            return all.size() > index ? all.get(index).getText() : null;
+        });
+    }
+
+    /** Waits until the element shows exactly this text; false if it doesn't within the wait time. */
+    protected boolean hasText(By locator, String expected) {
+        try {
+            return wait.until(d -> {
+                try {
+                    return expected.equals(d.findElement(locator).getText());
+                } catch (Exception e) {
+                    return false; // not there yet, or replaced while the screen changes
+                }
+            });
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Waits until the element exists and no longer shows this text (the previous screen has gone). */
+    protected void waitUntilTextIsNot(By locator, String oldText) {
+        wait.until(d -> {
+            try {
+                return !oldText.equals(d.findElement(locator).getText());
+            } catch (Exception e) {
+                return false;
+            }
+        });
+    }
+
+    /** A price or amount shown in the app as a number: "$ 49.99" becomes 49.99. */
+    protected static double amount(String shownText) {
+        return Double.parseDouble(shownText.replaceAll("[^0-9.]", ""));
+    }
+
+    /** The first whole number in a text: "1 Items" becomes 1. */
+    protected static int number(String shownText) {
+        return Integer.parseInt(shownText.replaceAll("\\D+", " ").trim().split(" ")[0]);
+    }
+
     protected boolean isShown(By locator) {
         try {
             new WebDriverWait(driver, Duration.ofSeconds(5))

@@ -68,6 +68,12 @@ public class CatalogPage extends BasePage {
         return Double.parseDouble(text.replaceAll("[^0-9.]", ""));
     }
 
+    /** Sorts by price (high to low) and opens the first product: the most expensive one. */
+    public ProductPage openMostExpensiveProduct() {
+        sortByPriceHighToLow();
+        return openProduct(0);
+    }
+
     /** The prices of all products currently visible on screen, top to bottom, as numbers. */
     public List<Double> visibleProductPrices() {
         waitFor(productPrices);

@@ -49,6 +49,11 @@ public class LoginPage extends BasePage {
         return this;
     }
 
+    /** True while the Login screen is still showing, e.g. after a login that should have been refused. */
+    public boolean isStillShown() {
+        return isShown(title);
+    }
+
     /** The text currently in the Username field. */
     public String usernameText() {
         return textOf(usernameField);

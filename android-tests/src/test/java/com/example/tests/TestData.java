@@ -5,6 +5,7 @@ final class TestData {
     static final String VALID_USER    = "bod@example.com";
     static final String LOCKED_USER   = "alice@example.com";
     static final String DEMO_PASSWORD = "10203040";
+    static final String WRONG_PASSWORD = "not-the-password"; // any value that is not DEMO_PASSWORD
 
     // Made-up shipping details and a standard test card number. The demo app never charges anything.
     static final String FULL_NAME = "Test User";

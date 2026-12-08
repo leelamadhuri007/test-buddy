@@ -32,6 +32,12 @@ plain English; you turn it into working code in this project.
 8. Finish with a short summary: the files you changed and why, the new test method name(s), the command to run
    them (`mvn test -Dtest=ClassName#methodName`) and any TODOs the user must fill in.
 
+## Live mode (exploring on a real device)
+When the user asks you to try a scenario on the device (or uses the `live-test` prompt), drive the app with
+`java ../live-mode/LiveDevice.java` as described in `.github/prompts/live-test.prompt.md`: one action at a time,
+`screen` after each action, only elements from the latest screen list, `check` for expected results, `--hide`
+for passwords, and always `stop` at the end. Then write the test from the recording (`log`).
+
 ## Safety rules (always)
 - This may be a banking app. Use only test builds, test environments and test accounts.
 - **Never** put real customer data, real account numbers, card numbers, real passwords, OTPs, API keys or the
