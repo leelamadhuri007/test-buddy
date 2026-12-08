@@ -1,0 +1,149 @@
+# Test Buddy live mode
+
+Give the AI a scenario in plain English. It drives the app on a real device (local emulator or Perfecto) one
+action at a time, looks at each screen, checks the expected results, and records every action with the locator
+that worked. At the end it writes the test code from that recording, so there are no guessed locators.
+
+```
+You: "locked-out user sees an error on the login screen"
+  -> AI: start -> screen -> tap 5 -> screen -> type 8 alice@example.com -> type --hide 10 ...
+         -> tap 11 -> screen -> check 11 "Sorry this user has been locked out." -> stop
+  -> AI: reads the recording and writes the test in your project's style, then compiles it
+```
+
+If the app does not behave as the scenario says, the failed check stays in the recording and the AI reports it as
+a finding. (On the practice app, live mode found that a wrong password logs the user in.)
+
+## What it is
+`LiveDevice.java` is one Java file with no libraries. It talks to Appium (local) or Perfecto over the standard
+WebDriver protocol. Run it straight from source with Java 17 or newer; no Maven needed:
+
+```powershell
+java live-mode/LiveDevice.java help
+```
+
+| Command | What it does |
+|---|---|
+| `start` | Opens the app on the device (settings from `live.properties`) |
+| `screen` | Lists the elements on screen, numbered, with a working locator for each; saves a screenshot |
+| `tap <n or locator>` | Taps element `n` from the last list, or a locator such as `id=loginBtn` |
+| `type [--hide] <n or locator> <text>` | Types text. `--hide`: the text is not shown or recorded (passwords, PINs) |
+| `check <n or locator> [expected text]` | Checks the element is shown, and its text if given. Recorded as ok or FAIL |
+| `scroll <text>` | Scrolls until that text is visible |
+| `back`, `hide-keyboard` | Android Back, hide the keyboard |
+| `note <text>` | Adds a note (the scenario, a finding) to the recording |
+| `log` | Shows the recording |
+| `stop` | Closes the session and frees the device, then writes the code (below). Always run it at the end |
+| `code [--no-open]` | Writes the code from the recording again (for example after editing nothing but wanting it re-opened) |
+
+Locators: `id=...`, `text=...`, `textcontains=...`, `desc=...` (content-desc), `xpath=...`. Add `|2` for the
+second match (`id=titleTV|2`).
+
+Everything is saved in `live-mode/live-session/`: `actions.md` (the recording), `screens/NN.png` and `NN.xml`
+for each `screen`. The previous session is kept as `actions-previous.md` and `screens-previous/`. This folder
+and `live.properties` are not committed.
+
+## Getting the code (opens in Notepad)
+When the session stops, live mode writes the code into `live-mode/live-session/` and opens **`PASTE-ME.txt`** in
+Notepad (on a Mac or Linux: your default text editor).
+
+### Cucumber: a complete package you can paste and run
+`PASTE-ME.txt` holds every file below, each under a `===== FILE: <path> =====` header that says where it goes.
+The same files are also in `live-session/cucumber/`, ready to copy into your project's `src/` folder.
+
+| File | What it is |
+|---|---|
+| `src/test/resources/features/recorded/<name>.feature` | The steps as a **Scenario Outline**: every value is a `<placeholder>`, the values are in **Examples** with a `tcId` column. Add rows to run the same steps with other data. |
+| `src/test/java/recorded/Elements.java` | Every element the feature uses, by name, with the locator that worked on the device. Add more here. |
+| `src/test/java/recorded/MobileActions.java` | Reusable actions and checks for any screen: tap, type, textOf, amountOf, countOf, verifyText, verifyAmount, verifyShown, verifyNotShown, scrollToText, pressBack, hideKeyboardIfShown, isShown. They wait and retry while a screen changes. |
+| `src/test/java/recorded/RecordedSteps.java` | Generic step definitions that work for any element in `Elements`: `I tap "<element>"`, `I enter "<value>" in "<element>"`, `I enter the test password in "<element>"`, `I see "<text>" in "<element>"`, `I see "<element>" is shown` / `is not shown`, `I see the amount <n> in "<element>"`, `I scroll to "<text>"`, `I press Back`, `I hide the keyboard`. |
+| `src/test/java/recorded/Hooks.java` | Opens the app before each `@recorded` scenario (local emulator or Perfecto), takes a screenshot on failure, closes it after. |
+| `src/test/java/recorded/RunRecordedTest.java` | The TestNG runner for the `@recorded` features; writes `target/cucumber-recorded.html`. |
+| `pom-dependencies.xml` | The dependencies to add to your `pom.xml` (skip the ones you already have; keep your own Cucumber version). |
+| `HOW-TO-RUN.md` | These steps. |
+
+Run it (local emulator, Appium running):
+
+```powershell
+$env:TEST_PASSWORD = "<the test account's password>"
+mvn test "-Dtest=RunRecordedTest" "-Dapp=C:/path/to/app.apk"
+```
+
+On Perfecto: set `PERFECTO_TOKEN` in your own terminal and add `-Dtarget=perfecto -DcloudName=<cloud> -Dapp=<repository app>`.
+The password and the token are read from environment variables and never written in any file.
+
+Everything is in its own `recorded` package, so it does not clash with the project's own steps. If your
+project already has a step with the same wording, Cucumber reports a duplicate: keep yours and delete that
+one from `RecordedSteps.java`. Tested: the generated package ran all 21 steps of the login + most expensive
+product scenario on the emulator (Cucumber 8.1.0, TestNG).
+
+### Plain Java (TestNG)
+- **`RecordedTest.java`**:
+- a **Java test** (Appium + TestNG) with nothing hard-coded in the test method:
+  - **TEST DATA**: every typed value and expected text is a named constant (`NAME_ET_VALUE`, `EXPECTED_CART_TV`);
+    text typed with `--hide` is read from the `TEST_PASSWORD` environment variable, never written in the file;
+  - **LOCATORS**: every element as a named constant (`LOGIN_BTN = id("loginBtn")`), exactly as it worked on the
+    device;
+  - the **test method** only calls reusable actions with those names: `tap(LOGIN_BTN)`,
+    `type(NAME_ET, NAME_ET_VALUE)`, `verifyText(CART_TV, EXPECTED_CART_TV)`;
+  - **REUSABLE ACTIONS** that work on any screen, for any other validation: `tap`, `type`, `textOf`, `amountOf`,
+    `countOf`, `isShown`, `verifyText`, `verifyAmount`, `verifyShown`, `verifyNotShown`, `scrollToText`,
+    `pressBack`, `hideKeyboardIfShown` (each also takes a match number, e.g. `tap(PRODUCT_IV, 2)`);
+- a check that failed during the session is marked `// FAILED during the live session`.
+
+It compiles as it is; plug in your project's driver (or move the reusable actions into your base page).
+
+To get it in your project's style, give the file to Copilot: *"Rewrite this recorded test in this project's style,
+reusing existing page methods / Gherkin steps."* Set `openCodeInNotepad=false` in `live.properties` to skip Notepad.
+
+## Set up (local emulator)
+1. Start your emulator and Appium (`appium`), as for the normal tests.
+2. Copy `live.properties.example` to `live.properties` in the same folder. Set `appPackage` and `localApp`
+   (path to the .apk; leave empty if the app is already installed).
+3. Try it from the repository root:
+   ```powershell
+   java live-mode/LiveDevice.java start
+   java live-mode/LiveDevice.java screen
+   java live-mode/LiveDevice.java stop
+   ```
+
+## Set up (Perfecto)
+1. Set the `PERFECTO_TOKEN` environment variable for your user account (Windows: "Edit environment variables
+   for your account"), then reopen the terminal or IDE. The token is never stored in a file and never printed.
+2. In `live.properties`: `target=perfecto`, `cloudName`, `appPackage`, and `app` (the app in the Perfecto
+   repository) unless it is already installed. Optionally pick a `model`, `deviceName` or `platformVersion`.
+   `useVirtualDevice=true` asks for a Perfecto virtual device instead of a real phone, if your plan has them.
+3. Run `start` and watch the device live in the Perfecto portal. Each live session also appears in
+   Perfecto Reports with a video.
+
+A Perfecto session holds a device and uses your plan's device time until `stop` (or until it is idle for
+`idleTimeoutSeconds`, 15 minutes by default).
+
+## Use it with GitHub Copilot (IntelliJ or VS Code)
+The practice project has a prompt for it: `android-tests/.github/prompts/live-test.prompt.md`.
+In Copilot Chat, **Agent** mode, run the prompt (type `/live-test`) and describe the scenario. Copilot shows its
+plan and waits for your OK, then runs the commands in the terminal (approve each one), and finally writes the
+test and compiles it.
+
+Without the prompt file, you can paste this into Agent mode:
+
+> Use `java ../live-mode/LiveDevice.java` to explore this scenario on the device: *[scenario]*.
+> Show me your plan first. One action at a time, `screen` after each action, only elements from the latest
+> screen list, `check` for each expected result, `--hide` for passwords, and always `stop` at the end.
+> Then read `log` and write the test in this project's style from the recording, and compile.
+
+## Use it in another project (for example a Cucumber project at work)
+1. Get approval first. Letting an AI drive a company app on the company's Perfecto account is a bigger step than
+   letting it write code.
+2. Copy the `live-mode` folder next to the project, **outside** the project's git folder, so nothing is committed.
+3. Copy `live-test.prompt.md` into your personal Copilot prompts (or paste the text above into Agent mode), and
+   change "page methods" to "existing Gherkin steps and step definitions" so the recording becomes a scenario that
+   reuses your team's steps.
+4. Use test builds, test environments and test accounts only.
+
+## Safety
+- The AI must stop and ask before anything that pays, transfers, sends, deletes, changes settings or profile
+  details, or confirms something that cannot be undone, even in a test environment.
+- Passwords, PINs and OTPs are typed with `--hide`: they are not printed and not recorded. Note that `screen`
+  saves screenshots and the page source, so don't explore screens that show real personal data.
+- The Perfecto token comes only from `PERFECTO_TOKEN` and is replaced by `***` in any message.

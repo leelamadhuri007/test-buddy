@@ -11,6 +11,7 @@ A practice kit for Android mobile test automation, plus AI helpers that write th
 |---|---|
 | [`android-tests`](android-tests) | Java 17 + Maven + Appium + TestNG tests (Page Object Model) for the Sauce Labs **My Demo App**. Runs on a free local Android emulator, or on the Perfecto device cloud. |
 | [`test-agent`](test-agent) | Helpers that turn a plain-English test idea into Java test code for that project. |
+| [`live-mode`](live-mode) | **Live mode**: the AI drives the app on a device (emulator or Perfecto) step by step, then writes the test from what worked. |
 
 ## The helpers
 
@@ -22,6 +23,9 @@ A practice kit for Android mobile test automation, plus AI helpers that write th
 - **GitHub Copilot** (no Claude needed): `android-tests/.github/copilot-instructions.md` gives
   Copilot the same rules, and `.github/prompts/new-test.prompt.md` adds a `/new-test` command in VS Code.
   Use Copilot Chat in Agent mode.
+- **Live mode** (`live-mode/LiveDevice.java`, Java only): instead of writing code from documentation, the AI
+  tries the scenario on a real device, one tap at a time, checks the results, and writes the test from the
+  recorded actions. Works with Copilot (`/live-test` prompt) or Claude. See [LIVE-MODE.md](live-mode/LIVE-MODE.md).
 
 The helpers only change test code (`src/test/java/` and `testng.xml`) and back up every file before changing it.
 

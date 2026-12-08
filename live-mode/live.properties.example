@@ -1,0 +1,40 @@
+# Test Buddy live mode settings.
+# Copy this file to live.properties (same folder) and fill it in. live.properties is not committed.
+
+# Where the app runs:
+#   local    = emulator or phone on this PC, through a local Appium server
+#   perfecto = a Perfecto device
+target=local
+
+# Package name of the app under test (adb shell pm list packages, or ask your team)
+appPackage=com.saucelabs.mydemoapp.android
+# Optional: the activity to open (leave empty to use the app's normal launch screen)
+appActivity=
+
+# After 'stop', open the generated code (RecordedTest.java) in Notepad / your text editor
+openCodeInNotepad=true
+
+# How long (seconds) the session may sit idle between commands before the device is released
+idleTimeoutSeconds=900
+
+# ---------- local ----------
+localAppiumUrl=http://127.0.0.1:4723
+# Path to the .apk. Leave empty if the app is already installed on the device.
+localApp=
+# Optional: a device id from "adb devices" (empty = the only connected one)
+localDevice=
+
+# ---------- perfecto ----------
+# The "mycompany" part of mycompany.perfectomobile.com (or the full host name)
+cloudName=
+# The app as uploaded to Perfecto (Manage > Repository), e.g. PRIVATE:myapp.apk.
+# Leave empty if the app is already installed on the device.
+app=
+# Optional device selection: pick one, or leave all empty for any available Android device
+model=
+deviceName=
+platformVersion=
+# true = ask Perfecto for a virtual device (emulator) instead of a real phone, if your plan has them
+useVirtualDevice=false
+
+# The Perfecto security token is NOT stored here: it is read from the PERFECTO_TOKEN environment variable.

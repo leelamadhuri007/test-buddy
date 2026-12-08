@@ -7,7 +7,43 @@ import com.example.pages.ProductPage;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
+import java.util.Collections;
+
+import static com.example.tests.TestData.DEMO_PASSWORD;
+import static com.example.tests.TestData.VALID_USER;
+
 public class CartTest extends BaseTest {
+
+    // From a Test Buddy live-mode session. Names and prices are read from the app, not written in the test,
+    // so it keeps working when the catalog changes.
+    @Test
+    public void loggedInUserCanAddMostExpensiveProductToCart() {
+        step("Log in as " + VALID_USER);
+        CatalogPage catalog = new CatalogPage(driver).openLoginFromMenu().loginAs(VALID_USER, DEMO_PASSWORD);
+        Assert.assertTrue(catalog.isShown(), "Products screen should appear after logging in");
+
+        step("Sort by price (high to low) and open the first product");
+        catalog.sortByPriceHighToLow();
+        double highestShown = Collections.max(catalog.visibleProductPrices());
+        ProductPage product = catalog.openProduct(0);
+        String productName = product.name();
+        double productPrice = product.price();
+        Assert.assertEquals(productPrice, highestShown, 0.001,
+                "The first product after sorting should have the highest price");
+
+        step("Add " + productName + " to the cart");
+        product.addToCart();
+        Assert.assertEquals(product.cartCount(), 1, "Cart badge should show 1");
+
+        step("Open the cart and check it holds that product");
+        CartPage cart = product.openCart();
+        Assert.assertTrue(cart.isShown(), "My Cart screen should open");
+        Assert.assertEquals(cart.itemName(0), productName, "Cart item name");
+        Assert.assertEquals(cart.itemQuantity(0), 1, "Cart item quantity");
+        Assert.assertEquals(cart.itemPrice(0), productPrice, 0.001, "Cart item price");
+        Assert.assertEquals(cart.totalItems(), 1, "Number of items in the cart total");
+        Assert.assertEquals(cart.totalPrice(), productPrice, 0.001, "Cart total");
+    }
 
     @Test
     public void addProductUpdatesCart() {

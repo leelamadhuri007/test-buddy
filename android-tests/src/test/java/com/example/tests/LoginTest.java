@@ -36,6 +36,21 @@ public class LoginTest extends BaseTest {
         Assert.assertEquals(login.passwordError(), "Sorry this user has been locked out.");
     }
 
+    // Written from a Test Buddy live-mode recording. On the device, a wrong password logged the user in.
+    // Known bug: disabled until the app refuses a wrong password.
+    @Test(enabled = false,
+          description = "Known bug: the demo app logs bod@example.com in with any password")
+    public void wrongPasswordIsRefused() {
+        step("Open Log In from the menu");
+        LoginPage login = new CatalogPage(driver).openLoginFromMenu();
+
+        step("Try to log in as " + VALID_USER + " with a wrong password");
+        login.attemptLogin(VALID_USER, WRONG_PASSWORD);
+
+        step("Check the Login screen is still shown");
+        Assert.assertTrue(login.isStillShown(), "A wrong password should keep the user on the Login screen");
+    }
+
     @Test
     public void emptyUsernameShowsError() {
         step("Open Log In from the menu");
