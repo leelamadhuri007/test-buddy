@@ -13,6 +13,12 @@ appActivity=
 # Optional: the screen to wait for after launch. Empty = accept any screen (works for apps with a splash screen).
 appWaitActivity=
 
+# Test account used in live sessions. Copilot types these with  type <field> config:testUsername  and
+# type <field> config:testPassword , so they are never written in the chat. The password is typed hidden and
+# is not recorded. This file stays on this computer and is not committed. Use a TEST account only.
+testUsername=
+testPassword=
+
 # After 'stop', open the generated code (RecordedTest.java) in Notepad / your text editor
 openCodeInNotepad=true
 

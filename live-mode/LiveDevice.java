@@ -41,7 +41,10 @@ import org.xml.sax.InputSource;
  *   java LiveDevice.java tap 5          tap element 5 from the last screen list
  *   java LiveDevice.java tap id=loginBtn
  *   java LiveDevice.java type 3 bod@example.com
- *   java LiveDevice.java type --hide 4 <password>    typed text is not shown or recorded
+ *   java LiveDevice.java type 3 config:testUsername  types testUsername from live.properties
+ *   java LiveDevice.java type 4 config:testPassword  types testPassword from live.properties (hidden):
+ *                                                   credentials never appear in a command or a chat
+ *   java LiveDevice.java type 4 env:TEST_PASSWORD   the same, from an environment variable
  *   java LiveDevice.java check 7 "Enter Password"    check an element shows (and its text)
  *   java LiveDevice.java scroll "Sauce Labs Onesie"  scroll until this text is visible
  *   java LiveDevice.java back | hide-keyboard
@@ -256,13 +259,37 @@ public class LiveDevice {
         needSession();
         boolean hide = args.length > 0 && args[0].equals("--hide");
         if (hide) args = Arrays.copyOfRange(args, 1, args.length);
-        if (args.length < 2) throw new LiveError("Usage: type [--hide] <number | locator> <text>");
+        if (args.length < 2) throw new LiveError("Usage: type [--hide] <number | locator> <text | config:KEY | env:VARIABLE>");
         Target t = resolve(args[0]);
         String text = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        // config:KEY types a value from live.properties (for example config:testUsername, config:testPassword) and
+        // env:NAME the value of an environment variable, so credentials never have to be written in a command or a
+        // chat. Values whose key looks secret (password, pin, otp, secret, token) are always hidden.
+        String fromEnv = text.matches("env:[A-Za-z_][A-Za-z0-9_]*") ? text.substring(4) : null;
+        String fromConfig = text.matches("config:[A-Za-z_][A-Za-z0-9_.]*") ? text.substring(7) : null;
+        if (fromEnv != null) {
+            String value = System.getenv(fromEnv);
+            if (value == null || value.isEmpty()) {
+                throw new LiveError("The environment variable " + fromEnv + " is not set (or empty). Set it as a user "
+                        + "environment variable, then restart the IDE / terminal so this session can see it.");
+            }
+            text = value;
+            hide = true;
+        } else if (fromConfig != null) {
+            String value = conf(fromConfig, "");
+            if (value.isEmpty()) {
+                throw new LiveError("'" + fromConfig + "' is not set in live.properties. Add the line "
+                        + fromConfig + "=<value> there (the file stays on this computer and is not committed).");
+            }
+            text = value;
+            if (fromConfig.toLowerCase().matches(".*(pass|pin|otp|secret|token).*")) hide = true;
+        }
+        String source = fromEnv != null ? fromEnv : fromConfig != null ? "live.properties " + fromConfig : null;
         String element = find(t.locator);
         session("POST", "/element/" + element + "/clear", Map.of());
         session("POST", "/element/" + element + "/value", Map.of("text", text));
-        record("type", t.locator, hide ? "(hidden: use a TestData value)" : text, t.description, "ok");
+        record("type", t.locator, hide ? "(hidden: use a TestData value" + (source != null ? ", from " + source : "") + ")"
+                : text, t.description, "ok");
         System.out.println("Typed into " + t.locator + (hide ? " (text hidden)" : ": " + text));
     }
 
@@ -1848,7 +1875,7 @@ public class LiveDevice {
                   java LiveDevice.java screen [--all]           list elements on screen + screenshot
                                                                 (--all also lists layout containers)
                   java LiveDevice.java tap <n | locator>        tap element n from the list, or id=..., text=...
-                  java LiveDevice.java type [--hide] <n | locator> <text>
+                  java LiveDevice.java type [--hide] <n | locator> <text | config:KEY | env:VAR>
                   java LiveDevice.java check <n | locator> [expected text]
                   java LiveDevice.java scroll <text>            scroll until the text is visible
                   java LiveDevice.java back | hide-keyboard

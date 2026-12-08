@@ -35,8 +35,8 @@ plain English; you turn it into working code in this project.
 ## Live mode (exploring on a real device)
 When the user asks you to try a scenario on the device (or uses the `live-test` prompt), drive the app with
 `java ../live-mode/LiveDevice.java` as described in `.github/prompts/live-test.prompt.md`: one action at a time,
-`screen` after each action, only elements from the latest screen list, `check` for expected results, `--hide`
-for passwords, and always `stop` at the end. Then write the test from the recording (`log`).
+`screen` after each action, only elements from the latest screen list, `check` for expected results, `config:testUsername` /
+`config:testPassword` for the test account (never ask for credentials in chat, never read `live.properties`), and always `stop` at the end. Then write the test from the recording (`log`).
 
 ## Safety rules (always)
 - This may be a banking app. Use only test builds, test environments and test accounts.

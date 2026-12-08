@@ -6,7 +6,7 @@ that worked. At the end it writes the test code from that recording, so there ar
 
 ```
 You: "locked-out user sees an error on the login screen"
-  -> AI: start -> screen -> tap 5 -> screen -> type 8 alice@example.com -> type --hide 10 ...
+  -> AI: start -> screen -> tap 5 -> screen -> type 8 alice@example.com -> type 10 config:testPassword ...
          -> tap 11 -> screen -> check 11 "Sorry this user has been locked out." -> stop
   -> AI: reads the recording and writes the test in your project's style, then compiles it
 ```
@@ -27,7 +27,9 @@ java live-mode/LiveDevice.java help
 | `start` | Opens the app on the device (settings from `live.properties`) |
 | `screen` | Lists the elements on screen, numbered, with a working locator for each; saves a screenshot |
 | `tap <n or locator>` | Taps element `n` from the last list, or a locator such as `id=loginBtn` |
-| `type [--hide] <n or locator> <text>` | Types text. `--hide`: the text is not shown or recorded (passwords, PINs) |
+| `type [--hide] <n or locator> <text>` | Types text. `--hide`: the text is not shown or recorded |
+| `type <n or locator> config:testUsername` / `config:testPassword` | Types the test account from `live.properties`. Keys that look secret (password, pin, otp, secret, token) are typed hidden and not recorded. The credentials never appear in a command or the chat |
+| `type <n or locator> env:TEST_PASSWORD` | The same, from an environment variable (always hidden) |
 | `check <n or locator> [expected text]` | Checks the element is shown, and its text if given. Recorded as ok or FAIL |
 | `scroll <text>` | Scrolls until that text is visible |
 | `back`, `hide-keyboard` | Android Back, hide the keyboard |
@@ -137,7 +139,7 @@ Without the prompt file, you can paste this into Agent mode:
 
 > Use `java ../live-mode/LiveDevice.java` to explore this scenario on the device: *[scenario]*.
 > Show me your plan first. One action at a time, `screen` after each action, only elements from the latest
-> screen list, `check` for each expected result, `--hide` for passwords, and always `stop` at the end.
+> screen list, `check` for each expected result, `config:testUsername` / `config:testPassword` for the test account, and always `stop` at the end.
 > Then read `log` and write the test in this project's style from the recording, and compile.
 
 ## Use it in another project (for example a Cucumber project at work)
@@ -152,6 +154,9 @@ Without the prompt file, you can paste this into Agent mode:
 ## Safety
 - The AI must stop and ask before anything that pays, transfers, sends, deletes, changes settings or profile
   details, or confirms something that cannot be undone, even in a test environment.
-- Passwords, PINs and OTPs are typed with `--hide`: they are not printed and not recorded. Note that `screen`
+- The test account goes in `live.properties` (`testUsername=`, `testPassword=`): that file stays on your
+  computer and is not committed. Copilot types them with `config:testUsername` / `config:testPassword`, so they
+  are never in a command or the chat, and the password is typed hidden and not recorded. Use test accounts only.
+  (`env:TEST_PASSWORD` reads an environment variable instead; the generated tests read `TEST_PASSWORD`.) Note that `screen`
   saves screenshots and the page source, so don't explore screens that show real personal data.
 - The Perfecto token comes only from `PERFECTO_TOKEN` and is replaced by `***` in any message.
