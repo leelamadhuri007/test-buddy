@@ -80,4 +80,5 @@ Details are in each folder's README.
 
 ## License
 
-Proprietary. All rights reserved. See [LICENSE](LICENSE). Do not copy or share without written permission.
+Open source under the MIT License, see [LICENSE](LICENSE). You are free to use, copy, change and share it.
+Contributions and issue reports are welcome.
