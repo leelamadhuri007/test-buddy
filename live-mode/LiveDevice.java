@@ -116,6 +116,11 @@ public class LiveDevice {
         caps.put("appium:newCommandTimeout", Integer.parseInt(conf("idleTimeoutSeconds", "900")));
         if (!conf("appPackage", "").isEmpty()) caps.put("appium:appPackage", conf("appPackage", ""));
         if (!conf("appActivity", "").isEmpty()) caps.put("appium:appActivity", conf("appActivity", ""));
+        // Accept whatever screen the app opens on: many apps show a splash activity that hands over to another one,
+        // and Appium would otherwise fail with "activity never started".
+        caps.put("appium:appWaitActivity", conf("appWaitActivity", "*"));
+        caps.put("appium:appWaitDuration", 60_000);
+        caps.put("appium:autoGrantPermissions", true);
 
         if (target.equals("perfecto")) {
             String cloud = required("cloudName");
@@ -142,8 +147,6 @@ public class LiveDevice {
                 if (!Files.isRegularFile(apk)) throw new LiveError("localApp not found: " + app);
                 caps.put("appium:app", apk.toAbsolutePath().toString());
             }
-            caps.put("appium:appWaitActivity", "*");
-            caps.put("appium:autoGrantPermissions", true);
             caps.put("appium:uiautomator2ServerLaunchTimeout", 120_000);
             putIfSet(caps, "appium:udid", conf("localDevice", ""));
         }

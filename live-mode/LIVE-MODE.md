@@ -119,6 +119,14 @@ reusing existing page methods / Gherkin steps."* Set `openCodeInNotepad=false` i
 A Perfecto session holds a device and uses your plan's device time until `stop` (or until it is idle for
 `idleTimeoutSeconds`, 15 minutes by default).
 
+**If `start` fails:**
+- *"activity ... never started"*: the app opened a different screen than Appium waited for (usually a splash
+  screen). Live mode accepts any screen by default; if you set `appWaitActivity`, empty it again.
+- *app not installed / package not found*: set `app` to the app in the Perfecto repository
+  (Manage > Repository, for example `PRIVATE:myapp.apk`), or pick a device that has the app installed.
+- *no device available*: leave `model`/`deviceName` empty, or choose another model.
+Always run `stop` after a failed `start`, so no device is held.
+
 ## Use it with GitHub Copilot (IntelliJ or VS Code)
 The practice project has a prompt for it: `android-tests/.github/prompts/live-test.prompt.md`.
 In Copilot Chat, **Agent** mode, run the prompt (type `/live-test`) and describe the scenario. Copilot shows its

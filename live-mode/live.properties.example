@@ -10,6 +10,8 @@ target=local
 appPackage=com.saucelabs.mydemoapp.android
 # Optional: the activity to open (leave empty to use the app's normal launch screen)
 appActivity=
+# Optional: the screen to wait for after launch. Empty = accept any screen (works for apps with a splash screen).
+appWaitActivity=
 
 # After 'stop', open the generated code (RecordedTest.java) in Notepad / your text editor
 openCodeInNotepad=true
