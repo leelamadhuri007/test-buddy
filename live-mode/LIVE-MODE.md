@@ -55,47 +55,48 @@ The same files are also in `live-session/cucumber/`, ready to copy into your pro
 
 | File | What it is |
 |---|---|
-| `src/test/resources/features/recorded/<name>.feature` | The steps as a **Scenario Outline**: every value is a `<placeholder>`, the values are in **Examples** with a `tcId` column. Add rows to run the same steps with other data. |
-| `src/test/java/recorded/Elements.java` | Every element the feature uses, by name, with the locator that worked on the device. Add more here. |
-| `src/test/java/recorded/MobileActions.java` | Reusable actions and checks for any screen: tap, type, textOf, amountOf, countOf, verifyText, verifyAmount, verifyShown, verifyNotShown, scrollToText, pressBack, hideKeyboardIfShown, isShown. They wait and retry while a screen changes. |
-| `src/test/java/recorded/RecordedSteps.java` | Generic step definitions that work for any element in `Elements`: `I tap "<element>"`, `I enter "<value>" in "<element>"`, `I enter the test password in "<element>"`, `I see "<text>" in "<element>"`, `I see "<element>" is shown` / `is not shown`, `I see the amount <n> in "<element>"`, `I scroll to "<text>"`, `I press Back`, `I hide the keyboard`. |
-| `src/test/java/recorded/Hooks.java` | Opens the app before each `@recorded` scenario (local emulator or Perfecto), takes a screenshot on failure, closes it after. |
-| `src/test/java/recorded/RunRecordedTest.java` | The TestNG runner for the `@recorded` features; writes `target/cucumber-recorded.html`. |
+| `src/test/resources/features/mobile/<scenario>.feature` | The steps as a **Scenario Outline**: every value is a `<placeholder>`, the values are in **Examples** with a `tcId` column. Add rows to run the same steps with other data. |
+| `src/test/java/mobile/Locators.java` | Every element the feature uses, by a readable name ("Login", "price label"), with the locator that worked on the device. Add more here. |
+| `src/test/java/mobile/MobileActions.java` | Common actions and checks for any screen: tap, type, textOf, amountOf, countOf, verifyText, verifyAmount, verifyShown, verifyNotShown, scrollToText, pressBack, hideKeyboardIfShown, isShown. They wait and retry while a screen changes. |
+| `src/test/java/mobile/MobileSteps.java` | Generic steps that work for any element in `Locators`: `I tap "<element>"`, `I enter "<value>" in "<element>"`, `I enter the test password in "<element>"`, `I see "<text>" in "<element>"`, `I see "<element>" is shown` / `is not shown`, `I see the amount <n> in "<element>"`, `I scroll to "<text>"`, `I press Back`, `I hide the keyboard`. |
+| `src/test/java/mobile/Hooks.java` | Opens the app before each `@mobile` scenario (local emulator or Perfecto), takes a screenshot on failure, closes it after. |
+| `src/test/java/mobile/MobileTestRunner.java` | The TestNG runner for the `@mobile` features; writes `target/cucumber-report.html`. |
 | `pom-dependencies.xml` | The dependencies to add to your `pom.xml` (skip the ones you already have; keep your own Cucumber version). |
 | `HOW-TO-RUN.md` | These steps. |
+
+The package name and tag can be changed in `live.properties` with `codePackage=` and `cucumberTag=`.
 
 Run it (local emulator, Appium running):
 
 ```powershell
 $env:TEST_PASSWORD = "<the test account's password>"
-mvn test "-Dtest=RunRecordedTest" "-Dapp=C:/path/to/app.apk"
+mvn test "-Dtest=MobileTestRunner" "-Dapp=C:/path/to/app.apk"
 ```
 
-On Perfecto: set `PERFECTO_TOKEN` in your own terminal and add `-Dtarget=perfecto -DcloudName=<cloud> -Dapp=<repository app>`.
+On Perfecto: set `PERFECTO_TOKEN` in your own terminal and add `-Dtarget=perfecto -DcloudName=<cloud> -Dapp=<repository app>`
+(and `-DdeviceName=...`, `-Dmodel=...` or `-DplatformVersion=...` to pick a device).
 The password and the token are read from environment variables and never written in any file.
 
-Everything is in its own `recorded` package, so it does not clash with the project's own steps. If your
-project already has a step with the same wording, Cucumber reports a duplicate: keep yours and delete that
-one from `RecordedSteps.java`. Tested: the generated package ran all 21 steps of the login + most expensive
+If your project already has a step with the same wording, Cucumber reports a duplicate: keep yours and delete
+that one from `MobileSteps.java`. Tested: the generated package ran all 21 steps of the login + most expensive
 product scenario on the emulator (Cucumber 8.1.0, TestNG).
 
 ### Plain Java (TestNG)
-- **`RecordedTest.java`**:
-- a **Java test** (Appium + TestNG) with nothing hard-coded in the test method:
-  - **TEST DATA**: every typed value and expected text is a named constant (`NAME_ET_VALUE`, `EXPECTED_CART_TV`);
-    text typed with `--hide` is read from the `TEST_PASSWORD` environment variable, never written in the file;
-  - **LOCATORS**: every element as a named constant (`LOGIN_BTN = id("loginBtn")`), exactly as it worked on the
-    device;
-  - the **test method** only calls reusable actions with those names: `tap(LOGIN_BTN)`,
-    `type(NAME_ET, NAME_ET_VALUE)`, `verifyText(CART_TV, EXPECTED_CART_TV)`;
-  - **REUSABLE ACTIONS** that work on any screen, for any other validation: `tap`, `type`, `textOf`, `amountOf`,
-    `countOf`, `isShown`, `verifyText`, `verifyAmount`, `verifyShown`, `verifyNotShown`, `scrollToText`,
-    `pressBack`, `hideKeyboardIfShown` (each also takes a match number, e.g. `tap(PRODUCT_IV, 2)`);
-- a check that failed during the session is marked `// FAILED during the live session`.
+`live-session/java/<Area>Test.java` (for example `CartTest.java`, named after what the scenario is about) is an
+Appium + TestNG test written the way a person would write it:
+- data constants named after what they hold (`USERNAME`, `PRODUCTS`, `TOTAL_PRICE`); a value typed with `--hide`
+  is read from the `TEST_PASSWORD` environment variable, never written in the file;
+- locator constants named after the element (`LOGIN_BUTTON = id("loginBtn")`, `PRICE_LABEL = id("priceTV")`),
+  exactly as they worked on the device;
+- a test method named after the scenario that only calls small helpers: `tap(LOGIN_BUTTON)`,
+  `type(NAME_FIELD, USERNAME)`, `verifyText(CART_LABEL, CART_COUNT)`, grouped with blank lines;
+- the helpers at the bottom (`tap`, `type`, `textOf`, `amountOf`, `countOf`, `isShown`, `verifyText`,
+  `verifyAmount`, `verifyShown`, `verifyNotShown`, `scrollToText`, `pressBack`, `hideKeyboardIfShown`);
+- your notes become ordinary `//` comments; a check that failed is marked `// fails at the moment: ...`.
 
-It compiles as it is; plug in your project's driver (or move the reusable actions into your base page).
+It compiles as it is; extend your base test (it uses a `driver` field) or move the helpers into your base page.
 
-To get it in your project's style, give the file to Copilot: *"Rewrite this recorded test in this project's style,
+To get it in your project's style, give the file to Copilot: *"Rewrite this test in this project's style,
 reusing existing page methods / Gherkin steps."* Set `openCodeInNotepad=false` in `live.properties` to skip Notepad.
 
 ## Set up (local emulator)

@@ -27,8 +27,8 @@ Work like this:
    wait. If I name other keys (e.g. `config:adminUser`), use those. `env:VARIABLE` also works for environment
    variables.
 6. Always run `stop` at the end, also after an error, so the device is released. `stop` also writes the
-   recording as code to `../live-mode/live-session/RecordedTest.java` and as a complete Cucumber package
-   (Scenario Outline feature, Elements, MobileActions, generic step definitions, Hooks, runner, pom
+   recording as code: a TestNG test in `../live-mode/live-session/java/` and a complete Cucumber package
+   (Scenario Outline feature, Locators, MobileActions, generic MobileSteps, Hooks, runner, pom
    dependencies) in `../live-mode/live-session/cucumber/`, all in one file `PASTE-ME.txt`, which it opens in
    Notepad for me.
    In a Cucumber project, always write a **Scenario Outline** (never a plain Scenario): values go in the Examples

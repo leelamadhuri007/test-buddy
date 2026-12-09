@@ -51,7 +51,7 @@ import org.xml.sax.InputSource;
  *   java LiveDevice.java note "User is on the login screen"
  *   java LiveDevice.java log            show the recorded actions
  *   java LiveDevice.java stop           close the session (always do this: it frees the device), then write
- *                                       the recording as code (RecordedTest.java) and open it in Notepad
+ *                                       the recording as code (TestNG test + Cucumber package) and open it in Notepad
  *   java LiveDevice.java code           write the code again (code --no-open: don't open Notepad)
  *
  * Locators: id=..., text=..., textcontains=..., desc=... (content-desc), xpath=...
@@ -167,7 +167,7 @@ public class LiveDevice {
             }
         }
         Files.deleteIfExists(workDir.resolve("last-screen.tsv"));
-        for (String name : new String[] {"actions.md", "actions.tsv", "RecordedTest.java"}) {
+        for (String name : new String[] {"actions.md", "actions.tsv"}) {
             Path current = workDir.resolve(name);
             if (!Files.exists(current)) continue;
             String previousName = name.replaceFirst("\\.", "-previous.");
@@ -385,9 +385,9 @@ public class LiveDevice {
     }
 
     /**
-     * Turns actions.tsv into a reusable Java (Appium + TestNG) test (RecordedTest.java) and a Cucumber
-     * Scenario Outline (RecordedTest.feature), and opens both in Notepad. Nothing is written inline in the test: locators are named
-     * constants, values are in a test-data section, and every action is a public reusable method.
+     * Turns actions.tsv into a plain Appium + TestNG test class (named after the scenario, in live-session/java/) and
+     * a Cucumber package (live-session/cucumber/ and PASTE-ME.txt), and opens PASTE-ME.txt in Notepad.
+     * The code is written the way a person would write it: readable names, no generator comments.
      */
     private static void generateCode(boolean open) throws Exception {
         Path tsv = workDir.resolve("actions.tsv");
@@ -402,8 +402,9 @@ public class LiveDevice {
             if (r[0].equals("note") && !nz(r[2]).isEmpty()) { firstNote = r[2]; break; }
         }
         String scenario = firstNote.replaceFirst("(?i)^scenario:\\s*", "").trim();
-        if (scenario.isEmpty()) scenario = "recorded scenario";
+        if (scenario.isEmpty()) scenario = "mobile scenario";
         String method = methodName(scenario);
+        String className = className(scenario, method);
         String pkg = conf("appPackage", "");
 
         Map<String, String> locatorNames = new LinkedHashMap<>(); // recorded locator -> constant name
@@ -411,85 +412,59 @@ public class LiveDevice {
         Map<String, String> data = new LinkedHashMap<>();         // constant name -> Java literal
         boolean needsPassword = false;
         StringBuilder body = new StringBuilder();
-        boolean noteSeen = false;
+        boolean noteSeen = false, lastWasCheck = false;
 
         for (String[] r : rows) {
             String action = r[0], loc = nz(r[1]), value = nz(r[2]), result = nz(r[3]), element = nz(r[4]);
             boolean hidden = value.startsWith("(hidden");
-            String what = friendly(loc, element);
-            String ref = loc.isEmpty() || action.equals("scroll") ? "" : locatorRef(loc, locatorNames, locatorDecls);
+            if (action.equals("note")) {
+                if (noteSeen || !value.equals(firstNote)) {
+                    if (lastWasCheck) body.append("\n");
+                    body.append("        // ").append(value).append("\n");
+                    lastWasCheck = false;
+                }
+                noteSeen = true;
+                continue;
+            }
+            if (!List.of("tap", "type", "hide-keyboard", "back", "scroll", "check").contains(action)) continue;
+            boolean isCheck = action.equals("check");
+            if (lastWasCheck && !isCheck) body.append("\n");
+            String ref = loc.isEmpty() || action.equals("scroll") ? "" : locatorRef(loc, element, locatorNames, locatorDecls, data);
             switch (action) {
-                case "note" -> {
-                    if (noteSeen || !value.equals(firstNote)) {
-                        body.append("        // Note: ").append(value).append("\n");
-                    }
-                    noteSeen = true;
-                    continue;
-                }
-                case "tap" -> {
-                    body.append("        step(\"Tap ").append(esc(what)).append("\");\n");
-                    body.append("        tap(").append(ref).append(");\n");
-                }
+                case "tap" -> body.append("        tap(").append(ref).append(");\n");
                 case "type" -> {
                     String dataName = hidden ? "TEST_PASSWORD"
-                            : dataConstant(data, constBase(loc) + "_VALUE", "\"" + esc(value) + "\"");
+                            : dataConstant(data, locatorDecls, inputName(loc).toUpperCase().replace(' ', '_'), "\"" + esc(value) + "\"");
                     needsPassword |= hidden;
-                    body.append("        step(\"Type into ").append(esc(what)).append("\");\n");
                     body.append("        type(").append(ref).append(", ").append(dataName).append(");\n");
                 }
                 case "hide-keyboard" -> body.append("        hideKeyboardIfShown();\n");
-                case "back" -> {
-                    body.append("        step(\"Press Back\");\n");
-                    body.append("        pressBack();\n");
-                }
+                case "back" -> body.append("        pressBack();\n");
                 case "scroll" -> {
                     String text = loc.startsWith("text=") ? loc.substring(5) : loc;
-                    String c = dataConstant(data, "SCROLL_TO_" + upperSnake(text), "\"" + esc(text) + "\"");
-                    body.append("        step(\"Scroll to ").append(esc(text)).append("\");\n");
+                    String c = dataConstant(data, locatorDecls, upperSnake(text), "\"" + esc(text) + "\"");
                     body.append("        scrollToText(").append(c).append(");\n");
                 }
                 case "check" -> {
-                    boolean failed = result.startsWith("FAIL");
-                    if (!value.isEmpty() && what.equals("\"" + value + "\"")) {
-                        String plain = loc.replaceAll("\\|\\d+$", "");
-                        what = plain.contains("=") ? plain.substring(plain.indexOf('=') + 1) : plain;
+                    if (result.startsWith("FAIL")) {
+                        body.append("        // fails at the moment: ").append(result.replaceFirst("^FAIL:\\s*", "")).append("\n");
                     }
-                    if (failed) {
-                        body.append("        // FAILED during the live session (").append(result)
-                                .append("). This check will fail until the app is fixed.\n");
-                    }
-                    body.append("        step(\"Check ").append(esc(what))
-                            .append(value.isEmpty() ? " is shown" : " shows \\\"" + esc(value) + "\\\"").append("\");\n");
                     if (value.isEmpty()) {
                         body.append("        verifyShown(").append(ref).append(");\n");
                     } else {
-                        String c = dataConstant(data, "EXPECTED_" + constBase(loc), "\"" + esc(value) + "\"");
+                        String c = dataConstant(data, locatorDecls, expectedName(loc, value, true), "\"" + esc(value) + "\"");
                         body.append("        verifyText(").append(ref).append(", ").append(c).append(");\n");
                     }
                 }
-                default -> { continue; }
+                default -> { }
             }
-            body.append("\n");
+            lastWasCheck = isCheck;
         }
 
         String generated = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
-        StringBuilder out = new StringBuilder();
-        out.append("// Generated by Test Buddy live mode on ").append(generated).append("\n")
-           .append("// From the recording: ").append(workDir.resolve("actions.md").toAbsolutePath()).append("\n")
-           .append("// Every locator below was used successfully on the device during the session.\n")
-           .append("//\n")
-           .append("// Nothing is hard-coded in the test method: change values in TEST DATA, locators in LOCATORS.\n")
-           .append("// The REUSABLE ACTIONS at the bottom work on any screen: use them for other validations,\n")
-           .append("// or move them into your project's base page / base test.\n")
-           .append("// To fit your project's style, ask Copilot: \"Rewrite this recorded test in this project's style,\n")
-           .append("// reusing existing page methods / Gherkin steps.\"\n");
-        if (needsPassword) {
-            out.append("// The password typed (hidden) during the session is read from the TEST_PASSWORD environment\n")
-               .append("// variable. Set it to the test account's password; never write a real password in code.\n");
-        }
-        out.append("// Cucumber: a complete package for this session (Scenario Outline, step definitions, reusable\n")
-           .append("// actions, hooks, runner) is in PASTE-ME.txt and the cucumber folder next to this file.\n\n");
         Path pasteMe = generateCucumber(rows, scenario, method, generated);
+
+        StringBuilder out = new StringBuilder();
         out.append("import io.appium.java_client.AppiumBy;\n")
            .append("import io.appium.java_client.android.AndroidDriver;\n")
            .append("import org.openqa.selenium.By;\n")
@@ -502,36 +477,191 @@ public class LiveDevice {
            .append("import org.testng.annotations.Test;\n\n")
            .append("import java.time.Duration;\n")
            .append("import java.util.List;\n\n")
-           .append("public class RecordedTest {\n\n")
-           .append("    // Use your project's driver here (for example from your BaseTest).\n")
-           .append("    protected AndroidDriver driver;\n\n")
-           .append("    private static final String APP_PACKAGE = \"").append(esc(pkg)).append("\";\n\n")
-           .append("    // ---------- TEST DATA ----------\n");
+           .append("public class ").append(className).append(" {\n\n")
+           .append("    private static final String APP_PACKAGE = \"").append(esc(pkg)).append("\";\n")
+           .append("    private static final Duration TIMEOUT = Duration.ofSeconds(20);\n\n");
         if (needsPassword) {
-            out.append("    private static final String TEST_PASSWORD = System.getenv().getOrDefault(\"TEST_PASSWORD\", \"\");\n");
+            out.append("    private static final String TEST_PASSWORD = System.getenv(\"TEST_PASSWORD\");\n");
         }
         for (Map.Entry<String, String> d : data.entrySet()) {
             out.append("    private static final String ").append(d.getKey()).append(" = ").append(d.getValue()).append(";\n");
         }
-        out.append("\n    // ---------- LOCATORS (proven on the device) ----------\n");
+        out.append("\n");
         for (Map.Entry<String, String> l : locatorDecls.entrySet()) {
             out.append("    private static final By ").append(l.getKey()).append(" = ").append(l.getValue()).append(";\n");
         }
         out.append("\n")
-           .append("    @Test(description = \"").append(esc(scenario)).append("\")\n")
+           .append("    protected AndroidDriver driver; // set up by your base test\n\n")
+           .append("    @Test(description = \"").append(esc(capitalize(scenario))).append("\")\n")
            .append("    public void ").append(method).append("() {\n")
-           .append(body.length() > 0 ? body.substring(0, body.length() - 1) : "")
+           .append(body)
            .append("    }\n")
            .append(REUSABLE_ACTIONS)
            .append("}\n");
 
-        Path file = workDir.resolve("RecordedTest.java");
+        Path javaDir = workDir.resolve("java");
+        Files.createDirectories(javaDir);
+        try (var old = Files.list(javaDir)) {
+            for (Path p : old.toList()) {
+                try {
+                    Files.delete(p);
+                } catch (IOException ignored) {
+                    // an open file: a new one is written next to it
+                }
+            }
+        }
+        Path file = javaDir.resolve(className + ".java");
         Files.writeString(file, scrub(out.toString()), StandardCharsets.UTF_8);
-        System.out.println("Code from this session: " + file.toAbsolutePath());
-        System.out.println("Cucumber package (feature, steps, reusable actions, hooks, runner): "
+        System.out.println("TestNG test: " + file.toAbsolutePath());
+        System.out.println("Cucumber package (feature, steps, actions, hooks, runner): "
                 + workDir.resolve("cucumber").toAbsolutePath());
         System.out.println("Everything in one file: " + pasteMe.toAbsolutePath());
         if (open) openInEditor(pasteMe);
+    }
+
+    // ------------------------------------------------------------------ readable names
+
+    private static final Map<String, String> ABBREVIATIONS = Map.ofEntries(
+            Map.entry("des", "descending"), Map.entry("desc", "descending"), Map.entry("asc", "ascending"),
+            Map.entry("no", "quantity"), Map.entry("qty", "quantity"), Map.entry("pwd", "password"),
+            Map.entry("msg", "message"), Map.entry("img", "image"), Map.entry("num", "number"),
+            Map.entry("btn", "button"), Map.entry("lbl", "label"), Map.entry("txt", "text"));
+
+    private static final java.util.Set<String> TYPE_SUFFIXES = java.util.Set.of(
+            "tv", "iv", "et", "bt", "btn", "rl", "ll", "cl", "fl", "cv", "rv", "sv", "lbl", "txt", "img", "ib",
+            "view", "layout", "container");
+
+    /** The words of a resource id without its widget suffix: priceDesCL -> [price, descending]. */
+    private static List<String> idWords(String id) {
+        String spaced = id.replaceAll("([a-z0-9])([A-Z])", "$1 $2").replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
+                .replaceAll("[^A-Za-z0-9]+", " ").trim().toLowerCase();
+        List<String> words = new ArrayList<>(spaced.isEmpty() ? List.of() : List.of(spaced.split("\\s+")));
+        while (words.size() > 1 && TYPE_SUFFIXES.contains(words.get(words.size() - 1))) words.remove(words.size() - 1);
+        words.replaceAll(w -> ABBREVIATIONS.getOrDefault(w, w));
+        if (words.isEmpty()) words.add("element");
+        return words;
+    }
+
+    /** What kind of thing the element is, from its widget class: field, button, icon, image, label. */
+    private static String role(String element, List<String> words) {
+        String cls = element.isBlank() ? "" : element.trim().split("\\s+")[0];
+        boolean clickable = element.contains("[clickable]");
+        if (cls.contains("EditText")) return "field";
+        if (cls.contains("CheckBox")) return "checkbox";
+        if (cls.contains("Switch")) return "switch";
+        if (cls.contains("Button")) return "button";
+        if (cls.contains("ImageView")) {
+            boolean picture = words.stream().anyMatch(w -> List.of("product", "item", "photo", "picture", "image",
+                    "avatar", "logo", "banner", "thumbnail").contains(w));
+            return picture || !clickable ? "image" : "icon";
+        }
+        if (cls.contains("TextView")) return clickable ? "button" : "label";
+        return clickable ? "button" : "element";
+    }
+
+    /** A short visible label a person would use as the element's name ("Login", "View cart"). */
+    private static boolean usableLabel(String s, int maxWords) {
+        if (s.isBlank() || s.equals("***") || s.endsWith("...") || s.length() > 30) return false;
+        if (!s.matches(".*[A-Za-z].*") || s.matches(".*\\d.*")) return false;
+        if (s.toLowerCase().matches("^(tap|click|shows|displays|press|this|it) .*")) return false;
+        return s.trim().split("\\s+").length <= maxWords;
+    }
+
+    private static String locatorKind(String locator) {
+        String plain = locator.replaceAll("\\|\\d+$", "");
+        return plain.contains("=") ? plain.substring(0, plain.indexOf('=')).toLowerCase() : "";
+    }
+
+    private static String locatorValue(String locator) {
+        String plain = locator.replaceAll("\\|\\d+$", "");
+        return plain.contains("=") ? plain.substring(plain.indexOf('=') + 1) : plain;
+    }
+
+    /** Words naming the element plus its role, e.g. [add, to, cart, button] or [price, label]. */
+    private static List<String> elementWords(String locator, String element) {
+        String kind = locatorKind(locator);
+        List<String> words;
+        String text = between(element, "text=\"", "\"");
+        if (kind.startsWith("text")) {
+            words = new ArrayList<>(List.of(locatorValue(locator).toLowerCase().split("[^a-z0-9]+")));
+        } else if (element.contains("[clickable]") && !element.startsWith("EditText") && usableLabel(text, 3)) {
+            words = new ArrayList<>(List.of(text.toLowerCase().split("[^a-z0-9]+")));
+        } else if (kind.equals("id")) {
+            words = idWords(idName(locator));
+        } else if (kind.equals("desc")) {
+            words = new ArrayList<>(List.of(locatorValue(locator).toLowerCase().split("[^a-z0-9]+")));
+        } else {
+            words = new ArrayList<>(List.of("element"));
+        }
+        words.removeIf(String::isEmpty);
+        String role = role(element, words);
+        if (!role.equals("element") && !words.get(words.size() - 1).equals(role)) words.add(role);
+        return words;
+    }
+
+    /** The name used in Gherkin steps: the visible label for things you tap, else "price label", "name field". */
+    private static String stepName(String locator, String element, boolean tapped) {
+        if (tapped) {
+            if (locatorKind(locator).startsWith("text")) return locatorValue(locator);
+            String text = between(element, "text=\"", "\"");
+            String desc = between(element, "desc=\"", "\"");
+            if (!element.startsWith("EditText") && usableLabel(text, 4)) return text;
+            if (!element.startsWith("EditText") && usableLabel(desc, 4)) return desc;
+        }
+        return String.join(" ", elementWords(locator, element));
+    }
+
+    /** "username" for a login-like field, else the field's words: nameET -> username, searchET -> search. */
+    private static String inputName(String locator) {
+        List<String> words = idWords(idName(locator));
+        String joined = String.join(" ", words);
+        if (joined.matches(".*\\b(user|username|name|email|mail|login)\\b.*") && !joined.contains("password")) {
+            return "username";
+        }
+        return joined;
+    }
+
+    /**
+     * Name for an expected value: a short text is named after itself (PRODUCTS, MY_CART), a number or price after
+     * the element showing it (CART_COUNT, TOTAL_PRICE). upper = constant style, else Examples column words.
+     */
+    private static String expectedName(String locator, String value, boolean upper) {
+        List<String> words = idWords(idName(locator));
+        String text = value.trim();
+        if (upper && text.matches("[A-Za-z][A-Za-z '&-]{0,39}") && text.split("\\s+").length <= 5) {
+            return upperSnake(text);
+        }
+        List<String> name = new ArrayList<>(words);
+        String last = name.get(name.size() - 1);
+        boolean price = text.matches(".*[$€£₹].*|.*\\d+[.,]\\d{2}\\b.*");
+        if (price && !List.of("price", "total", "amount", "cost", "subtotal").contains(last)) name.add("price");
+        else if (text.matches("\\d+") && !List.of("quantity", "count", "number", "total").contains(last)) name.add("count");
+        return upper ? upperSnake(String.join(" ", name)) : camel(name);
+    }
+
+    private static String camel(List<String> words) {
+        StringBuilder s = new StringBuilder();
+        for (String w : words) {
+            if (w.isEmpty()) continue;
+            s.append(s.length() == 0 ? w.toLowerCase() : Character.toUpperCase(w.charAt(0)) + w.substring(1).toLowerCase());
+        }
+        return s.length() == 0 ? "value" : s.toString();
+    }
+
+    /** A test class name from the area of the app the scenario is about: CartTest, LoginTest, SearchTest. */
+    private static String className(String scenario, String method) {
+        String s = " " + scenario.toLowerCase() + " ";
+        String[][] areas = {
+                {"checkout", "Checkout"}, {"payment", "Payment"}, {"cart", "Cart"}, {"basket", "Cart"},
+                {"search", "Search"}, {"filter", "Filter"}, {"sort", "Sort"}, {"profile", "Profile"},
+                {"setting", "Settings"}, {"sign up", "SignUp"}, {"signup", "SignUp"}, {"register", "SignUp"},
+                {"logout", "Logout"}, {"log out", "Logout"}, {"login", "Login"}, {"log in", "Login"},
+                {"sign in", "Login"}, {"product", "Product"}, {"order", "Order"}, {"menu", "Menu"}};
+        for (String[] a : areas) {
+            if (s.contains(" " + a[0])) return a[1] + "Test";
+        }
+        String base = method.length() > 30 ? method.substring(0, 30).replaceAll("[a-z]*$", "") : method;
+        return capitalize(base.isEmpty() ? "Mobile" : base) + "Test";
     }
 
     private static String pad(String s, int width) {
@@ -541,8 +671,6 @@ public class LiveDevice {
     /** Generic, public actions added to every generated test. */
     private static final String REUSABLE_ACTIONS = """
 
-                // ---------- REUSABLE ACTIONS: work on any screen, for any validation ----------
-
                 private static By id(String shortId) {
                     return AppiumBy.id(APP_PACKAGE + ":id/" + shortId);
                 }
@@ -551,9 +679,15 @@ public class LiveDevice {
                     return AppiumBy.androidUIAutomator("new UiSelector().text(\\"" + visibleText + "\\")");
                 }
 
-                /** Waits up to 10 s until there are at least n matches and returns the n-th (1 = first). */
+                private WebDriverWait waitFor() {
+                    WebDriverWait wait = new WebDriverWait(driver, TIMEOUT);
+                    wait.ignoring(StaleElementReferenceException.class);
+                    return wait;
+                }
+
+                /** Returns the n-th element matching the locator (1 = first) once it is there. */
                 public WebElement find(By by, int n) {
-                    return new WebDriverWait(driver, Duration.ofSeconds(20)).until(d -> {
+                    return waitFor().until(d -> {
                         List<WebElement> all = d.findElements(by);
                         return all.size() >= n ? all.get(n - 1) : null;
                     });
@@ -563,113 +697,89 @@ public class LiveDevice {
                     return find(by, 1);
                 }
 
-                /** Taps the n-th match; waits and retries while the screen is still changing. */
                 public void tap(By by, int n) {
-                    new WebDriverWait(driver, Duration.ofSeconds(20)).ignoring(StaleElementReferenceException.class)
-                            .until(d -> {
-                                List<WebElement> all = d.findElements(by);
-                                if (all.size() < n) return false;
-                                all.get(n - 1).click();
-                                return true;
-                            });
+                    waitFor().until(d -> {
+                        List<WebElement> all = d.findElements(by);
+                        if (all.size() < n || !all.get(n - 1).isDisplayed()) return false;
+                        all.get(n - 1).click();
+                        return true;
+                    });
                 }
 
                 public void tap(By by) {
                     tap(by, 1);
                 }
 
-                /** Clears the n-th matching field and types the value. */
                 public void type(By by, int n, String value) {
-                    new WebDriverWait(driver, Duration.ofSeconds(20)).ignoring(StaleElementReferenceException.class)
-                            .until(d -> {
-                                List<WebElement> all = d.findElements(by);
-                                if (all.size() < n) return false;
-                                all.get(n - 1).clear();
-                                all.get(n - 1).sendKeys(value);
-                                return true;
-                            });
+                    WebElement field = find(by, n);
+                    field.clear();
+                    field.sendKeys(value);
                 }
 
                 public void type(By by, String value) {
                     type(by, 1, value);
                 }
 
-                /** The text of the n-th match, trimmed. */
                 public String textOf(By by, int n) {
-                    return new WebDriverWait(driver, Duration.ofSeconds(20)).ignoring(StaleElementReferenceException.class)
-                            .until(d -> {
-                                List<WebElement> all = d.findElements(by);
-                                return all.size() >= n ? all.get(n - 1).getText().trim() : null;
-                            });
+                    return waitFor().until(d -> {
+                        List<WebElement> all = d.findElements(by);
+                        return all.size() >= n ? all.get(n - 1).getText().trim() : null;
+                    });
                 }
 
                 public String textOf(By by) {
                     return textOf(by, 1);
                 }
 
-                /** A price or amount as a number: "$ 49.99" becomes 49.99. */
-                public double amountOf(By by, int n) {
-                    return Double.parseDouble(textOf(by, n).replaceAll("[^0-9.]", ""));
-                }
-
+                /** "$ 49.99" -> 49.99 */
                 public double amountOf(By by) {
-                    return amountOf(by, 1);
+                    return Double.parseDouble(textOf(by).replaceAll("[^0-9.]", ""));
                 }
 
-                /** How many elements match right now (for lists). */
                 public int countOf(By by) {
                     return driver.findElements(by).size();
                 }
 
-                /** True if the element becomes visible within 5 s. */
                 public boolean isShown(By by) {
                     try {
                         new WebDriverWait(driver, Duration.ofSeconds(5)).until(ExpectedConditions.visibilityOfElementLocated(by));
                         return true;
-                    } catch (Exception e) {
+                    } catch (TimeoutException e) {
                         return false;
                     }
                 }
 
-                /** Fails unless the n-th match shows exactly this text (waits up to 10 s for it). */
                 public void verifyText(By by, int n, String expected) {
-                    String[] last = {""};
+                    String[] actual = {""};
                     try {
-                        new WebDriverWait(driver, Duration.ofSeconds(20)).ignoring(StaleElementReferenceException.class)
-                                .until(d -> {
-                                    List<WebElement> all = d.findElements(by);
-                                    if (all.size() < n) return false;
-                                    last[0] = all.get(n - 1).getText().trim();
-                                    return last[0].equals(expected);
-                                });
+                        waitFor().until(d -> {
+                            List<WebElement> all = d.findElements(by);
+                            if (all.size() < n) return false;
+                            actual[0] = all.get(n - 1).getText().trim();
+                            return actual[0].equals(expected);
+                        });
                     } catch (TimeoutException e) {
-                        // reported by the assertion below
+                        // the assertion below reports what was shown instead
                     }
-                    Assert.assertEquals(last[0], expected, "Text of " + by + (n > 1 ? " (match " + n + ")" : ""));
+                    Assert.assertEquals(actual[0], expected, "Text of " + by);
                 }
 
                 public void verifyText(By by, String expected) {
                     verifyText(by, 1, expected);
                 }
 
-                /** Fails unless the amount shown equals the expected number (e.g. a price). */
                 public void verifyAmount(By by, double expected) {
                     Assert.assertEquals(amountOf(by), expected, 0.001, "Amount shown by " + by);
                 }
 
                 public void verifyShown(By by) {
-                    Assert.assertTrue(isShown(by), by + " should be shown");
-                }
-
-                public void verifyShown(By by, int n) {
-                    Assert.assertTrue(find(by, n).isDisplayed(), by + " (match " + n + ") should be shown");
+                    Assert.assertTrue(isShown(by), by + " is not shown");
                 }
 
                 public void verifyNotShown(By by) {
                     Assert.assertFalse(isShown(by), by + " should not be shown");
                 }
 
-                /** Scrolls the screen until this text is visible. */
                 public void scrollToText(String visibleText) {
                     driver.findElement(AppiumBy.androidUIAutomator(
                             "new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text(\\""
@@ -681,21 +791,13 @@ public class LiveDevice {
                 }
 
                 public void hideKeyboardIfShown() {
-                    try {
-                        if (driver.isKeyboardShown()) driver.hideKeyboard();
-                    } catch (Exception ignored) {
-                        // no keyboard open
-                    }
-                }
-
-                /** Marks a step in the console. Replace with your project's step/report method. */
-                public void step(String description) {
-                    System.out.println("  - " + description);
+                    if (driver.isKeyboardShown()) driver.hideKeyboard();
                 }
             """;
 
     /** Constant name for a recorded locator (declared once), plus ", n" when it is the n-th match. */
-    private static String locatorRef(String locator, Map<String, String> names, Map<String, String> decls) {
+    private static String locatorRef(String locator, String element, Map<String, String> names,
+                                     Map<String, String> decls, Map<String, String> data) {
         int occurrence = 1;
         String base = locator;
         int bar = base.lastIndexOf('|');
@@ -705,46 +807,31 @@ public class LiveDevice {
         }
         String name = names.get(base);
         if (name == null) {
-            name = uniqueName(constBase(base), decls);
+            name = uniqueName(upperSnake(String.join(" ", elementWords(base, element))), decls, data);
             names.put(base, name);
             decls.put(name, byCode(base));
         }
         return occurrence > 1 ? name + ", " + occurrence : name;
     }
 
-    /** A data constant for this value: reuses one with the same name base and value, else a new unique name. */
-    private static String dataConstant(Map<String, String> data, String base, String literal) {
+    /** A data constant for this value: reuses one with the same name and value, else a new unique name. */
+    private static String dataConstant(Map<String, String> data, Map<String, String> decls, String base, String literal) {
         for (Map.Entry<String, String> e : data.entrySet()) {
             if (e.getKey().replaceAll("_\\d+$", "").equals(base) && e.getValue().equals(literal)) return e.getKey();
         }
-        String name = uniqueName(base, data);
+        String name = uniqueName(base, data, decls);
         data.put(name, literal);
         return name;
     }
 
-    private static String uniqueName(String base, Map<String, String> taken) {
-        if (!taken.containsKey(base)) return base;
+    @SafeVarargs
+    private static String uniqueName(String base, Map<String, String>... taken) {
+        java.util.function.Predicate<String> used = n -> java.util.Arrays.stream(taken).anyMatch(m -> m.containsKey(n))
+                || n.equals("TEST_PASSWORD") || n.equals("APP_PACKAGE") || n.equals("TIMEOUT");
+        if (!used.test(base)) return base;
         int k = 2;
-        while (taken.containsKey(base + "_" + k)) k++;
+        while (used.test(base + "_" + k)) k++;
         return base + "_" + k;
-    }
-
-    /** UPPER_SNAKE name for a locator: id=menuIV -> MENU_IV, text=Log In -> LOG_IN_TEXT, desc=... -> ..._DESC. */
-    private static String constBase(String locator) {
-        String loc = locator.replaceAll("\\|\\d+$", "");
-        int eq = loc.indexOf('=');
-        String kind = eq < 0 ? "" : loc.substring(0, eq).toLowerCase();
-        String value = eq < 0 ? loc : loc.substring(eq + 1);
-        String pkgPrefix = conf("appPackage", "") + ":id/";
-        if (value.startsWith(pkgPrefix)) value = value.substring(pkgPrefix.length());
-        if (value.contains(":id/")) value = value.substring(value.indexOf(":id/") + 4);
-        String name = switch (kind) {
-            case "id" -> upperSnake(value);
-            case "text", "textcontains" -> upperSnake(value) + "_TEXT";
-            case "desc" -> upperSnake(value) + "_DESC";
-            default -> "XPATH_ELEMENT";
-        };
-        return name.length() > 40 ? name.substring(0, 40).replaceAll("_+$", "") : name;
     }
 
     private static String upperSnake(String s) {
@@ -758,14 +845,15 @@ public class LiveDevice {
 
     /**
      * Writes a complete, runnable Cucumber + TestNG package for the recording into live-session/cucumber/:
-     * the feature (Scenario Outline), generic step definitions, an element registry with the proven locators,
-     * reusable actions, hooks that open/close the app, a runner, the Maven dependencies and a how-to. Also writes
-     * PASTE-ME.txt with every file in one place. Returns the PASTE-ME.txt path.
+     * the feature (Scenario Outline), generic step definitions, the locators, reusable actions, hooks that
+     * open/close the app, a runner, the Maven dependencies and a how-to. Also writes PASTE-ME.txt with every file
+     * in one place. Returns the PASTE-ME.txt path.
      */
     private static Path generateCucumber(List<String[]> rows, String scenario, String method, String generated)
             throws IOException {
-        String pkg = conf("codePackage", "recorded");
+        String pkg = conf("codePackage", "mobile");
         String pkgPath = pkg.replace('.', '/');
+        String tag = conf("cucumberTag", "mobile").replaceFirst("^@", "");
         String appPackage = conf("appPackage", "");
 
         Map<String, String> elements = new LinkedHashMap<>();   // element name -> "byExpr|index"
@@ -787,17 +875,17 @@ public class LiveDevice {
                     noteSeen = true;
                 }
                 case "tap" -> {
-                    String name = elementName(elements, loc, label(loc, element));
+                    String name = elementName(elements, loc, stepName(loc, element, true));
                     steps.append(when).append("I tap \"").append(name).append("\"\n");
                     firstWhen = false;
                 }
                 case "type" -> {
-                    String name = elementName(elements, loc, idName(loc));
+                    String name = elementName(elements, loc, stepName(loc, element, false));
                     if (hidden) {
                         needsPassword = true;
                         steps.append(when).append("I enter the test password in \"").append(name).append("\"\n");
                     } else {
-                        String col = column(examples, idName(loc), value);
+                        String col = column(examples, camel(List.of(inputName(loc).split(" "))), value);
                         steps.append(when).append("I enter \"<").append(col).append(">\" in \"").append(name).append("\"\n");
                     }
                     firstWhen = false;
@@ -809,17 +897,18 @@ public class LiveDevice {
                 }
                 case "scroll" -> {
                     String text = loc.startsWith("text=") ? loc.substring(5) : loc;
-                    String col = column(examples, "scrollTo", text);
+                    String col = column(examples, "scrollTarget", text);
                     steps.append(when).append("I scroll to \"<").append(col).append(">\"\n");
                     firstWhen = false;
                 }
                 case "check" -> {
-                    String name = elementName(elements, loc, idName(loc));
-                    String failed = result.startsWith("FAIL") ? "    # FAILED in the live session: " + result : "";
+                    String name = elementName(elements, loc, stepName(loc, element, false));
+                    String failed = result.startsWith("FAIL")
+                            ? "    # fails at the moment: " + result.replaceFirst("^FAIL:\\s*", "") : "";
                     if (value.isEmpty()) {
                         steps.append(then).append("I see \"").append(name).append("\" is shown").append(failed).append("\n");
                     } else {
-                        String col = column(examples, "expected" + capitalize(idName(loc)), value);
+                        String col = column(examples, expectedName(loc, value, false), value);
                         steps.append(then).append("I see \"<").append(col).append(">\" in \"").append(name).append("\"")
                              .append(failed).append("\n");
                     }
@@ -831,25 +920,27 @@ public class LiveDevice {
 
         // ---- the files
         Map<String, String> files = new LinkedHashMap<>();
-        String featurePath = "src/test/resources/features/" + pkgPath + "/" + method + ".feature";
-        files.put(featurePath, featureText(scenario, method, generated, steps.toString(), examples, needsPassword));
+        String featureName = String.join("_", methodWords(scenario));
+        String featurePath = "src/test/resources/features/" + pkgPath + "/" + featureName + ".feature";
+        files.put(featurePath, featureText(scenario, tag, steps.toString(), examples));
 
         StringBuilder registry = new StringBuilder();
         for (Map.Entry<String, String> e : elements.entrySet()) {
             String[] parts = e.getValue().split("\\|(?=\\d+$)");
-            registry.append("        add(\"").append(esc(e.getKey())).append("\", ").append(parts[0]).append(", ")
-                    .append(parts[1]).append(");\n");
+            registry.append("        add(\"").append(esc(e.getKey())).append("\", ").append(parts[0])
+                    .append(parts[1].equals("1") ? "" : ", " + parts[1]).append(");\n");
         }
-        files.put("src/test/java/" + pkgPath + "/Elements.java", CUKE_ELEMENTS
+        files.put("src/test/java/" + pkgPath + "/Locators.java", CUKE_ELEMENTS
                 .replace("@PKG@", pkg).replace("@APP_PACKAGE@", esc(appPackage)).replace("@ELEMENTS@", registry.toString()));
         files.put("src/test/java/" + pkgPath + "/MobileActions.java", CUKE_ACTIONS.replace("@PKG@", pkg));
-        files.put("src/test/java/" + pkgPath + "/Hooks.java", CUKE_HOOKS.replace("@PKG@", pkg));
-        files.put("src/test/java/" + pkgPath + "/RecordedSteps.java", CUKE_STEPS.replace("@PKG@", pkg));
-        files.put("src/test/java/" + pkgPath + "/RunRecordedTest.java", CUKE_RUNNER
-                .replace("@PKG@", pkg).replace("@FEATURES@", "src/test/resources/features/" + pkgPath));
+        files.put("src/test/java/" + pkgPath + "/Hooks.java", CUKE_HOOKS.replace("@PKG@", pkg).replace("@TAG@", tag));
+        files.put("src/test/java/" + pkgPath + "/MobileSteps.java", CUKE_STEPS.replace("@PKG@", pkg));
+        files.put("src/test/java/" + pkgPath + "/MobileTestRunner.java", CUKE_RUNNER
+                .replace("@PKG@", pkg).replace("@TAG@", tag)
+                .replace("@FEATURES@", "src/test/resources/features/" + pkgPath));
         files.put("pom-dependencies.xml", CUKE_POM);
         files.put("HOW-TO-RUN.md", CUKE_HOWTO.replace("@PKG@", pkg).replace("@PKG_PATH@", pkgPath)
-                .replace("@FEATURE@", featurePath));
+                .replace("@FEATURE@", featurePath).replace("@TAG@", tag));
 
         Path dir = workDir.resolve("cucumber");
         if (Files.exists(dir)) {
@@ -864,8 +955,7 @@ public class LiveDevice {
             }
         }
         StringBuilder all = new StringBuilder();
-        all.append("TEST BUDDY LIVE MODE: everything to paste into your project and run (generated ").append(generated)
-           .append(")\n")
+        all.append("Files to add to your project (").append(generated).append(")\n")
            .append("Scenario: ").append(scenario).append("\n")
            .append("The same files are also in: ").append(dir.toAbsolutePath()).append("\n")
            .append("Each file starts with a line ===== FILE: <path in your project> =====\n\n");
@@ -880,24 +970,16 @@ public class LiveDevice {
         return pasteMe;
     }
 
-    private static String featureText(String scenario, String method, String generated, String steps,
-                                      Map<String, String> examples, boolean needsPassword) {
+    private static String featureText(String scenario, String tag, String steps, Map<String, String> examples) {
         StringBuilder f = new StringBuilder();
-        f.append("# Generated by Test Buddy live mode on ").append(generated).append("\n")
-         .append("# Every step was performed on the device. Element names are defined in Elements.java.\n")
-         .append("# Add rows to Examples to run the same steps with other data.\n");
-        if (needsPassword) {
-            f.append("# The password is not in this file: it is read from the TEST_PASSWORD environment variable.\n");
-        }
-        f.append("\n@recorded\n")
+        f.append("@").append(tag).append("\n")
          .append("Feature: ").append(capitalize(scenario)).append("\n\n")
-         .append("  @").append(method).append("\n")
-         .append("  Scenario Outline: [<tcId>] - ").append(scenario).append("\n")
+         .append("  Scenario Outline: [<tcId>] - ").append(capitalize(scenario)).append("\n")
          .append("    Given the app is open\n")
          .append(steps)
          .append("\n    Examples:\n");
         List<String> header = new ArrayList<>(List.of("tcId"));
-        List<String> row = new ArrayList<>(List.of("TC-LIVE-01"));
+        List<String> row = new ArrayList<>(List.of("TC-01"));
         for (Map.Entry<String, String> e : examples.entrySet()) {
             header.add(e.getKey());
             row.add(e.getValue().replace("|", "\\|"));
@@ -934,21 +1016,9 @@ public class LiveDevice {
         return name;
     }
 
-    /** A readable name for a tapped element: its text, else its description, else its id. */
-    private static String label(String locator, String element) {
-        String plain = locator.replaceAll("\\|\\d+$", "");
-        if (plain.startsWith("text=")) return plain.substring(5);
-        String desc = between(element, "desc=\"", "\"");
-        if (!desc.isEmpty() && !desc.endsWith("...")) return desc;
-        String text = between(element, "text=\"", "\"");
-        if (!text.isEmpty() && !text.equals("***") && !text.endsWith("...")) return text;
-        return idName(locator);
-    }
-
     /** The short id (or value) of a locator: id=com.app:id/nameET -> nameET. */
     private static String idName(String locator) {
-        String plain = locator.replaceAll("\\|\\d+$", "");
-        String value = plain.contains("=") ? plain.substring(plain.indexOf('=') + 1) : plain;
+        String value = locatorValue(locator);
         if (value.contains(":id/")) value = value.substring(value.indexOf(":id/") + 4);
         return value;
     }
@@ -981,15 +1051,12 @@ public class LiveDevice {
             import java.util.LinkedHashMap;
             import java.util.Map;
 
-            /**
-             * Every element the feature files refer to, by name. The locators were used successfully on the device
-             * during the live session. Add more elements here to use them in other scenarios.
-             */
-            public final class Elements {
+            /** The elements the feature files refer to, by the name used in the steps. */
+            public final class Locators {
 
                 public static final String APP_PACKAGE = "@APP_PACKAGE@";
 
-                /** A locator plus which match to use (1 = first) when several elements match it. */
+                /** A locator, plus which match to use when several elements match it (1 = first). */
                 public record Target(By by, int index) {}
 
                 private static final Map<String, Target> BY_NAME = new LinkedHashMap<>();
@@ -997,12 +1064,12 @@ public class LiveDevice {
                 static {
             @ELEMENTS@    }
 
-                private Elements() {}
+                private Locators() {}
 
                 public static Target get(String name) {
                     Target target = BY_NAME.get(name);
                     if (target == null) {
-                        throw new IllegalArgumentException("Unknown element \\"" + name + "\\". Add it to Elements.java. Known: "
+                        throw new IllegalArgumentException("No element called \\"" + name + "\\" in Locators. Known: "
                                 + BY_NAME.keySet());
                     }
                     return target;
@@ -1014,6 +1081,10 @@ public class LiveDevice {
 
                 public static By text(String visibleText) {
                     return AppiumBy.androidUIAutomator("new UiSelector().text(\\"" + visibleText + "\\")");
+                }
+
+                private static void add(String name, By by) {
+                    add(name, by, 1);
                 }
 
                 private static void add(String name, By by, int index) {
@@ -1039,8 +1110,8 @@ public class LiveDevice {
             import java.util.List;
 
             /**
-             * Reusable actions and checks for any screen. Every method waits for the element and retries while the
-             * screen is still changing. "n" is which match to use when several elements match (1 = first).
+             * Common actions and checks. Each one waits for the element and retries while the screen is still
+             * changing. n is which match to use when several elements match (1 = first).
              */
             public class MobileActions {
 
@@ -1058,7 +1129,6 @@ public class LiveDevice {
                     return wait;
                 }
 
-                /** Waits until there are at least n matches and returns the n-th. */
                 public WebElement find(By by, int n) {
                     return waitIgnoringStale().until(d -> {
                         List<WebElement> all = d.findElements(by);
@@ -1081,7 +1151,6 @@ public class LiveDevice {
                     tap(by, 1);
                 }
 
-                /** Clears the field and types the value. */
                 public void type(By by, int n, String value) {
                     waitIgnoringStale().until(d -> {
                         List<WebElement> all = d.findElements(by);
@@ -1107,17 +1176,15 @@ public class LiveDevice {
                     return textOf(by, 1);
                 }
 
-                /** A price or amount as a number: "$ 49.99" becomes 49.99. */
+                /** "$ 49.99" -> 49.99 */
                 public double amountOf(By by, int n) {
                     return Double.parseDouble(textOf(by, n).replaceAll("[^0-9.]", ""));
                 }
 
-                /** How many elements match right now (for lists). */
                 public int countOf(By by) {
                     return driver.findElements(by).size();
                 }
 
-                /** True if the n-th match becomes visible within the wait time. */
                 public boolean isShown(By by, int n) {
                     try {
                         if (n == 1) {
@@ -1130,7 +1197,6 @@ public class LiveDevice {
                     }
                 }
 
-                /** Fails unless the n-th match shows exactly this text (waits for it). */
                 public void verifyText(By by, int n, String expected) {
                     String[] last = {""};
                     try {
@@ -1141,25 +1207,23 @@ public class LiveDevice {
                             return last[0].equals(expected);
                         });
                     } catch (TimeoutException e) {
-                        // reported by the assertion below
+                        // the assertion below reports what was shown instead
                     }
                     Assert.assertEquals(last[0], expected, "Text of " + by + (n > 1 ? " (match " + n + ")" : ""));
                 }
 
-                /** Fails unless the amount shown equals the expected number (e.g. a price). */
                 public void verifyAmount(By by, int n, double expected) {
                     Assert.assertEquals(amountOf(by, n), expected, 0.001, "Amount shown by " + by);
                 }
 
                 public void verifyShown(By by, int n) {
-                    Assert.assertTrue(isShown(by, n), by + " should be shown");
+                    Assert.assertTrue(isShown(by, n), by + " is not shown");
                 }
 
                 public void verifyNotShown(By by, int n) {
                     Assert.assertFalse(isShown(by, n), by + " should not be shown");
                 }
 
-                /** Scrolls the screen until this text is visible. */
                 public void scrollToText(String visibleText) {
                     driver.findElement(AppiumBy.androidUIAutomator(
                             "new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text(\\""
@@ -1173,8 +1237,8 @@ public class LiveDevice {
                 public void hideKeyboardIfShown() {
                     try {
                         if (driver.isKeyboardShown()) driver.hideKeyboard();
-                    } catch (Exception ignored) {
-                        // no keyboard open
+                    } catch (RuntimeException ignored) {
+                        // keyboard already closed
                     }
                 }
             }
@@ -1196,19 +1260,16 @@ public class LiveDevice {
             import java.util.Map;
 
             /**
-             * Opens the app before each scenario and closes it after. Settings come from -Dname=value on the command
-             * line (or an environment variable with the same name):
+             * Opens the app before each scenario and closes it afterwards. Settings come from -Dname=value
+             * (or an environment variable with the same name):
              *   target      local (default) or perfecto
              *   appiumUrl   local Appium server, default http://127.0.0.1:4723
              *   app         local: path to the .apk / perfecto: the app in the repository, e.g. PRIVATE:app.apk
              *               (leave empty if the app is already installed)
              *   udid        local: a device id from "adb devices" (optional)
              *   cloudName   perfecto: the "mycompany" part of mycompany.perfectomobile.com
-             *   model       perfecto: device model (optional)
-             * The Perfecto token is read only from the PERFECTO_TOKEN environment variable.
-             *
-             * If your project already opens the driver in its own hooks, delete this class and make driver()
-             * return your project's driver instead.
+             *   model, deviceName, platformVersion   perfecto: which device to use (optional)
+             * The Perfecto token is read from the PERFECTO_TOKEN environment variable.
              */
             public class Hooks {
 
@@ -1216,14 +1277,14 @@ public class LiveDevice {
 
                 public static AndroidDriver driver() {
                     AndroidDriver driver = DRIVER.get();
-                    if (driver == null) throw new IllegalStateException("The app is not open: Hooks.openApp() did not run.");
+                    if (driver == null) throw new IllegalStateException("Driver not started - is the scenario tagged @@TAG@?");
                     return driver;
                 }
 
-                @Before("@recorded")
-                public void openApp() throws Exception {
+                @Before("@@TAG@")
+                public void openApp(Scenario scenario) throws Exception {
                     UiAutomator2Options options = new UiAutomator2Options()
-                            .setAppPackage(Elements.APP_PACKAGE)
+                            .setAppPackage(Locators.APP_PACKAGE)
                             .setAppWaitActivity("*")
                             .setAutoGrantPermissions(true)
                             .setNewCommandTimeout(Duration.ofSeconds(120))
@@ -1235,11 +1296,13 @@ public class LiveDevice {
                         if (token == null || token.isBlank()) throw new IllegalStateException("Set the PERFECTO_TOKEN environment variable.");
                         Map<String, Object> perfecto = new HashMap<>();
                         perfecto.put("securityToken", token);
-                        perfecto.put("appPackage", Elements.APP_PACKAGE);
+                        perfecto.put("appPackage", Locators.APP_PACKAGE);
                         perfecto.put("autoInstrument", true);
-                        perfecto.put("scriptName", "Test Buddy recorded scenario");
+                        perfecto.put("scriptName", scenario.getName());
                         if (!setting("app", "").isEmpty()) perfecto.put("app", setting("app", ""));
-                        if (!setting("model", "").isEmpty()) perfecto.put("model", setting("model", ""));
+                        for (String key : new String[] {"model", "deviceName", "platformVersion"}) {
+                            if (!setting(key, "").isEmpty()) perfecto.put(key, setting(key, ""));
+                        }
                         options.setCapability("perfecto:options", perfecto);
                         String cloud = setting("cloudName", "");
                         if (cloud.isEmpty()) throw new IllegalStateException("Set -DcloudName=yourcloud for Perfecto runs.");
@@ -1253,13 +1316,13 @@ public class LiveDevice {
                     DRIVER.set(new AndroidDriver(server, options));
                 }
 
-                @After("@recorded")
+                @After("@@TAG@")
                 public void closeApp(Scenario scenario) {
                     AndroidDriver driver = DRIVER.get();
                     if (driver == null) return;
                     try {
                         if (scenario.isFailed()) {
-                            scenario.attach(driver.getScreenshotAs(OutputType.BYTES), "image/png", "screen at failure");
+                            scenario.attach(driver.getScreenshotAs(OutputType.BYTES), "image/png", "failure screenshot");
                         }
                     } finally {
                         driver.quit();
@@ -1282,11 +1345,8 @@ public class LiveDevice {
             import io.cucumber.java.en.Then;
             import io.cucumber.java.en.When;
 
-            /**
-             * Generic step definitions: they work for every element in Elements.java, so new scenarios need no new code.
-             * If your project already has steps with the same wording, rename these (Cucumber refuses duplicates).
-             */
-            public class RecordedSteps {
+            /** Generic steps that work with any element listed in Locators. */
+            public class MobileSteps {
 
                 private MobileActions ui() {
                     return new MobileActions(Hooks.driver());
@@ -1294,18 +1354,18 @@ public class LiveDevice {
 
                 @Given("the app is open")
                 public void theAppIsOpen() {
-                    Hooks.driver(); // opened by Hooks before the scenario
+                    Hooks.driver();
                 }
 
                 @When("I tap {string}")
                 public void iTap(String element) {
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().tap(t.by(), t.index());
                 }
 
                 @When("I enter {string} in {string}")
                 public void iEnterIn(String value, String element) {
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().type(t.by(), t.index(), value);
                 }
 
@@ -1315,7 +1375,7 @@ public class LiveDevice {
                     if (password == null || password.isEmpty()) {
                         throw new IllegalStateException("Set the TEST_PASSWORD environment variable to the test account's password.");
                     }
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().type(t.by(), t.index(), password);
                 }
 
@@ -1336,25 +1396,25 @@ public class LiveDevice {
 
                 @Then("I see {string} in {string}")
                 public void iSeeIn(String expectedText, String element) {
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().verifyText(t.by(), t.index(), expectedText);
                 }
 
                 @Then("I see {string} is shown")
                 public void iSeeIsShown(String element) {
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().verifyShown(t.by(), t.index());
                 }
 
                 @Then("I see {string} is not shown")
                 public void iSeeIsNotShown(String element) {
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().verifyNotShown(t.by(), t.index());
                 }
 
                 @Then("I see the amount {double} in {string}")
                 public void iSeeTheAmountIn(double expected, String element) {
-                    Elements.Target t = Elements.get(element);
+                    Locators.Target t = Locators.get(element);
                     ui().verifyAmount(t.by(), t.index(), expected);
                 }
             }
@@ -1366,13 +1426,12 @@ public class LiveDevice {
             import io.cucumber.testng.AbstractTestNGCucumberTests;
             import io.cucumber.testng.CucumberOptions;
 
-            /** Runs the recorded scenarios: mvn test -Dtest=RunRecordedTest (see HOW-TO-RUN.md). */
             @CucumberOptions(
                     features = "@FEATURES@",
                     glue = "@PKG@",
-                    tags = "@recorded",
-                    plugin = {"pretty", "html:target/cucumber-recorded.html"})
-            public class RunRecordedTest extends AbstractTestNGCucumberTests {
+                    tags = "@@TAG@",
+                    plugin = {"pretty", "html:target/cucumber-report.html"})
+            public class MobileTestRunner extends AbstractTestNGCucumberTests {
             }
             """;
 
@@ -1427,13 +1486,13 @@ public class LiveDevice {
             """;
 
     private static final String CUKE_HOWTO = """
-            # Run the recorded scenario in your project
+            # Run the scenario in your project
 
             ## 1. Copy the files
             | File | Put it in your project at |
             |---|---|
             | `@FEATURE@` | the same path |
-            | `Elements.java`, `MobileActions.java`, `Hooks.java`, `RecordedSteps.java`, `RunRecordedTest.java` | `src/test/java/@PKG_PATH@/` (package `@PKG@`) |
+            | `Locators.java`, `MobileActions.java`, `Hooks.java`, `MobileSteps.java`, `MobileTestRunner.java` | `src/test/java/@PKG_PATH@/` (package `@PKG@`) |
             | `pom-dependencies.xml` | add its dependencies to your `pom.xml` (skip ones you already have) |
 
             ## 2. Set the password (never in a file)
@@ -1445,27 +1504,27 @@ public class LiveDevice {
             ## 3. Run
             Local emulator (start the emulator and `appium` first):
             ```powershell
-            mvn test "-Dtest=RunRecordedTest" "-Dapp=C:/path/to/app.apk"
+            mvn test "-Dtest=MobileTestRunner" "-Dapp=C:/path/to/app.apk"
             ```
             Leave out `-Dapp` if the app is already installed. In IntelliJ you can also right-click
-            `RunRecordedTest` > Run, or open the .feature file and click the green arrow next to the Scenario Outline.
+            `MobileTestRunner` > Run, or open the .feature file and click the green arrow next to the Scenario Outline.
 
             Perfecto (token in the PERFECTO_TOKEN environment variable):
             ```powershell
-            mvn test "-Dtest=RunRecordedTest" "-Dtarget=perfecto" "-DcloudName=yourcloud" "-Dapp=PRIVATE:app.apk"
+            mvn test "-Dtest=MobileTestRunner" "-Dtarget=perfecto" "-DcloudName=yourcloud" "-Dapp=PRIVATE:app.apk"
             ```
 
-            If your pom runs a testng.xml, `-Dtest=RunRecordedTest` still runs just this runner.
-            Report: `target/cucumber-recorded.html`.
+            If your pom runs a testng.xml, `-Dtest=MobileTestRunner` still runs just this runner.
+            Report: `target/cucumber-report.html`. Only scenarios tagged `@@TAG@` run.
 
             ## 4. Reuse it
             - More data: add rows to the Examples table.
             - New scenarios: write new Scenario Outlines with the same steps (`I tap`, `I enter ... in`, `I see ... in`,
               `I see ... is shown`, `I see ... is not shown`, `I see the amount ... in`, `I scroll to`, `I press Back`).
-            - New elements: add one line to `Elements.java`, e.g. `add("Checkout", id("cartBt"), 1);`
+            - New elements: add one line to `Locators.java`, e.g. `add("Checkout", id("checkoutBt"));`
             - Other checks in Java: use the methods in `MobileActions` (`textOf`, `amountOf`, `countOf`, `isShown`, ...).
             - Your project already opens the driver? Delete `Hooks.java` and make `Hooks.driver()` return your driver.
-            - Your project already has steps with the same wording? Rename the steps in `RecordedSteps.java`.
+            - Your project already has steps with the same wording? Delete or rename the ones in `MobileSteps.java`.
             """;
 
     private static void openInEditor(Path file) {
@@ -1510,18 +1569,6 @@ public class LiveDevice {
     }
 
     /** A readable name for an element: its text, else its description, else its id. */
-    private static String friendly(String locator, String element) {
-        String text = between(element, "text=\"", "\"");
-        if (!text.isEmpty() && !text.equals("***")) return "\"" + text + "\"";
-        String desc = between(element, "desc=\"", "\"");
-        if (!desc.isEmpty() && !desc.endsWith("...")) return "\"" + desc + "\""; // a cut-off description: use the id
-        String loc = locator.replaceAll("\\|\\d+$", "");
-        int eq = loc.indexOf('=');
-        String value = eq < 0 ? loc : loc.substring(eq + 1);
-        if (loc.startsWith("text=")) return "\"" + value + "\"";
-        return element.startsWith("EditText") ? "the " + value + " field" : value;
-    }
-
     private static String between(String s, String start, String end) {
         int a = s.indexOf(start);
         if (a < 0) return "";
@@ -1529,19 +1576,22 @@ public class LiveDevice {
         return b < 0 ? "" : s.substring(a + start.length(), b);
     }
 
+    /** The scenario as a few lower-case words for names: "Log in and add the item to the cart" -> login, and, ... */
+    private static List<String> methodWords(String scenario) {
+        String cleaned = (" " + scenario.toLowerCase() + " ").replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll(" log in ", " login ").replaceAll(" sign in ", " signin ").replaceAll(" (the|a|an) ", " ")
+                .replaceAll(" (the|a|an) ", " ").trim();
+        List<String> words = new ArrayList<>(cleaned.isEmpty() ? List.of() : List.of(cleaned.split("\\s+")));
+        while (words.size() > 10) words.remove(words.size() - 1);
+        List<String> filler = List.of("on", "in", "and", "to", "of", "with", "for", "at", "from", "into", "then");
+        while (words.size() > 1 && filler.contains(words.get(words.size() - 1))) words.remove(words.size() - 1);
+        if (words.isEmpty()) words.add("scenario");
+        return words;
+    }
+
     private static String methodName(String scenario) {
-        String[] words = scenario.replaceAll("[^A-Za-z0-9 ]", " ").trim().split("\\s+");
-        int count = Math.min(words.length, 12);
-        List<String> filler = List.of("the", "a", "an", "on", "in", "and", "to", "of", "with", "for", "at");
-        while (count > 1 && filler.contains(words[count - 1].toLowerCase())) count--; // don't end on "the"
-        StringBuilder m = new StringBuilder();
-        for (int k = 0; k < count; k++) {
-            String w = words[k].toLowerCase();
-            if (w.isEmpty()) continue;
-            m.append(m.length() == 0 ? w : Character.toUpperCase(w.charAt(0)) + w.substring(1));
-        }
-        String name = m.length() == 0 ? "recordedScenario" : m.toString();
-        return Character.isDigit(name.charAt(0)) ? "test" + name : name;
+        String name = camel(methodWords(scenario));
+        return Character.isDigit(name.charAt(0)) ? "test" + capitalize(name) : name;
     }
 
     private static String esc(String s) {
@@ -1883,7 +1933,7 @@ public class LiveDevice {
                   java LiveDevice.java log                      show the recording
                   java LiveDevice.java stop                     close the session, free the device, write the code
                   java LiveDevice.java code [--no-open]         write the code from the recording again
-                                                                (RecordedTest.java, opened in Notepad)
+                                                                (PASTE-ME.txt, opened in Notepad)
 
                 Locators: id=..., text=..., textcontains=..., desc=..., xpath=...  (add |2 for the 2nd match)
                 """);

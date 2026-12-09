@@ -19,8 +19,12 @@ appWaitActivity=
 testUsername=
 testPassword=
 
-# After 'stop', open the generated code (RecordedTest.java) in Notepad / your text editor
+# After 'stop', open the generated code (PASTE-ME.txt) in Notepad / your text editor
 openCodeInNotepad=true
+
+# Java package and Cucumber tag for the generated Cucumber code (defaults: mobile / mobile)
+#codePackage=mobile
+#cucumberTag=mobile
 
 # How long (seconds) the session may sit idle between commands before the device is released
 idleTimeoutSeconds=900
