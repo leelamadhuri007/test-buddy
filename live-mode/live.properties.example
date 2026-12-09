@@ -42,7 +42,8 @@ cloudName=
 # The app as uploaded to Perfecto (Manage > Repository), e.g. PRIVATE:myapp.apk.
 # Leave empty if the app is already installed on the device.
 app=
-# Optional device selection: pick one, or leave all empty for any available Android device
+# Optional device selection. Leave all three empty to get ANY available Android device
+# (any model, any Android version). Values may be patterns, e.g. model=Galaxy.* or platformVersion=1[3-5].*
 model=
 deviceName=
 platformVersion=

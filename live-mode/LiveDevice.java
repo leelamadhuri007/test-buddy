@@ -138,6 +138,12 @@ public class LiveDevice {
             putIfSet(perfecto, "model", conf("model", ""));
             putIfSet(perfecto, "deviceName", conf("deviceName", ""));
             putIfSet(perfecto, "platformVersion", conf("platformVersion", ""));
+            if (!perfecto.containsKey("model") && !perfecto.containsKey("deviceName")
+                    && !perfecto.containsKey("platformVersion")) {
+                // nothing chosen: any Android version, so Perfecto takes whichever Android device is free
+                // (left empty, Perfecto only looks for devices on the newest Android version)
+                perfecto.put("platformVersion", ".*");
+            }
             if (conf("useVirtualDevice", "false").equalsIgnoreCase("true")) {
                 perfecto.put("useVirtualDevice", true);
             }
@@ -1268,7 +1274,8 @@ public class LiveDevice {
              *               (leave empty if the app is already installed)
              *   udid        local: a device id from "adb devices" (optional)
              *   cloudName   perfecto: the "mycompany" part of mycompany.perfectomobile.com
-             *   model, deviceName, platformVersion   perfecto: which device to use (optional)
+             *   model, deviceName, platformVersion   perfecto: which device to use (optional;
+             *               none given = any available Android device)
              * The Perfecto token is read from the PERFECTO_TOKEN environment variable.
              */
             public class Hooks {
@@ -1302,6 +1309,10 @@ public class LiveDevice {
                         if (!setting("app", "").isEmpty()) perfecto.put("app", setting("app", ""));
                         for (String key : new String[] {"model", "deviceName", "platformVersion"}) {
                             if (!setting(key, "").isEmpty()) perfecto.put(key, setting(key, ""));
+                        }
+                        if (!perfecto.containsKey("model") && !perfecto.containsKey("deviceName")
+                                && !perfecto.containsKey("platformVersion")) {
+                            perfecto.put("platformVersion", ".*"); // any free Android device
                         }
                         options.setCapability("perfecto:options", perfecto);
                         String cloud = setting("cloudName", "");

@@ -74,7 +74,7 @@ mvn test "-Dtest=MobileTestRunner" "-Dapp=C:/path/to/app.apk"
 ```
 
 On Perfecto: set `PERFECTO_TOKEN` in your own terminal and add `-Dtarget=perfecto -DcloudName=<cloud> -Dapp=<repository app>`
-(and `-DdeviceName=...`, `-Dmodel=...` or `-DplatformVersion=...` to pick a device).
+Without `-DdeviceName`, `-Dmodel` or `-DplatformVersion` it takes any available Android device.
 The password and the token are read from environment variables and never written in any file.
 
 If your project already has a step with the same wording, Cucumber reports a duplicate: keep yours and delete
@@ -114,7 +114,7 @@ reusing existing page methods / Gherkin steps."* Set `openCodeInNotepad=false` i
 1. Set the `PERFECTO_TOKEN` environment variable for your user account (Windows: "Edit environment variables
    for your account"), then reopen the terminal or IDE. The token is never stored in a file and never printed.
 2. In `live.properties`: `target=perfecto`, `cloudName`, `appPackage`, and `app` (the app in the Perfecto
-   repository) unless it is already installed. Optionally pick a `model`, `deviceName` or `platformVersion`.
+   repository) unless it is already installed. Leave `model`, `deviceName` and `platformVersion` empty to get any available Android device, or set one to pick a device.
    `useVirtualDevice=true` asks for a Perfecto virtual device instead of a real phone, if your plan has them.
 3. Run `start` and watch the device live in the Perfecto portal. Each live session also appears in
    Perfecto Reports with a video.
@@ -127,7 +127,7 @@ A Perfecto session holds a device and uses your plan's device time until `stop` 
   screen). Live mode accepts any screen by default; if you set `appWaitActivity`, empty it again.
 - *app not installed / package not found*: set `app` to the app in the Perfecto repository
   (Manage > Repository, for example `PRIVATE:myapp.apk`), or pick a device that has the app installed.
-- *no device available*: leave `model`/`deviceName` empty, or choose another model.
+- *no device available*: leave `model`, `deviceName` and `platformVersion` empty (any free Android device), or choose another model. If only iOS devices are free, wait or reserve an Android device: live mode is Android-only.
 Always run `stop` after a failed `start`, so no device is held.
 
 ## Use it with GitHub Copilot (IntelliJ or VS Code)
