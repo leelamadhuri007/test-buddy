@@ -11,6 +11,10 @@ class DriverError(Exception):
     """The device or the automation server failed (not a test failure)."""
 
 
+class StepFailed(Exception):
+    """The step ran but its check did not hold (a test failure, not a device problem)."""
+
+
 class ElementNotFound(Exception):
     def __init__(self, locator: Locator, waited: float):
         super().__init__(f"element not found: {locator} (waited {waited:.0f}s)")
@@ -22,6 +26,9 @@ def driver_for(plan, appium_url: str = "http://127.0.0.1:4723", udid: str = "", 
                browser: str = "chrome"):
     """The right driver for a plan: a browser for websites (Playwright, or Selenium with the Chrome or Edge
     installed on the computer), Appium for Android."""
+    if getattr(plan, "platform", "android") == "api":
+        from .api import ApiDriver
+        return ApiDriver(plan.url, headers=getattr(plan, "headers", {}))
     if getattr(plan, "platform", "android") == "web":
         if (web_engine or "playwright").lower() == "selenium":
             from .selenium_web import SeleniumWebDriver

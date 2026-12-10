@@ -36,7 +36,17 @@ def write_report(result: RunResult) -> Path:
                      f'<div class="kv"><span>Actual</span>{esc(s.actual)}</div>')
         shot = (f'<a href="{esc(s.screenshot)}" target="_blank"><img src="{esc(s.screenshot)}" loading="lazy" '
                 f'alt="Screen after step {s.number}"></a>' if s.screenshot else '<div class="noshot">no screenshot</div>')
-        src = f' &middot; <a href="{esc(s.page_source)}">screen source (XML)</a>' if s.page_source else ""
+        if s.response:
+            try:
+                head = "\n".join((folder / s.response).read_text(encoding="utf-8").splitlines()[:30])
+            except OSError:
+                head = ""
+            shot = (f'<pre class="http">{esc(head)}</pre><a href="{esc(s.response)}" target="_blank">'
+                    f'request and answer</a>')
+        elif result.device.get("platform") == "API":
+            shot = ""
+        src = (f' &middot; <a href="{esc(s.page_source)}">screen source (XML)</a>'
+               if s.page_source and s.page_source.endswith(".xml") else "")
         steps.append(
             f'<li class="step {s.status.lower()}"><div class="num">{s.number}</div><div class="body">'
             f'<div class="head">{badge(s.status)}<b>{esc(s.summary)}</b></div>'
@@ -73,6 +83,8 @@ body{{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,Se
 main{{max-width:980px;margin:0 auto;padding:24px}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}}
 h1{{font-size:20px;margin:6px 0}}.muted{{color:var(--muted)}}
+pre.http{{font:11px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:260px;
+overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:0 0 4px}}
 .badge{{display:inline-block;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600;margin-right:8px;
 white-space:nowrap}}
 .big .badge{{font-size:15px;padding:3px 12px}}

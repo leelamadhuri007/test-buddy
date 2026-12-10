@@ -26,6 +26,19 @@ function ApprovalCard({ run, onDone }) {
   )
 }
 
+// An API step's request and answer (secrets already masked by the engine), shown on demand.
+function Exchange({ runId, file }) {
+  const [text, setText] = useState(null)
+  const toggle = async () => {
+    if (text !== null) { setText(null); return }
+    try { setText(await (await fetch(fileUrl(runId, file))).text()) } catch { setText('(could not load)') }
+  }
+  return (<div className="mt-1">
+    <button className="text-xs text-indigo-600 underline dark:text-indigo-400" onClick={toggle}>{text === null ? 'Show request and answer' : 'Hide request and answer'}</button>
+    {text !== null && <pre className="mono mt-1 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-neutral-200 p-2 wrap-any dark:border-neutral-700">{text}</pre>}
+  </div>)
+}
+
 function StepRow({ step, runId, current, live }) {
   const status = current && live ? 'RUNNING' : step.status
   return (
@@ -46,6 +59,7 @@ function StepRow({ step, runId, current, live }) {
         {step.message && <div className={`mt-1 text-sm wrap-any ${step.status === 'FAILED' ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{step.message}</div>}
         {step.page_errors?.map((e, i) => <div key={i} className="mt-1 text-sm wrap-any text-amber-800 dark:text-amber-300">⚠ {e}</div>)}
         {step.crash_log && <a className="mr-3 text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.crash_log)} target="_blank" rel="noreferrer">Crash log</a>}
+        {step.response && <Exchange runId={runId} file={step.response} />}
         {step.page_source && <a className="text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.page_source)} target="_blank" rel="noreferrer">Screen source (XML)</a>}
       </div>
       {step.screenshot && (
@@ -101,8 +115,8 @@ export default function RunView() {
       </div>
 
       {!live && <Diagnosis run={run} plan={plan} onFixed={loadPlan} />}
-      {!live && <Baseline run={run} plan={plan} onChange={loadPlan} />}
-      {!live && <Visual run={run} plan={plan} />}
+      {!live && run.device?.platform !== 'API' && <Baseline run={run} plan={plan} onChange={loadPlan} />}
+      {!live && run.device?.platform !== 'API' && <Visual run={run} plan={plan} />}
 
       <div className="card">
         <h2 className="mb-1 font-semibold">Steps</h2>

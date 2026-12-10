@@ -29,6 +29,19 @@ Locators (target): id=..., text=..., textcontains=..., desc=..., xpath=... ; add
 Websites also css=... and testid=... (data-testid). desc= finds aria-label, placeholder, title or image alt text.
 
 A website plan has "platform": "web" and "app": {"url": "https://..."}; the test starts on that page.
+
+An API plan has "platform": "api" and "app": {"url": "https://api.example.com", "headers": {...}} (headers sent with
+every request, optional). Its steps:
+    request        target "METHOD /path" (or a full address); optional "body" (JSON) and "headers"
+    check_status   value: the expected status, e.g. 200, 201 or 2xx
+    check          target json=path (e.g. json=items[0].name, json=items.length) or header=Name; with a value the
+                   answer must hold exactly that value, without one the field must exist
+    check_not_shown  the field is NOT in the answer
+    save           target json=path, value: a name; later steps use {{name}} in the path, body or headers
+    check_time     value: the most milliseconds the last request may take
+    wait
+Secrets: {{env:NAME}} anywhere in a path, body or header reads the environment variable NAME; it is sent but never
+written to results or reports (nor are tokens, passwords or saved values with such names).
 """
 from __future__ import annotations
 
@@ -37,11 +50,14 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .locators import WEB_ONLY, LocatorError, parse_locator
+from .locators import API_ONLY, WEB_ONLY, LocatorError, parse_locator
 
-ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait", "open", "press"}
+ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait", "open", "press",
+           "request", "check_status", "save", "check_time"}
 WEB_ACTIONS = {"open", "press"}
-PLATFORMS = ("android", "web")
+API_ACTIONS = {"request", "check_status", "check", "check_not_shown", "save", "check_time", "wait"}
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+PLATFORMS = ("android", "web", "api")
 NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to"}
 MAX_WAIT_SECONDS = 30
 
@@ -56,6 +72,16 @@ class Step:
     target: str = ""
     value: str = ""
     description: str = ""
+    headers: dict = field(default_factory=dict)     # API request steps only
+
+    @property
+    def method(self) -> str:
+        return self.target.split(None, 1)[0].upper() if self.action == "request" and self.target else ""
+
+    @property
+    def path(self) -> str:
+        parts = self.target.split(None, 1)
+        return parts[1].strip() if self.action == "request" and len(parts) > 1 else ""
 
     @property
     def secret(self) -> bool:
@@ -68,6 +94,14 @@ class Step:
     def summary(self) -> str:
         if self.description:
             return self.description
+        if self.action == "request":
+            return f"Send {self.target}"
+        if self.action == "check_status":
+            return f"Check the status is {self.value}"
+        if self.action == "save":
+            return f"Save {self.target} as {{{{{self.value}}}}}"
+        if self.action == "check_time":
+            return f"Check the answer took at most {self.value} ms"
         words = {"tap": "Tap", "type": "Type into", "check": "Check", "check_not_shown": "Check not shown",
                  "scroll_to": "Scroll to", "back": "Press Back", "hide_keyboard": "Hide keyboard", "wait": "Wait",
                  "open": "Open", "press": "Press"}
@@ -90,7 +124,8 @@ class Plan:
     instruction: str = ""
     extra: dict = field(default_factory=dict)
     platform: str = "android"
-    url: str = ""                                   # websites: the start page
+    url: str = ""                                   # websites: the start page; APIs: the base address
+    headers: dict = field(default_factory=dict)     # APIs: headers sent with every request
 
 
 def plan_from_dict(data: dict) -> Plan:
@@ -110,6 +145,12 @@ def plan_from_dict(data: dict) -> Plan:
     url = str(app.get("url", "") or "").strip()
     if platform == "web" and not re.match(r"^(https?|file)://", url):
         problems.append("A website plan needs 'app': {\"url\": \"https://...\"} (the page the test starts on).")
+    if platform == "api" and not re.match(r"^https?://", url):
+        problems.append("An API plan needs 'app': {\"url\": \"https://...\"} (the address all request paths start from).")
+    app_headers = app.get("headers") or {}
+    if not isinstance(app_headers, dict) or not all(isinstance(v, str) for v in app_headers.values()):
+        problems.append("'app.headers' must be an object of text values, like {\"Accept\": \"application/json\"}.")
+        app_headers = {}
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         problems.append("'steps' must be a non-empty list.")
@@ -120,11 +161,24 @@ def plan_from_dict(data: dict) -> Plan:
             problems.append(f"step {i}: must be an object.")
             continue
         action = str(s.get("action", "")).strip()
+        value = s.get("value")
+        if "body" in s and s["body"] is not None:                       # request body as JSON
+            value = s["body"] if isinstance(s["body"], str) else json.dumps(s["body"], ensure_ascii=False)
+        headers = s.get("headers") or {}
+        if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
+            problems.append(f"step {i}: 'headers' must be an object of text values.")
+            headers = {}
         step = Step(action=action, target=str(s.get("target", "") or "").strip(),
-                    value=str(s.get("value", "") if s.get("value") is not None else ""),
-                    description=str(s.get("description", "") or "").strip())
+                    value=str(value if value is not None else ""),
+                    description=str(s.get("description", "") or "").strip(), headers=dict(headers))
         if action not in ACTIONS:
             problems.append(f"step {i}: unknown action '{action}'. Use one of: {', '.join(sorted(ACTIONS))}.")
+        if platform == "api":
+            _check_api_step(i, step, problems)
+            steps.append(step)
+            continue
+        if action in ("request", "check_status", "save", "check_time"):
+            problems.append(f"step {i} ({action}): only for API tests.")
         if action in NEEDS_TARGET and not step.target:
             problems.append(f"step {i} ({action}): 'target' is missing.")
         if action in NEEDS_TARGET - {"scroll_to"} and step.target:
@@ -136,6 +190,8 @@ def plan_from_dict(data: dict) -> Plan:
             problems.append(f"step {i} ({action}): only for websites.")
         if action in ("open", "press") and not step.value.strip():
             problems.append(f"step {i} ({action}): 'value' is missing (an address for open, a key for press).")
+        if step.target.split("=", 1)[0] in API_ONLY:
+            problems.append(f"step {i} ({action}): {step.target.split('=', 1)[0]}= targets only work for API tests.")
         if platform != "web" and step.target.split("=", 1)[0] in WEB_ONLY:
             problems.append(f"step {i} ({action}): {step.target.split('=', 1)[0]}= locators only work for websites.")
         if action == "type" and step.value == "":
@@ -152,7 +208,41 @@ def plan_from_dict(data: dict) -> Plan:
     return Plan(name=name, steps=steps, app_package=str(app.get("package", "") or ""),
                 app_path=str(app.get("path", "") or ""), instruction=str(data.get("instruction", "") or ""),
                 extra={k: v for k, v in data.items() if k not in ("name", "app", "steps", "instruction", "platform")},
-                platform=platform, url=url)
+                platform=platform, url=url, headers=dict(app_headers))
+
+
+def _check_api_step(i: int, step: Step, problems: list[str]) -> None:
+    a = step.action
+    if a not in API_ACTIONS:
+        problems.append(f"step {i}: '{a}' is not an API step. Use one of: {', '.join(sorted(API_ACTIONS))}.")
+        return
+    if a == "request":
+        if step.method not in METHODS or not step.path:
+            problems.append(f"step {i} (request): 'target' must be a method and a path, like \"GET /products\" "
+                            f"or \"POST /cart\" (methods: {', '.join(METHODS)}).")
+        if step.value and "{{" not in step.value:
+            try:
+                json.loads(step.value)
+            except ValueError:
+                problems.append(f"step {i} (request): the body is not valid JSON.")
+    elif a == "check_status":
+        if not re.match(r"^[1-5](\d\d|xx)$", step.value.strip()):
+            problems.append(f"step {i} (check_status): 'value' must be a status like 200, 404 or 2xx.")
+    elif a in ("check", "check_not_shown", "save"):
+        kind = step.target.split("=", 1)[0]
+        if kind not in ("json", "header") or "=" not in step.target or not step.target.split("=", 1)[1]:
+            problems.append(f"step {i} ({a}): 'target' must be json=path (e.g. json=items[0].name) or header=Name.")
+        if a == "save" and not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,40}$", step.value):
+            problems.append(f"step {i} (save): 'value' must be a name (letters, digits, _), used later as {{{{name}}}}.")
+    elif a == "check_time":
+        if not step.value.strip().isdigit() or not 0 < int(step.value) <= 600000:
+            problems.append(f"step {i} (check_time): 'value' must be a number of milliseconds.")
+    elif a == "wait":
+        try:
+            if not 0 < float(step.value or 0) <= MAX_WAIT_SECONDS:
+                raise ValueError
+        except ValueError:
+            problems.append(f"step {i} (wait): 'value' must be a number of seconds from 0 to {MAX_WAIT_SECONDS}.")
 
 
 def load_plan(path: str | Path) -> Plan:

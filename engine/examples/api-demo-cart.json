@@ -1,0 +1,19 @@
+{
+  "name": "API: log in and add a backpack to the cart",
+  "platform": "api",
+  "instruction": "Through the Buddy Shop demo API: log in with the demo user, add the Trail Backpack to the cart and check the cart. The login password comes from TB_WEB_PASSWORD.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/api/"},
+  "steps": [
+    {"action": "request", "target": "POST /login", "body": {"email": "demo@example.com", "password": "{{env:TB_WEB_PASSWORD}}"}, "description": "Log in as the demo user"},
+    {"action": "check_status", "value": "200", "description": "Login works"},
+    {"action": "save", "target": "json=token", "value": "token", "description": "Keep the login token"},
+    {"action": "request", "target": "GET /products", "description": "List the products"},
+    {"action": "check", "target": "json=products[0].name", "value": "Trail Backpack", "description": "The first product is the Trail Backpack"},
+    {"action": "save", "target": "json=products[0].id", "value": "backpack_id", "description": "Keep the backpack's id"},
+    {"action": "request", "target": "POST /cart", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"product_id": 1, "quantity": 1}, "description": "Add the backpack to the cart"},
+    {"action": "check_status", "value": "201", "description": "It was added"},
+    {"action": "check", "target": "json=items[0].product_id", "value": "{{backpack_id}}", "description": "The cart holds the backpack"},
+    {"action": "check", "target": "json=total", "value": "49.99", "description": "The total is 49.99"},
+    {"action": "check_time", "value": "2000", "description": "The answer came within 2 seconds"}
+  ]
+}

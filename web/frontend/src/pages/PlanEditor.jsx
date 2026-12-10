@@ -4,33 +4,57 @@ import { api } from '../api.js'
 import { ErrorBox, PageTitle } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
 
+const UI = ['android', 'web']
 const ACTIONS = {
-  tap: { label: 'Tap', target: true, value: false, hint: 'id=loginBtn · text=Log In · desc=Cart · textcontains=Back · add |2 for the 2nd match' },
-  type: { label: 'Type text', target: true, value: true, valueHint: 'text to type, or env:NAME to read a secret from the computer' },
+  request: { label: 'Send request', target: true, value: true, on: ['api'], hint: 'method and path: GET /products · POST /cart · GET /orders/{{order_id}}', valueHint: 'body as JSON (optional); secrets as {{env:NAME}}' },
+  check_status: { label: 'Check status', target: false, value: true, on: ['api'], valueHint: 'e.g. 200, 201, 404 or 2xx' },
+  save: { label: 'Save a value', target: true, value: true, on: ['api'], hint: 'json=token · json=items[0].id', valueHint: 'a name; later steps use it as {{name}}' },
+  check_time: { label: 'Check speed (ms)', target: false, value: true, on: ['api'], valueHint: 'the most milliseconds the last request may take' },
+  tap: { label: 'Tap', target: true, value: false, on: UI, hint: 'id=loginBtn · text=Log In · desc=Cart · textcontains=Back · add |2 for the 2nd match' },
+  type: { label: 'Type text', on: UI, target: true, value: true, valueHint: 'text to type, or env:NAME to read a secret from the computer' },
   check: { label: 'Check text / shown', target: true, value: true, valueHint: 'exact text expected (leave empty: just check it is shown)' },
   check_not_shown: { label: 'Check NOT shown', target: true, value: false },
-  scroll_to: { label: 'Scroll to text', target: true, value: false, hint: 'the visible text to scroll to, e.g. Sauce Labs Onesie' },
-  back: { label: 'Press Back', target: false, value: false },
-  hide_keyboard: { label: 'Hide keyboard', target: false, value: false, only: 'android' },
+  scroll_to: { label: 'Scroll to text', on: UI, target: true, value: false, hint: 'the visible text to scroll to, e.g. Sauce Labs Onesie' },
+  back: { label: 'Press Back', on: UI, target: false, value: false },
+  hide_keyboard: { label: 'Hide keyboard', target: false, value: false, on: ['android'] },
   wait: { label: 'Wait (seconds)', target: false, value: true, valueHint: 'seconds, at most 30' },
-  open: { label: 'Open address', target: false, value: true, only: 'web', valueHint: 'a full address, or a path like /cart or #/cart' },
-  press: { label: 'Press key', target: false, value: true, only: 'web', valueHint: 'Enter, Tab, Escape, ArrowDown…' },
+  open: { label: 'Open address', target: false, value: true, on: ['web'], valueHint: 'a full address, or a path like /cart or #/cart' },
+  press: { label: 'Press key', target: false, value: true, on: ['web'], valueHint: 'Enter, Tab, Escape, ArrowDown…' },
 }
+const API_CHECK_HINT = 'json=items[0].name · json=items.length · header=Content-Type'
 const WEB_HINT = 'id=login · text=Log in · desc=Search (label, placeholder or alt text) · testid=cart-count · css=.card a · add |2 for the 2nd match'
 
 const EMPTY = { name: '', instruction: '', platform: 'android', app: { package: '', path: '', url: '' }, steps: [{ action: 'tap', target: '', value: '', description: '' }] }
 
+// Plans store a request's body as JSON and its headers as an object; the form edits both as text.
+export function normalize(p) {
+  return { ...EMPTY, ...p, app: { ...EMPTY.app, ...(p.app || {}) },
+    steps: (p.steps || []).map((s) => ({ target: '', description: '', ...s,
+      value: s.body !== undefined ? (typeof s.body === 'string' ? s.body : JSON.stringify(s.body)) : (s.value ?? ''),
+      body: undefined,
+      headersText: Object.entries(s.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n') })) }
+}
+
 function clean(plan) {
-  const web = plan.platform === 'web'
-  const app = web ? { url: plan.app?.url?.trim() || '' } : { package: plan.app?.package?.trim() || '' }
-  if (!web && plan.app?.path?.trim()) app.path = plan.app.path.trim()
+  const platform = plan.platform || 'android'
+  const app = platform === 'android' ? { package: plan.app?.package?.trim() || '' } : { url: plan.app?.url?.trim() || '' }
+  if (platform === 'android' && plan.app?.path?.trim()) app.path = plan.app.path.trim()
+  if (platform === 'api' && plan.app?.headers && Object.keys(plan.app.headers).length) app.headers = plan.app.headers
   return {
-    name: plan.name.trim(), instruction: plan.instruction?.trim() || '', ...(web ? { platform: 'web' } : {}), app,
+    name: plan.name.trim(), instruction: plan.instruction?.trim() || '', ...(platform !== 'android' ? { platform } : {}), app,
     steps: plan.steps.map((s) => {
       const a = ACTIONS[s.action] || {}
       const out = { action: s.action }
       if (a.target) out.target = (s.target || '').trim()
-      if (a.value && s.value !== '') out.value = s.value
+      if (s.action === 'request') {
+        if (s.value?.trim()) { try { out.body = JSON.parse(s.value) } catch { out.value = s.value } }
+        const headers = {}
+        for (const line of (s.headersText || '').split('\n')) {
+          const i = line.indexOf(':')
+          if (i > 0) headers[line.slice(0, i).trim()] = line.slice(i + 1).trim()
+        }
+        if (Object.keys(headers).length) out.headers = headers
+      } else if (a.value && s.value !== '') out.value = s.value
       if (s.description?.trim()) out.description = s.description.trim()
       return out
     }),
@@ -49,7 +73,7 @@ export default function PlanEditor() {
 
   useEffect(() => {
     if (!id) return
-    api.get(`/api/plans/${id}`).then((p) => setPlan({ ...EMPTY, ...p.plan, app: { ...EMPTY.app, ...(p.plan.app || {}) } }))
+    api.get(`/api/plans/${id}`).then((p) => setPlan(normalize(p.plan)))
       .catch(setError)
   }, [id])
 
@@ -88,8 +112,7 @@ export default function PlanEditor() {
   const applyJson = () => {
     try {
       const p = JSON.parse(json)
-      setPlan({ ...EMPTY, ...p, app: { ...EMPTY.app, ...(p.app || {}) },
-        steps: (p.steps || []).map((s) => ({ target: '', value: '', description: '', ...s, value: s.value ?? '' })) })
+      setPlan(normalize(p))
       setShowJson(false); setErrors([])
     } catch (e) { setErrors([`That is not valid JSON: ${e.message}`]) }
   }
@@ -130,13 +153,17 @@ export default function PlanEditor() {
               <textarea className="input mt-1" rows={2} value={plan.instruction} onChange={(e) => set({ instruction: e.target.value })} />
             </label>
             <div className="md:col-span-2 flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label="What is tested">
-              {[['android', 'Android app'], ['web', 'Website']].map(([k, label]) => (
+              {[['android', 'Android app'], ['web', 'Website'], ['api', 'API']].map(([k, label]) => (
                 <label key={k} className="flex items-center gap-2">
                   <input type="radio" name="platform" checked={(plan.platform || 'android') === k} onChange={() => set({ platform: k })} /> {label}
                 </label>
               ))}
             </div>
-            {plan.platform === 'web' ? (
+            {plan.platform === 'api' ? (
+            <label className="text-sm font-medium md:col-span-2">API base address <span className="muted font-normal">(request paths start from here)</span>
+              <input className="input mt-1 mono" value={plan.app.url} onChange={(e) => set({ app: { ...plan.app, url: e.target.value } })} placeholder="https://api.staging.example.com/" />
+            </label>
+            ) : plan.platform === 'web' ? (
             <label className="text-sm font-medium md:col-span-2">Website address <span className="muted font-normal">(the page the test starts on)</span>
               <input className="input mt-1 mono" value={plan.app.url} onChange={(e) => set({ app: { ...plan.app, url: e.target.value } })} placeholder="https://staging.example.com/" />
             </label>
@@ -156,16 +183,17 @@ export default function PlanEditor() {
               {plan.steps.map((s, i) => {
                 const a = ACTIONS[s.action] || ACTIONS.tap
                 const platform = plan.platform || 'android'
-                const hint = platform === 'web' && s.action !== 'scroll_to' && a.hint ? WEB_HINT : a.hint
+                const hint = platform === 'api' && ['check', 'check_not_shown'].includes(s.action) ? API_CHECK_HINT
+                  : platform === 'web' && s.action !== 'scroll_to' && a.hint ? WEB_HINT : a.hint
                 return (
                   <li key={i} className="rounded-lg border border-neutral-200 p-3 dark:border-neutral-700">
                     <div className="flex flex-wrap items-start gap-2">
                       <span className="mt-2 w-6 text-right font-bold muted">{i + 1}</span>
                       <select aria-label={`Step ${i + 1} action`} className="input w-44" value={s.action} onChange={(e) => setStep(i, { action: e.target.value })}>
-                        {Object.entries(ACTIONS).filter(([k, v]) => !v.only || v.only === platform || k === s.action).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                        {Object.entries(ACTIONS).filter(([k, v]) => !v.on || v.on.includes(platform) || k === s.action).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                       </select>
-                      {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={s.action === 'scroll_to' ? 'text to scroll to' : 'id=loginBtn'} onChange={(e) => setStep(i, { target: e.target.value })} />}
-                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
+                      {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={{ scroll_to: 'text to scroll to', request: 'GET /products', save: 'json=token' }[s.action] || (platform === 'api' ? 'json=items[0].name' : 'id=loginBtn')} onChange={(e) => setStep(i, { target: e.target.value })} />}
+                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter', request: '{"product_id": 1}', check_status: '200', save: 'token', check_time: '2000' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
                       <div className="flex gap-1">
                         <button className="btn-ghost px-2" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
                         <button className="btn-ghost px-2" aria-label="Move down" disabled={i === plan.steps.length - 1} onClick={() => move(i, 1)}>↓</button>
@@ -174,13 +202,16 @@ export default function PlanEditor() {
                     </div>
                     <div className="ml-8 mt-2">
                       <input aria-label={`Step ${i + 1} description`} className="input" value={s.description} placeholder="Description in plain English (shown in the report)" onChange={(e) => setStep(i, { description: e.target.value })} />
+                      {s.action === 'request' && (
+                        <textarea aria-label={`Step ${i + 1} headers`} rows={1} className="input mono mt-2" value={s.headersText || ''} placeholder="Headers, one per line: Authorization: Bearer {{token}}" onChange={(e) => setStep(i, { headersText: e.target.value })} />
+                      )}
                       {(hint || a.valueHint) && <p className="mt-1 text-xs muted">{[hint, a.valueHint].filter(Boolean).join(' — ')}</p>}
                     </div>
                   </li>
                 )
               })}
             </ol>
-            <button className="btn-ghost mt-3" onClick={() => set({ steps: [...plan.steps, { action: 'tap', target: '', value: '', description: '' }] })}>+ Add step</button>
+            <button className="btn-ghost mt-3" onClick={() => set({ steps: [...plan.steps, { action: plan.platform === 'api' ? 'request' : 'tap', target: '', value: '', description: '' }] })}>+ Add step</button>
           </div>
         </>
       )}

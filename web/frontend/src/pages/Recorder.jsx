@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
 import { ErrorBox, PageTitle } from '../ui.jsx'
+import { ApiStart } from './ApiRecorder.jsx'
 
 const MODES = [
   ['tap', 'Tap', 'Click a button or text on the screen: it is tapped for real and recorded.'],
@@ -23,6 +24,7 @@ function smallestAt(elements, x, y) {
 }
 
 function Start({ onStarted }) {
+  const navigate = useNavigate()
   const [kind, setKind] = useState(localStorage.getItem('tb.rec.kind') || 'android')
   const [pkg, setPkg] = useState(localStorage.getItem('tb.rec.package') || '')
   const [url, setUrl] = useState(localStorage.getItem('tb.rec.url') || `${window.location.origin}/demo-shop/`)
@@ -40,17 +42,17 @@ function Start({ onStarted }) {
   }
   return (
     <div className="card max-w-2xl">
-      <p className="mb-4">The screen appears here. Click on it to tap, type and check things; every action becomes a
-        test step. No AI, no code. The app or website starts fresh, as in a test run.</p>
+      <p className="mb-4">The screen appears here (for an API: the answers). Click to tap, type, check and save things;
+        every action becomes a test step. No AI, no code.</p>
       <ErrorBox error={error} />
       <div className="mb-3 flex gap-4 text-sm" role="radiogroup" aria-label="What to record">
-        {[['android', 'Android app'], ['web', 'Website']].map(([k, label]) => (
+        {[['android', 'Android app'], ['web', 'Website'], ['api', 'API']].map(([k, label]) => (
           <label key={k} className="flex items-center gap-2">
             <input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> {label}
           </label>
         ))}
       </div>
-      {web ? (<>
+      {kind === 'api' ? <ApiStart onStarted={() => navigate('/record/api')} /> : web ? (<>
       <label className="block text-sm font-medium">Website address
         <input className="input mono mt-1" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://staging.example.com/" />
       </label>
@@ -86,7 +88,10 @@ export default function Recorder() {
   const [steps, setSteps] = useState([])
   const img = useRef(null)
 
-  useEffect(() => { api.get('/api/recorder').then(setState).catch(setError) }, [])
+  useEffect(() => {
+    api.get('/api/api-recorder').then((s) => { if (s.active) navigate('/record/api') }).catch(() => {})
+    api.get('/api/recorder').then(setState).catch(setError)
+  }, []) // eslint-disable-line
   useEffect(() => { if (state) setSteps(state.steps) }, [state?.steps])                 // eslint-disable-line
   useEffect(() => setHover(null), [state?.version])                                     // new screen: old box is wrong
   const syncSteps = async (next) => {

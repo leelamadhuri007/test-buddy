@@ -32,7 +32,7 @@ export default function Plans() {
               <li key={p.id} className="flex flex-wrap items-center gap-3 py-3">
                 <div className="min-w-0 flex-1">
                   <Link to={`/plans/${p.id}`} className="font-semibold hover:underline">{p.name}</Link>
-                  <div className="text-xs muted wrap-any">{p.platform === 'web' ? '🌐 Website · ' : ''}{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>
+                  <div className="text-xs muted wrap-any">{p.platform === 'web' ? '🌐 Website · ' : p.platform === 'api' ? '⇄ API · ' : ''}{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>
                 </div>
                 <div className="flex items-center gap-2 text-xs muted">
                   {p.flaky && <span className="rounded-md border border-amber-500 px-2 py-0.5 font-semibold text-amber-800 dark:text-amber-300" title="Passed and failed since its last edit">! Possibly flaky</span>}
@@ -49,11 +49,11 @@ export default function Plans() {
       {examples?.length > 0 && (
         <div className="card mt-5">
           <h2 className="mb-1 font-semibold">Examples</h2>
-          <p className="mb-3 text-sm muted">Ready-made plans. Android ones use the free Sauce Labs demo app (set the app file in Devices &amp; settings first). Website ones use Buddy Shop, a demo website that comes with Test Buddy (no phone needed). The login example reads the demo password from <span className="mono">TB_WEB_PASSWORD</span>: before starting Test Buddy, run <span className="mono">$env:TB_WEB_PASSWORD = "buddy123"</span> (a public demo password).</p>
+          <p className="mb-3 text-sm muted">Ready-made plans. Android ones use the free Sauce Labs demo app (set the app file in Devices &amp; settings first). Website ones use Buddy Shop, a demo website that comes with Test Buddy (no phone needed). API ones use the Buddy Shop demo API. The login examples read the demo password from <span className="mono">TB_WEB_PASSWORD</span>: before starting Test Buddy, run <span className="mono">$env:TB_WEB_PASSWORD = "buddy123"</span> (a public demo password).</p>
           <ul className="space-y-2">
             {examples.map((ex) => (
               <li key={ex.file} className="flex items-center justify-between gap-3 text-sm">
-                <span>{ex.plan?.platform === 'web' ? '🌐 ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span></span>
+                <span>{ex.plan?.platform === 'web' ? '🌐 ' : ex.plan?.platform === 'api' ? '⇄ ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span></span>
                 <button className="btn-ghost" onClick={() => addExample(ex)}>Add to my plans</button>
               </li>
             ))}

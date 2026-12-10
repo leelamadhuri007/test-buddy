@@ -19,6 +19,7 @@ from testbuddy.drivers import driver_for
 from testbuddy.plan import Plan, PlanError, plan_from_dict
 
 from .db import Database
+from .api_recorder import ApiRecorder, ApiRecorderError
 from .recorder import Recorder, RecorderError
 from .runs import RunBusy, RunManager
 
@@ -57,6 +58,31 @@ class RecAction(BaseModel):
     y: float | None = None
     value: str | None = None
     confirm: bool = False
+
+
+class ApiRecStart(BaseModel):
+    url: str
+    headers: dict[str, str] | None = None
+
+
+class ApiRecSend(BaseModel):
+    method: str
+    path: str
+    body: str | None = None
+    headers: dict[str, str] | None = None
+    description: str | None = None
+    confirm: bool = False
+
+
+class ApiRecCheck(BaseModel):
+    kind: str
+    path: str | None = None
+    value: str | None = None
+
+
+class ApiRecSave(BaseModel):
+    path: str
+    name: str
 
 
 class RecSteps(BaseModel):
@@ -111,15 +137,17 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     db = Database(data_dir / "testbuddy.db")
     runs_dir = (data_dir / "runs").resolve()
     manager = RunManager(db, runs_dir, driver_factory)
-    app = FastAPI(title="Test Buddy", version="0.4.0")
+    app = FastAPI(title="Test Buddy", version="0.5.0")
     recorder = Recorder(manager._busy, driver_factory)
+    api_recorder = ApiRecorder()
+    app.state.api_recorder = api_recorder
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
 
     # ---------------------------------------------------------------- status
 
     @app.get("/api/status")
     def status():
-        return {"version": "0.4.0", "busy": manager.busy(), "recording": recorder.active,
+        return {"version": "0.5.0", "busy": manager.busy(), "recording": recorder.active,
                 "ai_connected": bool(os.environ.get("ANTHROPIC_API_KEY")), "ai_available": False}
 
     @app.get("/api/doctor")
@@ -164,7 +192,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             try:
                 body = json.loads(f.read_text(encoding="utf-8"))
                 url = (body.get("app") or {}).get("url", "")
-                if body.get("platform") == "web" and "/demo-shop/" in url:     # the demo shop served by this app
+                if body.get("platform") in ("web", "api") and "/demo-shop/" in url:     # the demo shop served by this app
                     body["app"]["url"] = here + "/demo-shop/" + url.split("/demo-shop/", 1)[1]
                 out.append({"file": f.name, "name": body.get("name", f.stem), "steps": len(body.get("steps", [])),
                             "plan": body})
@@ -391,17 +419,75 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         recorder.stop()
         return {"ok": True}
 
+    # ---------------------------------------------------------------- API recorder
+
+    def _arec(fn, *args, **kw):
+        try:
+            return fn(*args, **kw)
+        except ApiRecorderError as e:
+            raise HTTPException(409 if "already open" in str(e) else 422, {"errors": [str(e)]}) from None
+
+    @app.get("/api/api-recorder")
+    def api_recorder_state():
+        return api_recorder.state()
+
+    @app.post("/api/api-recorder/start")
+    def api_recorder_start(body: ApiRecStart):
+        return _arec(api_recorder.start, body.url, body.headers)
+
+    @app.post("/api/api-recorder/send")
+    def api_recorder_send(body: ApiRecSend):
+        return _arec(api_recorder.send, body.method, body.path, body.body or "", body.headers, body.confirm,
+                     body.description or "")
+
+    @app.post("/api/api-recorder/check")
+    def api_recorder_check(body: ApiRecCheck):
+        return _arec(api_recorder.check, body.kind, body.path or "", body.value)
+
+    @app.post("/api/api-recorder/save-value")
+    def api_recorder_save_value(body: ApiRecSave):
+        return _arec(api_recorder.save, body.path, body.name)
+
+    @app.put("/api/api-recorder/steps")
+    def api_recorder_steps(body: RecSteps):
+        return _arec(api_recorder.set_steps, body.steps)
+
+    @app.post("/api/api-recorder/undo")
+    def api_recorder_undo():
+        return api_recorder.undo()
+
+    @app.post("/api/api-recorder/save", status_code=201)
+    def api_recorder_save(body: RecSave):
+        if not api_recorder.active:
+            raise HTTPException(409, "No API recording is open.")
+        plan_body = api_recorder.plan(body.name, body.instruction or "", body.steps)
+        if not plan_body["steps"]:
+            raise HTTPException(422, {"errors": ["Record at least one step first."]})
+        check_plan(plan_body)
+        plan_id = db.create_plan(plan_body)
+        api_recorder.stop()
+        return db.get_plan(plan_id)
+
+    @app.post("/api/api-recorder/stop")
+    def api_recorder_stop():
+        api_recorder.stop()
+        return {"ok": True}
+
     # ---------------------------------------------------------------- demo website
 
     from testbuddy.demo_site import SITE as DEMO_SITE
 
-    @app.get("/demo-shop/api/fail")
-    def demo_fail():
-        return JSONResponse({"error": "demo server error"}, status_code=500)     # deliberate, for the bug detective
+    from testbuddy.demo_site import handle_api
 
-    @app.get("/demo-shop/api/stock")
-    def demo_stock():
-        return {"stock": 5}
+    @app.api_route("/demo-shop/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def demo_api(path: str, request: Request):
+        body = await request.body()
+        import anyio
+        status, answer = await anyio.to_thread.run_sync(handle_api, request.method, path, dict(request.headers),
+                                                        body[:1_000_000])
+        if answer is None:
+            return Response(status_code=status)
+        return JSONResponse(answer, status_code=status)        # api/fail and the cart bugs are deliberate
 
     @app.get("/demo-shop")
     def demo_root():

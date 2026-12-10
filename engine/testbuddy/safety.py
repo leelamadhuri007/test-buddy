@@ -15,10 +15,17 @@ RISKY = [
 
 
 def needs_approval(step: Step) -> str | None:
-    """The reason a person must approve this step, or None. Only taps (and typing into such fields) act."""
-    if step.action not in ("tap", "type"):
+    """The reason a person must approve this step, or None. Only taps, typing and API requests that change
+    something act."""
+    if step.action == "request":
+        if step.method == "DELETE":
+            return "deletes something"
+        if step.method in ("GET", "HEAD", "OPTIONS", ""):
+            return None
+    elif step.action not in ("tap", "type"):
         return None
-    text = " ".join((step.target, step.description, "" if step.secret else step.value))
+    text = " ".join((step.target, step.description, "" if step.secret or "{{env:" in step.value else step.value))
+    text = text.replace("/", " ")
     text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)            # placeOrderBtn -> place Order Btn
     text = text.lower().replace("_", " ").replace("-", " ").replace("=", " ")
     for pattern, reason in RISKY:

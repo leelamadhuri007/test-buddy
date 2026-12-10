@@ -38,10 +38,10 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 |---|---|
 | Dashboard | Number of plans and runs, pass rate of the last 20 runs, recent runs with the reason for each result |
 | AI agent | Says plainly that the AI is not connected yet. Test Buddy works fully without it |
-| Record a test | The live phone screen, or a website, in the browser. Click to tap, type and check; every action becomes a step with a robust locator. No AI, no code |
+| Record a test | The live phone screen, or a website, in the browser. Click to tap, type and check; every action becomes a step with a robust locator. For an **API**: send requests, see the answer, and click **Check** or **Save** next to any value. No AI, no code |
 | Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
-| Plan editor | Name, Android app or website address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
-| Run | Live progress, screenshot after every step, expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. Passed runs can become the **visual baseline**; later runs show which screens look different |
+| Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
+| Run | Live progress, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. Passed runs can become the **visual baseline**; later runs show which screens look different |
 | Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, API key) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge) |
 
 ## Rules
@@ -61,7 +61,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 ## For developers
 
 - Backend: `web/backend/testbuddy_web` (FastAPI). `app.py` API, `runs.py` background runs and approvals,
-  `recorder.py` screen recorder, `db.py` SQLite.
+  `recorder.py` screen recorder, `api_recorder.py` API recorder, `db.py` SQLite. The demo shop and its API are
+  served at `/demo-shop/`.
 - Frontend: `web/frontend` (React 19, Vite, Tailwind 4). `npm run dev` serves it on :5173 with API calls sent to
   :8765; `npm run build` makes `dist/`, which the backend serves.
 - Tests (fake device, no emulator needed):
@@ -72,7 +73,7 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
-Tested: 55 API tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
+Tested: 58 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
 - Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the
   approval card, plan checks, settings, dashboard.
 - Stage 3: a test recorded by clicking (4 steps) that then passed on its own; a real app crash found and diagnosed
@@ -86,7 +87,14 @@ Tested: 55 API tests (fake device; one in a real browser). In the browser on the
 - Selenium (setting switched to Selenium + Edge in Devices & settings): the login and cart example passed 13/13;
   the broken mug was diagnosed from its JavaScript error; the recorded website test passed and its screenshots
   matched the Playwright baseline (0.01% different); recording worked (a click became `tap text=Desk Lamp`).
+- Stage 5 (APIs, the Buddy Shop demo API): an API test recorded in the browser (log in with the password from
+  `{{env:TB_WEB_PASSWORD}}`, save the token, add two desk lamps with `Bearer {{token}}`, check status, count and
+  total); a typed plain password was refused; after changing the expected total to 49 in the plan editor, the run
+  found the deliberate quantity bug (“expected 49 but the API answers 24.5”, likely app bug); the request and answer
+  shown on the run page with the token hidden; the two API examples passed 11/11 and found the bug.
+  Not clicked in the browser: the name dialog of **Save** (the value was saved through the same button with the
+  dialog answered automatically) and the DELETE approval card (covered by an automated test).
 Not tested on the real device: the “app too slow” and “error message on screen” diagnoses (tested on the fake
 device only).
-Not yet: the AI agent, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
+Not yet: real-world APIs, non-JSON answers, the AI agent, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
 real-world websites beyond the demo. One test or recording at a time, even when one is a website.

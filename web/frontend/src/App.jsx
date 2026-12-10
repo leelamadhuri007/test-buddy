@@ -6,6 +6,7 @@ import Runs from './pages/Runs.jsx'
 import RunView from './pages/RunView.jsx'
 import Devices from './pages/Devices.jsx'
 import Agent from './pages/Agent.jsx'
+import ApiRecorder from './pages/ApiRecorder.jsx'
 import Recorder from './pages/Recorder.jsx'
 
 const NAV = [
@@ -41,6 +42,7 @@ export default function App() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/agent" element={<Agent />} />
           <Route path="/record" element={<Recorder />} />
+          <Route path="/record/api" element={<ApiRecorder />} />
           <Route path="/plans" element={<Plans />} />
           <Route path="/plans/new" element={<PlanEditor />} />
           <Route path="/plans/:id" element={<PlanEditor />} />
