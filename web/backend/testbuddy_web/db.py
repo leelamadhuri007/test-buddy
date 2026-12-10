@@ -32,6 +32,19 @@ CREATE TABLE IF NOT EXISTS runs (
     current_step INTEGER,
     approval TEXT                    -- JSON {step, summary, reason} while waiting for a person
 );
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created TEXT NOT NULL,
+    task TEXT NOT NULL,              -- e.g. "plan"
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    mock INTEGER NOT NULL DEFAULT 0,
+    ok INTEGER NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    seconds REAL NOT NULL DEFAULT 0,
+    cost_usd REAL                    -- NULL when the price is not known
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -168,6 +181,23 @@ class Database:
             del d["steps"]
             out.append(d)
         return out
+
+    # ---------------------------------------------------------------- AI usage (counts only: no prompts, no keys)
+
+    def add_ai_usage(self, task: str, ok: bool, usage: list[dict], provider: str = "", model: str = "") -> None:
+        for u in usage or [{"provider": provider, "model": model}]:
+            self._insert("INSERT INTO ai_usage (created, task, provider, model, mock, ok, input_tokens, output_tokens,"
+                         " seconds, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (now(), task, u.get("provider") or provider, u.get("model") or model, int(bool(u.get("mock"))),
+                          int(ok), int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0),
+                          float(u.get("seconds") or 0), u.get("cost_usd")))
+
+    def ai_usage_totals(self) -> dict:
+        r = self._exec("SELECT COUNT(*) n, COALESCE(SUM(input_tokens),0) tin, COALESCE(SUM(output_tokens),0) tout, "
+                       "COALESCE(SUM(cost_usd),0) cost, SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) unknown, "
+                       "SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END) failed FROM ai_usage WHERE mock=0")[0]
+        return {"requests": r["n"], "input_tokens": r["tin"], "output_tokens": r["tout"],
+                "cost_usd": round(r["cost"], 4), "cost_unknown": r["unknown"] or 0, "failed": r["failed"] or 0}
 
     # ---------------------------------------------------------------- settings
 

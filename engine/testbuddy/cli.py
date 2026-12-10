@@ -10,6 +10,9 @@
                                                     [--slack] [--jira]   send a summary / file app bugs (only when given)
     python -m testbuddy notify runs/<run folder> --slack --jira     send an earlier run, after looking at it
     python -m testbuddy notify --status             is Slack / Jira set up? (never shows keys)
+    python -m testbuddy ai status                   which AI provider is set up (optional; never shows keys)
+    python -m testbuddy ai plan "log in and add a backpack to the cart" --platform web --url http://... --out plan.json
+                                                    the AI writes a plan for you to review; it is not run
 
 Exit codes of run: 0 all passed, 1 a test failed, 2 blocked or could not run, 3 invalid plan.
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import json
 import webbrowser
 from pathlib import Path
 
@@ -183,6 +187,52 @@ def cmd_check(a) -> int:
     return 0
 
 
+def cmd_ai(a) -> int:
+    from . import ai
+    if a.what == "status":
+        s = ai.status()
+        print(f"AI provider: {s['label']}" + (f", model {s['model']}" if s["model"] else ""))
+        if s["missing"]:
+            print(f"  Missing: {', '.join(s['missing'])}")
+        if s["note"]:
+            print(f"  {s['note']}")
+        return 0 if s["configured"] or not s["provider"] else 1
+    if not a.request:
+        print('Describe the test, for example:  testbuddy ai plan "log in and check the welcome text" --platform web --url https://...')
+        return 3
+    app = {"url": a.url} if a.platform in ("web", "api") else {"package": a.package}
+    if a.platform == "android" and a.app:
+        app["path"] = a.app
+    try:
+        d = ai.draft_plan(" ".join(a.request), a.platform, app)
+    except ai.AIError as e:
+        print(e)
+        return 2
+    if d.mock:
+        print("MOCK: this plan was made by fixed rules, not by AI.")
+    print(f"Plan '{d.plan['name']}' ({len(d.plan['steps'])} steps), by {d.provider} {d.model}"
+          + (f" after {d.attempts} tries" if d.attempts > 1 else ""))
+    for i, s in enumerate(d.plan["steps"], 1):
+        print(f"  {i:>2}. {s.get('description') or s['action']}   [{s['action']} {s.get('target', '')}"
+              + (f" = {s['value']}" if s.get("value") else "") + "]")
+    for title, items in (("Guesses", d.assumptions), ("Please confirm", d.questions)):
+        if items:
+            print(f"{title}:")
+            for x in items:
+                print(f"  - {x}")
+    for r in d.risky:
+        print(f"  ! Step {r['step']} {r['reason']}: it will ask for approval when the test runs.")
+    tokens = sum(u["input_tokens"] + u["output_tokens"] for u in d.usage)
+    cost = [u["cost_usd"] for u in d.usage]
+    print(f"Tokens: {tokens}" + (f", about ${sum(cost):.4f}" if cost and None not in cost else ", cost unknown"))
+    if a.out:
+        Path(a.out).write_text(json.dumps(d.plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"Saved: {Path(a.out).resolve()}  (review it, then: testbuddy run {a.out})")
+    else:
+        print("Not saved: add --out plan.json to save it. Nothing was run.")
+    return 0
+
+
 def cmd_doctor(a) -> int:
     results = checks(a.appium)
     print("Test Buddy doctor")
@@ -249,8 +299,18 @@ def main(argv=None) -> int:
     n.add_argument("--jira", action="store_true")
     n.add_argument("--status", action="store_true", help="show whether Slack and Jira are set up")
     n.add_argument("--title", default="")
+    ai_p = sub.add_parser("ai", help="AI: provider status, or write a plan from a description")
+    ai_p.add_argument("what", choices=("status", "plan"))
+    ai_p.add_argument("request", nargs="*", help="what to test, in words")
+    ai_p.add_argument("--platform", choices=("android", "web", "api"), default="web")
+    ai_p.add_argument("--url", default="", help="websites and APIs: the start address")
+    ai_p.add_argument("--package", default="", help="Android: the app package")
+    ai_p.add_argument("--app", default="", help="Android: the app file (.apk)")
+    ai_p.add_argument("--out", default="", help="save the plan here (it is never run by this command)")
     s = sub.add_parser("demo-site", help="serve the Buddy Shop demo website")
     s.add_argument("--port", type=int, default=8765)
+    from .envfile import load_env
+    load_env()
     a = p.parse_args(argv)
     return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site,
-            "notify": cmd_notify}[a.cmd](a)
+            "notify": cmd_notify, "ai": cmd_ai}[a.cmd](a)

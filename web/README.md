@@ -37,12 +37,12 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Page | What it does |
 |---|---|
 | Dashboard | Number of plans and runs, pass rate of the last 20 runs, recent runs with the reason for each result |
-| AI agent | Says plainly that the AI is not connected yet. Test Buddy works fully without it |
+| AI agent | Optional. Describe a test in words, choose website, API or Android app; the AI writes a plan that has passed the plan check, with its guesses, questions and risky steps listed. **Save and open in editor** or **Save and run** (nothing is saved or run before you click). Shows which provider is used, a loud **MOCK — NOT AI** badge for the mock, and tokens used. Without a provider it explains the setup (Ollama is free). See engine/README.md |
 | Record a test | The live phone screen, or a website, in the browser. Click to tap, type and check; every action becomes a step with a robust locator. For an **API**: send requests, see the answer, and click **Check** or **Save** next to any value. No AI, no code |
 | Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
 | Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
 | Run | Live progress, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. **Share**: Create Jira issue / Send to Slack, each after you confirm. Passed runs can become the **visual baseline**; later runs show which screens look different |
-| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, API key) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge). Whether Jira and Slack are set up, how to set them up, and a Slack test message |
+| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, AI provider) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge). Whether Jira and Slack are set up, how to set them up, and a Slack test message |
 
 ## Rules
 
@@ -73,7 +73,7 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
-Tested: 60 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
+Tested: 66 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
 - Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the
   approval card, plan checks, settings, dashboard.
 - Stage 3: a test recorded by clicking (4 steps) that then passed on its own; a real app crash found and diagnosed
@@ -99,7 +99,12 @@ Tested: 60 web app tests (fake device; one in a real browser). In the browser on
   QA-101 (one duplicate search, the issue, 2 attachments) and the run page then linked to it; **Send to Slack**
   sent the summary. Neither the demo password nor the Jira token was in anything sent. The confirm dialogs were
   answered automatically in the browser check (their text was checked). Not tested: a real Jira or Slack.
+- Stage 6.5 (AI agent page): with the mock provider, a description became a 2-step MOCK plan (clearly labelled),
+  **Save and run** passed 2/2 in Chromium on the demo shop. With a stand-in for Ollama on this computer (it answers
+  one fixed plan in Ollama's format: this checks the screens, not an AI), an API plan showed with its steps,
+  guesses, questions and tokens, then **Save and run** passed 6/6; the password appeared only as
+  `{{env:TB_WEB_PASSWORD}}`. Not tested: any real AI model.
 Not tested on the real device: the “app too slow” and “error message on screen” diagnoses (tested on the fake
 device only).
-Not yet: real-world APIs, non-JSON answers, the AI agent, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
+Not yet: real-world APIs, non-JSON answers, an AI that looks at the app or fixes tests by itself, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
 real-world websites beyond the demo. One test or recording at a time, even when one is a website.

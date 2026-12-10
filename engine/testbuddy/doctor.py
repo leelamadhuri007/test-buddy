@@ -42,10 +42,22 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
     out.append({"name": "Java", "ok": bool(java), "detail": java or "not found (needed by Appium's Android driver)"})
     out.append(web_check())
     out.append(selenium_check())
-    key = bool(os.environ.get("ANTHROPIC_API_KEY"))
-    out.append({"name": "Claude API key", "ok": True if key else None,
-                "detail": "set" if key else "not set (only needed for the AI agent)"})
+    out.append(ai_check())
     return out
+
+
+def ai_check() -> dict:
+    """AI provider: optional. Test Buddy works without it."""
+    from .ai import status
+    s = status()
+    if not s["provider"]:
+        return {"name": "AI provider", "ok": None, "detail": "off (optional: set TB_AI_PROVIDER to use the AI agent)"}
+    if s["mock"]:
+        return {"name": "AI provider", "ok": None, "detail": "mock: no AI, fixed rules only"}
+    if not s["configured"]:
+        return {"name": "AI provider", "ok": False, "detail": f"{s['label']}: missing {', '.join(s['missing'])}"}
+    return {"name": "AI provider", "ok": True, "detail": f"{s['label']}, model {s['model']}" +
+            (f" ({s['note']})" if s["note"] else "")}
 
 
 def web_check() -> dict:

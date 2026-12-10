@@ -167,6 +167,37 @@ hidden). Each issue is labelled with a fingerprint of the test, step and kind of
 same failure links to it instead of filing a duplicate. `run --jira` only files likely app bugs and crashes, not
 test problems or setup problems.
 
+## AI plan writer (optional)
+
+Test Buddy works fully without AI. With a provider set up, describe a test in words and get a plan to review:
+
+```powershell
+python -m testbuddy ai status
+python -m testbuddy ai plan "log in and add the backpack to the cart" --platform web --url http://127.0.0.1:8765/demo-shop/ --out plan.json
+python -m testbuddy run plan.json
+```
+
+`ai plan` only writes the plan: it never runs it. Settings come from environment variables or a `.env` file
+(copy `.env.example` from the top of the repository; `.env` is never committed; set values win over the file):
+
+| Variable | |
+|---|---|
+| `TB_AI_PROVIDER` | `claude`, `openai`, `gemini`, `ollama`, or `mock`. Unset: AI is off |
+| `TB_AI_MODEL` | Claude defaults to `claude-opus-5-5`; the others need it, e.g. `llama3.1` for Ollama |
+| `ANTHROPIC_API_KEY` | Claude. Or sign in once with `ant auth login` instead (needs `pip install anthropic`) |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY` | OpenAI, Google Gemini (`TB_OPENAI_URL` for another OpenAI-compatible server) |
+| `OLLAMA_HOST` | Ollama, default `http://127.0.0.1:11434`. Free, runs on this computer: https://ollama.com |
+| `TB_AI_TIMEOUT` | seconds to wait for an answer, default 180 |
+
+`mock` uses no AI: fixed rules, every plan named “MOCK” and labelled “not by AI”. It is for trying the screens.
+
+Rules, whatever the provider: the AI only writes a plan (data); it never runs code. Every plan goes through the
+same plan check as a hand-written one; if it fails, the AI gets one correction round with the problems, then the
+problems are shown. Passwords are never invented: plans read them with `env:NAME` / `{{env:NAME}}`. Risky steps
+are listed and still ask for approval when the test runs. Keys are only read from the environment and never shown,
+logged or stored. Token counts are recorded; a cost is shown only where the price is published (Claude), never
+guessed.
+
 ## Tests
 
 ```powershell
@@ -181,13 +212,18 @@ an unreachable website) run three times, with Playwright, Selenium + Chrome and 
 skipped when that browser setup is not installed. 16 for APIs, against the demo API over real HTTP: the path reader,
 masking, plan checks, a passing plan with no secret in the run folder, and every API diagnosis. 11 for CI, Jira
 and Slack against fake servers on this computer: JUnit and summaries, exit codes, many plans at once, nothing sent
-without a flag, Jira Cloud and Server styles, no duplicates, attachments, clear errors without keys.
+without a flag, Jira Cloud and Server styles, no duplicates, attachments, clear errors without keys. 19 for the
+AI plan writer against fake provider servers that answer in each service's format (Claude, OpenAI, Gemini,
+Ollama): the request each one gets, keys only in their header and never in errors, the correction round, risky
+steps, the labelled mock, setup errors, the `.env` reader and the `ai` command.
 
 ## Status
 
-Tested: the 89 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 108 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website; APIs against the demo
 API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
-(only fake ones on this computer); the GitHub Actions workflow outside this repository.
-Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, Firefox and Safari, real-world
+(only fake ones on this computer); the GitHub Actions workflow outside this repository; any real AI model (no
+key and no Ollama on the test computer: only fake provider servers and the mock), so the quality of AI-written plans
+is unknown.
+Not yet: AI that looks at the app while writing or fixing a test, real phones, iOS, Firefox and Safari, real-world
 websites beyond the demo.
