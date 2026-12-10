@@ -103,6 +103,10 @@ class AIDraftBody(BaseModel):
     package: str = Field("", max_length=300)
 
 
+class AIAnswerBody(AIDraftBody):
+    answer: str = Field(..., min_length=1, max_length=200_000, description="the chat's answer, pasted")
+
+
 class Settings(BaseModel):
     appium_url: str | None = None
     udid: str | None = None
@@ -186,6 +190,27 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             raise HTTPException(422, {"errors": [str(e)]}) from None
         db.add_ai_usage("plan", True, d.usage)
         return d.to_dict()
+
+    def _app_info(body: AIDraftBody) -> dict:
+        return {"url": body.url.strip()} if body.platform in ("web", "api") else {"package": body.package.strip()}
+
+    @app.post("/api/ai/prompt")
+    def ai_prompt(body: AIDraftBody):
+        """Copy and paste: the text to paste into GitHub Copilot Chat (or any AI chat). Nothing is sent anywhere."""
+        try:
+            return {"prompt": ai.paste_prompt(body.request, body.platform, _app_info(body))}
+        except ai.AIError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+
+    @app.post("/api/ai/answer")
+    def ai_answer(body: AIAnswerBody):
+        """Copy and paste: check the chat's answer like any AI plan. Nothing is saved or run here."""
+        try:
+            return ai.plan_from_answer(body.answer, body.request, body.platform, _app_info(body)).to_dict()
+        except ai.PasteProblem as e:
+            raise HTTPException(422, {"errors": [str(e)], "fix_prompt": e.fix_prompt}) from None
+        except ai.AIError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
 
     @app.get("/api/doctor")
     def doctor_route():

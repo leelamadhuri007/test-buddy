@@ -3,11 +3,12 @@
 Every provider answers ask_json(system, prompt, schema) with JSON (an AIAnswer). Chosen with environment variables
 only; keys are never stored, logged or sent anywhere but to the provider:
 
-    TB_AI_PROVIDER   claude | openai | gemini | ollama | mock      (unset: AI is off)
+    TB_AI_PROVIDER   claude | openai | gemini | ollama | copilot | mock      (unset: AI is off)
     TB_AI_MODEL      the model; Claude defaults to claude-opus-5-5, the others need it (e.g. llama3.1 for Ollama)
     ANTHROPIC_API_KEY    Claude (or sign in once with `ant auth login`)
     OPENAI_API_KEY       OpenAI       (TB_OPENAI_URL for another OpenAI-compatible server)
     GEMINI_API_KEY       Google Gemini
+    (copilot)            GitHub Copilot via the official Copilot CLI: `copilot login` once, no key here
     OLLAMA_HOST          Ollama on this computer, default http://127.0.0.1:11434 (free, no key)
     TB_AI_TIMEOUT        seconds to wait for an answer, default 180
 
@@ -18,6 +19,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -32,7 +37,7 @@ CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5
 # are not known to Test Buddy, so their cost is shown as unknown rather than guessed.
 CLAUDE_PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50),
                  "claude-fable-5-2": (8.0, 40.0), "claude-opus-5": (5.0, 25.0)}
-ALIASES = {"anthropic": "claude", "google": "gemini", "chatgpt": "openai"}
+ALIASES = {"anthropic": "claude", "google": "gemini", "chatgpt": "openai", "github": "copilot", "github-copilot": "copilot"}
 
 
 class AIError(Exception):
@@ -92,17 +97,29 @@ def _post_json(url: str, body: dict, headers: dict, provider: str, secret: str =
         raise AIError(f"{provider} did not answer with JSON.") from None
 
 
-def _parse(text: str, provider: str) -> dict:
+def extract_json(text: str) -> dict | None:
+    """The JSON object in an answer: the whole text, a ```json block, or the outermost {...}. None if there is none."""
     text = (text or "").strip()
-    if text.startswith("```"):                     # some models wrap JSON in a code block
-        text = text.strip("`")
-        text = text[text.find("{"):]
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise AIError(f"{provider} did not answer with valid JSON.") from None
-    if not isinstance(data, dict):
-        raise AIError(f"{provider} answered with JSON that is not an object.")
+    candidates = [text]
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    if m:
+        candidates.append(m.group(1))
+    if "{" in text and "}" in text:
+        candidates.append(text[text.index("{"): text.rindex("}") + 1])
+    for c in candidates:
+        try:
+            data = json.loads(c)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _parse(text: str, provider: str) -> dict:
+    data = extract_json(text)
+    if data is None:
+        raise AIError(f"{provider} did not answer with a JSON object.")
     return data
 
 
@@ -250,6 +267,49 @@ class OllamaProvider(Provider):
                         r.get("prompt_eval_count", 0), r.get("eval_count", 0), round(time.monotonic() - start, 2), 0.0)
 
 
+class CopilotCLIProvider(Provider):
+    """GitHub Copilot through GitHub's official Copilot CLI (`copilot`), with the person's own Copilot subscription.
+
+    Locked down: the prompt goes on standard input (never on the command line, so nothing in it can act as a
+    command), the CLI runs in a new empty folder, its shell, file-writing and web tools are denied, and it may not
+    stop to ask questions. Without approval flags the CLI also refuses any other action that would need approval.
+    It can only answer."""
+    name, label, needs_model = "copilot", "GitHub Copilot (Copilot CLI)", False
+    FLAGS = ["-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write", "--deny-tool=url"]
+
+    def command(self) -> list[str] | None:
+        exe = os.environ.get("TB_COPILOT_COMMAND") or shutil.which("copilot")
+        return [exe] if exe else None
+
+    def missing(self) -> list[str]:
+        return [] if self.command() else ["the copilot command (install: npm install -g @github/copilot, then run: copilot login)"]
+
+    def ask_json(self, system, prompt, schema, mock_answer=None):
+        cmd = self.command()
+        if not cmd:
+            raise AISetupError("The Copilot CLI is not installed: npm install -g @github/copilot, then run: copilot login")
+        if self.model and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", self.model):
+            raise AISetupError("TB_AI_MODEL may only contain letters, digits and . _ : / -")
+        args = cmd + self.FLAGS + ([f"--model={self.model}"] if self.model else [])
+        text = f"{system}\n{prompt}\nAnswer with only the JSON object, no other text."
+        env = {k: v for k, v in os.environ.items() if k.upper() not in ("COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL")}
+        start = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="testbuddy-copilot-") as empty:
+            try:
+                r = subprocess.run(args, input=text, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", cwd=empty, env=env, timeout=_timeout())
+            except subprocess.TimeoutExpired:
+                raise AIError(f"Copilot did not answer within {_timeout():.0f} seconds (TB_AI_TIMEOUT).") from None
+            except OSError as e:
+                raise AIError(f"Could not start the copilot command: {e}") from None
+        if r.returncode != 0:
+            msg = (r.stderr or r.stdout or "").strip()[-400:]
+            hint = " Sign in once with: copilot login" if re.search(r"(?i)log ?in|auth|token", msg) else ""
+            raise AIError(f"Copilot CLI stopped (code {r.returncode}): {msg or 'no message'}.{hint}")
+        return AIAnswer(_parse(r.stdout, "Copilot"), self.name, self.model or "Copilot's default model", False, 0, 0,
+                        round(time.monotonic() - start, 2), None)
+
+
 class MockProvider(Provider):
     name, label, mock, needs_model = "mock", "Mock (no AI: fixed rules, for trying the app)", True, False
 
@@ -263,7 +323,8 @@ class MockProvider(Provider):
 
 
 PROVIDERS: dict[str, type[Provider]] = {p.name: p for p in
-                                        (ClaudeProvider, OpenAIProvider, GeminiProvider, OllamaProvider, MockProvider)}
+                                        (ClaudeProvider, OpenAIProvider, GeminiProvider, OllamaProvider,
+                                         CopilotCLIProvider, MockProvider)}
 
 
 def chosen() -> str:
@@ -275,10 +336,10 @@ def get_provider() -> Provider:
     """The configured provider, or AISetupError saying exactly what is missing."""
     name = chosen()
     if not name:
-        raise AISetupError("AI is off: set TB_AI_PROVIDER to claude, openai, gemini or ollama "
+        raise AISetupError("AI is off: set TB_AI_PROVIDER to claude, openai, gemini, ollama or copilot "
                            "(or mock to try the app without AI).")
     if name not in PROVIDERS:
-        raise AISetupError(f"Unknown TB_AI_PROVIDER '{name}': use claude, openai, gemini, ollama or mock.")
+        raise AISetupError(f"Unknown TB_AI_PROVIDER '{name}': use claude, openai, gemini, ollama, copilot or mock.")
     p = PROVIDERS[name](os.environ.get("TB_AI_MODEL", "").strip())
     missing = p.missing()
     if missing and not (name == "claude" and missing[0].startswith("ANTHROPIC_API_KEY")):
@@ -291,11 +352,11 @@ def status() -> dict:
     name = chosen()
     if not name:
         return {"provider": "", "label": "AI is off", "configured": False, "mock": False, "model": "",
-                "missing": ["TB_AI_PROVIDER"], "note": "Set TB_AI_PROVIDER to claude, openai, gemini or ollama, "
+                "missing": ["TB_AI_PROVIDER"], "note": "Set TB_AI_PROVIDER to claude, openai, gemini, ollama or copilot, "
                 "or to mock to try the app without AI."}
     if name not in PROVIDERS:
         return {"provider": name, "label": "Unknown provider", "configured": False, "mock": False, "model": "",
-                "missing": ["TB_AI_PROVIDER"], "note": "Use claude, openai, gemini, ollama or mock."}
+                "missing": ["TB_AI_PROVIDER"], "note": "Use claude, openai, gemini, ollama, copilot or mock."}
     p = PROVIDERS[name](os.environ.get("TB_AI_MODEL", "").strip())
     missing = p.missing()
     note = ""
@@ -304,6 +365,9 @@ def status() -> dict:
     elif name == "claude" and missing:
         note = "No ANTHROPIC_API_KEY is set; this works only if you signed in with `ant auth login`."
         missing = []
+    elif name == "copilot":
+        note = ("Uses your GitHub Copilot subscription through GitHub's Copilot CLI. Its shell, file and web "
+                "tools are turned off: it can only answer.")
     elif name == "ollama":
         note = f"Ollama at {p.host()} (runs on this computer, no key, no cost)."
     return {"provider": name, "label": p.label, "configured": not missing, "mock": p.mock, "model": p.model,

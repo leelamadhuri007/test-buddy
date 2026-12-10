@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 
 from ..plan import API_ACTIONS, PlanError, plan_from_dict
 from ..safety import needs_approval
-from .providers import AIAnswer, AIError, Provider, get_provider
+from .providers import AIAnswer, AIError, Provider, extract_json, get_provider
 
 PLATFORMS = ("android", "web", "api")
 SCREEN_ACTIONS = ["tap", "type", "check", "check_not_shown", "scroll_to", "back", "wait"]
@@ -151,8 +151,7 @@ def _prompt(request: str, platform: str, app: dict, problems: list[str] | None =
     return text
 
 
-def draft_plan(request: str, platform: str, app: dict, provider: Provider | None = None) -> Draft:
-    """Ask the AI for a plan and check it. Raises AIError (with readable text) when no valid plan results."""
+def _check_input(request: str, platform: str, app: dict) -> str:
     request = (request or "").strip()
     if not request:
         raise AIError("Describe what to test.")
@@ -162,29 +161,102 @@ def draft_plan(request: str, platform: str, app: dict, provider: Provider | None
         raise AIError(f"Choose android, web or api, not '{platform}'.")
     if platform in ("web", "api") and not str(app.get("url", "")).startswith(("http://", "https://")):
         raise AIError("Give the website or API address, starting with http:// or https://")
-    provider = provider or get_provider()
-    system = SYSTEM.replace("{actions}", ", ".join(ACTIONS_FOR[platform])).replace(
+    return request
+
+
+def _system(platform: str) -> str:
+    return SYSTEM.replace("{actions}", ", ".join(ACTIONS_FOR[platform])).replace(
         "{platform_rules}", PLATFORM_RULES[platform])
+
+
+def _check(data: dict, platform: str, app: dict):
+    """(plan, risky, None) when the answer is a valid plan, else (plan, [], problems)."""
+    plan = _to_plan(data, platform, app)
+    try:
+        checked = plan_from_dict(plan)
+    except PlanError as e:
+        lines = [p[2:].strip() for p in str(e).splitlines() if p.startswith("- ")] or [str(e)]
+        return plan, [], lines[:20]
+    risky = []
+    for i, step in enumerate(checked.steps, 1):
+        why = needs_approval(step)
+        if why:
+            risky.append({"step": i, "summary": step.summary(), "reason": why})
+    return plan, risky, None
+
+
+def _bullets(items: list[str]) -> str:
+    return "".join("\n- " + x for x in items)
+
+
+def _notes(data: dict, key: str) -> list[str]:
+    items = data.get(key) or []
+    return [str(a) for a in items][:10] if isinstance(items, list) else []
+
+
+def draft_plan(request: str, platform: str, app: dict, provider: Provider | None = None) -> Draft:
+    """Ask the AI for a plan and check it. Raises AIError (with readable text) when no valid plan results."""
+    request = _check_input(request, platform, app)
+    provider = provider or get_provider()
+    system = _system(platform)
     usage, problems, data = [], None, None
     for attempt in (1, 2):
         answer: AIAnswer = provider.ask_json(system, _prompt(request, platform, app, problems, data), SCHEMA,
                                              mock_answer=lambda: _mock(request, platform))
         usage.append(answer.usage())
         data = answer.data
-        plan = _to_plan(data, platform, app)
-        try:
-            checked = plan_from_dict(plan)
-        except PlanError as e:
-            problems = [p.strip("- ").strip() for p in str(e).splitlines() if p.strip()][:20]
+        plan, risky, problems = _check(data, platform, app)
+        if problems:
             if attempt == 2 or answer.mock:
-                raise AIError("The AI's plan still has problems after a correction:\n- " + "\n- ".join(problems)) from None
+                raise AIError("The AI's plan still has problems after a correction:" + _bullets(problems))
             continue
-        risky = []
-        for i, step in enumerate(checked.steps, 1):
-            why = needs_approval(step)
-            if why:
-                risky.append({"step": i, "summary": step.summary(), "reason": why})
-        return Draft(plan, [str(a) for a in data.get("assumptions") or []][:10],
-                     [str(q) for q in data.get("questions") or []][:10], risky, answer.provider, answer.model,
-                     answer.mock, attempt, usage)
+        return Draft(plan, _notes(data, "assumptions"), _notes(data, "questions"), risky, answer.provider,
+                     answer.model, answer.mock, attempt, usage)
     raise AIError("No plan was produced.")
+
+
+# ---------------------------------------------------------------- copy and paste (Copilot Chat or any AI chat)
+
+PASTE_END = """
+Answer with only the JSON object, inside one ```json code block. Its shape:
+{"name": "...", "instruction": "...", "steps": [{"action": "...", "target": "...", "value": "...", "body_json": "",
+ "headers": [], "description": "..."}], "assumptions": ["..."], "questions": ["..."]}
+"""
+
+
+class PasteProblem(AIError):
+    """A pasted answer that is not a valid plan. fix_prompt is the text to paste back into the chat."""
+
+    def __init__(self, message: str, fix_prompt: str):
+        super().__init__(message)
+        self.fix_prompt = fix_prompt
+
+
+def paste_prompt(request: str, platform: str, app: dict) -> str:
+    """One text to paste into GitHub Copilot Chat (or any AI chat). Nothing is sent anywhere by Test Buddy."""
+    request = _check_input(request, platform, app)
+    return _system(platform) + "\n" + _prompt(request, platform, app) + PASTE_END
+
+
+def find_json(text: str) -> dict:
+    """The plan object in a chat answer: a ```json block, or the outermost {...}."""
+    text = (text or "").strip()
+    if not text:
+        raise AIError("Paste the chat's answer first.")
+    if len(text) > 200_000:
+        raise AIError("The pasted answer is too long.")
+    data = extract_json(text)
+    if data is not None:
+        return data
+    raise AIError("No JSON plan found in the pasted answer. Ask the chat to answer with only the JSON object.")
+
+
+def plan_from_answer(answer_text: str, request: str, platform: str, app: dict, source: str = "chat") -> Draft:
+    """Check a plan pasted from a chat. Raises PasteProblem with a ready-made correction prompt when it is not valid."""
+    request = _check_input(request, platform, app)
+    data = find_json(answer_text)
+    plan, risky, problems = _check(data, platform, app)
+    if problems:
+        fix = "Your plan had these problems. Return a corrected plan, same format, only the JSON:" + _bullets(problems)
+        raise PasteProblem("The pasted plan has problems:" + _bullets(problems), fix)
+    return Draft(plan, _notes(data, "assumptions"), _notes(data, "questions"), risky, source, "", False, 1, [])

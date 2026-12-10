@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -324,3 +325,93 @@ class CommandLineTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FAKE_COPILOT = Path(__file__).resolve().parent / "fakes" / "fake_copilot.py"
+
+
+class CopilotTests(Base):
+    """GitHub Copilot: the Copilot CLI (with a stand-in program) and copy and paste with Copilot Chat."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.log = Path(self.tmp.name) / "call.json"
+        os.environ["FAKE_COPILOT_LOG"] = str(self.log)
+        p = mock.patch.object(providers.CopilotCLIProvider, "command",
+                              lambda self: [sys.executable, str(FAKE_COPILOT)])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_copilot_cli_is_locked_down(self):
+        self.use("github-copilot", "gpt-test")
+        os.environ["COPILOT_ALLOW_ALL"] = "true"
+        d = ai.draft_plan("Check the desk lamp is listed", "web", {"url": URL})
+        self.assertEqual((d.provider, d.mock, d.plan["steps"][0]["target"]), ("copilot", False, "text=Desk Lamp"))
+        self.assertIsNone(d.usage[0]["cost_usd"])                  # paid by the Copilot subscription: unknown
+        call = json.loads(self.log.read_text(encoding="utf-8"))
+        for flag in ("-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write", "--deny-tool=url", "--model=gpt-test"):
+            self.assertIn(flag, call["argv"])
+        self.assertFalse(any(a.startswith("--allow") for a in call["argv"]))
+        self.assertNotIn("desk lamp", " ".join(call["argv"]).lower())  # the prompt is never on the command line
+        self.assertIn("Check the desk lamp is listed", call["stdin"])
+        self.assertEqual(call["files"], [])                         # an empty folder, not the project
+        self.assertNotEqual(Path(call["cwd"]).resolve(), Path.cwd().resolve())
+        self.assertIsNone(call["allow_all"])                        # "allow everything" is never passed on
+        self.assertFalse(Path(call["cwd"]).exists())                # and the folder is removed afterwards
+
+    def test_copilot_cli_errors(self):
+        self.use("copilot")
+        os.environ["FAKE_COPILOT_MODE"] = "fail"
+        with self.assertRaises(ai.AIError) as e:
+            ai.draft_plan("check", "web", {"url": URL})
+        self.assertIn("copilot login", str(e.exception))
+        os.environ["TB_AI_MODEL"] = "gpt & del *"
+        with self.assertRaises(ai.AISetupError):
+            ai.draft_plan("check", "web", {"url": URL})
+
+    def test_copilot_cli_not_installed(self):
+        self.use("copilot")
+        with mock.patch.object(providers.CopilotCLIProvider, "command", lambda self: None):
+            self.assertFalse(ai.status()["configured"])
+            self.assertIn("npm install -g @github/copilot", ai.status()["missing"][0])
+            with self.assertRaises(ai.AISetupError):
+                ai.get_provider()
+
+    def test_copy_and_paste_works_with_ai_off(self):
+        text = ai.paste_prompt("Check the desk lamp is listed", "web", {"url": URL})
+        self.assertIn("Check the desk lamp is listed", text)
+        self.assertIn("env:NAME", text)
+        self.assertIn("```json", text)
+        answer = "Sure! Here it is:\n```json\n" + json.dumps(GOOD_WEB) + "\n```\nLet me know."
+        d = ai.plan_from_answer(answer, "add the backpack", "web", {"url": URL})
+        self.assertEqual((d.provider, len(d.plan["steps"]), d.usage), ("chat", 5, []))
+        self.assertEqual(d.questions, ["Set TB_WEB_PASSWORD"])
+        self.assertEqual(ai.plan_from_answer(json.dumps(RISKY), "buy", "web", {"url": URL}).risky[0]["step"], 6)
+        with self.assertRaises(ai.PasteProblem) as e:
+            ai.plan_from_answer(json.dumps(BAD), "x", "web", {"url": URL})
+        self.assertIn("fly", e.exception.fix_prompt)
+        self.assertNotIn("The plan has problems", e.exception.fix_prompt)
+        for junk in ("", "I cannot help with that.", "{not json}"):
+            with self.assertRaises(ai.AIError):
+                ai.plan_from_answer(junk, "x", "web", {"url": URL})
+        self.assertEqual(FakeAI.log, [])                            # nothing was sent anywhere
+
+    def test_copy_and_paste_command_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file, answer, plan_file = Path(tmp) / "p.txt", Path(tmp) / "a.txt", Path(tmp) / "plan.json"
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["ai", "prompt", "check the lamp", "--url", URL, "--out", str(prompt_file)]), 0)
+            self.assertIn("check the lamp", prompt_file.read_text(encoding="utf-8"))
+            answer.write_text("```json\n" + json.dumps(GOOD_WEB) + "\n```", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(main(["ai", "plan", "check the lamp", "--url", URL, "--answer-file", str(answer),
+                                       "--out", str(plan_file)]), 0)
+            self.assertIn("pasted from a chat", o.getvalue())
+            self.assertEqual(len(json.loads(plan_file.read_text(encoding="utf-8"))["steps"]), 5)
+            answer.write_text(json.dumps(BAD), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(main(["ai", "plan", "x", "--url", URL, "--answer-file", str(answer)]), 2)
+            self.assertIn("Paste this back into the chat", o.getvalue())

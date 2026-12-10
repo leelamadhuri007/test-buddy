@@ -670,3 +670,18 @@ class StageSixFiveTests(unittest.TestCase):
             self.assertEqual(self.c.post("/api/ai/draft", json=body).status_code, 422)
         r = self.c.post("/api/ai/draft", json={"request": "check", "platform": "web", "url": "ftp://x"})
         self.assertEqual(r.status_code, 422)
+
+    def test_copilot_chat_copy_and_paste_needs_no_provider(self):
+        form = {"request": "is Products shown", "platform": "android", "package": "com.example.shop"}
+        prompt = self.c.post("/api/ai/prompt", json=form).json()["prompt"]       # AI is off in this test
+        self.assertIn("is Products shown", prompt)
+        good = self.plan_answer([{"action": "check", "target": "text=Products"}])
+        d = self.c.post("/api/ai/answer", json={**form, "answer": "```json\n" + json.dumps(good) + "\n```"}).json()
+        self.assertEqual((d["provider"], d["usage"], d["plan"]["app"]), ("chat", [], {"package": "com.example.shop"}))
+        self.assertEqual(self.c.get("/api/plans").json(), [])                      # checking saves nothing
+        bad = self.plan_answer([{"action": "fly", "target": "id=x"}])
+        r = self.c.post("/api/ai/answer", json={**form, "answer": json.dumps(bad)})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("fly", r.json()["detail"]["fix_prompt"])
+        self.assertEqual(self.c.post("/api/ai/answer", json={**form, "answer": "no idea"}).status_code, 422)
+        self.assertEqual(self.c.get("/api/ai/status").json()["usage"]["requests"], 0)
