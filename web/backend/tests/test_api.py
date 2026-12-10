@@ -11,7 +11,7 @@ import unittest
 from fastapi.testclient import TestClient
 
 from testbuddy.drivers.fake import FakeDriver
-from testbuddy_web.app import create_app
+from testbuddy_web.app import EXAMPLES, create_app
 
 SHOP = {
     "start": "catalog",
@@ -248,3 +248,95 @@ class StageThreeTests(ApiTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StageFourTests(ApiTests):
+    """Website testing: driver choice, website recording, the demo shop, examples."""
+
+    def setUp(self):
+        super().setUp()
+        self.plans_seen = []
+
+        def factory(plan, settings):
+            self.plans_seen.append(plan)
+            return FakeDriver(SHOP)
+        self.app.state.manager.driver_factory = factory
+        self.app.state.recorder.driver_factory = factory
+
+    def test_demo_shop_is_served(self):
+        r = self.c.get("/demo-shop/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Buddy Shop", r.text)
+        self.assertEqual(self.c.get("/demo-shop/api/fail").status_code, 500)
+        self.assertEqual(self.c.get("/demo-shop/api/stock").json(), {"stock": 5})
+
+    def test_web_examples_point_at_this_server(self):
+        ex = {e["file"]: e for e in self.c.get("/api/examples").json()}
+        url = ex["web-demo-cart.json"]["plan"]["app"]["url"]
+        self.assertEqual(url, "http://testserver/demo-shop/")
+
+    def test_website_plan_is_validated_and_run(self):
+        bad = {"name": "w", "platform": "web", "steps": [{"action": "back"}]}
+        self.assertEqual(self.c.post("/api/plans", json={"plan": bad}).status_code, 422)
+        plan = {"name": "w", "platform": "web", "app": {"url": "http://127.0.0.1:1/"},
+                "steps": [{"action": "open", "value": "/cart"}, {"action": "press", "value": "Enter"}]}
+        pid = self.c.post("/api/plans", json={"plan": plan}).json()["id"]
+        run_id = self.c.post(f"/api/plans/{pid}/run").json()["run_id"]
+        self.assertEqual(self.wait(run_id)["status"], "PASSED")
+        self.assertEqual((self.plans_seen[-1].platform, self.plans_seen[-1].url), ("web", "http://127.0.0.1:1/"))
+
+    def test_website_recording(self):
+        self.assertEqual(self.c.post("/api/recorder/start", json={"url": "shop.example"}).status_code, 422)
+        s = self.c.post("/api/recorder/start", json={"url": "http://127.0.0.1:1/shop/"}).json()
+        self.assertEqual((s["platform"], s["url"]), ("web", "http://127.0.0.1:1/shop/"))
+        self.assertEqual(self.plans_seen[-1].platform, "web")
+        self.c.post("/api/recorder/action", json={"kind": "open", "value": "/cart"})
+        s = self.c.post("/api/recorder/action", json={"kind": "press", "value": "Enter"}).json()
+        self.assertEqual([st["action"] for st in s["steps"]], ["open", "press"])
+        bad = self.c.post("/api/recorder/action", json={"kind": "press", "value": "Enter; rm"})
+        self.assertEqual(bad.status_code, 422)
+        r = self.c.post("/api/recorder/save", json={"name": "Web recorded"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["plan"]["platform"], "web")
+        self.assertEqual(r.json()["plan"]["app"], {"url": "http://127.0.0.1:1/shop/"})
+
+    def test_open_is_refused_for_android_recordings(self):
+        self.c.post("/api/recorder/start", json={"package": "com.example.shop"})
+        r = self.c.post("/api/recorder/action", json={"kind": "open", "value": "/x"})
+        self.assertEqual(r.status_code, 422)
+        self.c.post("/api/recorder/stop")
+
+
+def _browser_ready():
+    from testbuddy.doctor import web_check
+    return web_check()["ok"] is True
+
+
+@unittest.skipUnless(_browser_ready(), "Playwright with Chromium is not installed")
+class RealBrowserTests(unittest.TestCase):
+    """The real driver (make_driver) against the demo shop, through the API."""
+
+    def test_example_web_plan_runs_in_a_real_browser(self):
+        from testbuddy.demo_site import start
+        from testbuddy_web.app import create_app
+        server, url = start()
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            app = create_app(tmp.name, doctor=fake_doctor)
+            c = TestClient(app)
+            plan = json.loads((EXAMPLES / "web-demo-broken-mug.json").read_text(encoding="utf-8"))
+            plan["app"]["url"] = url
+            pid = c.post("/api/plans", json={"plan": plan}).json()["id"]
+            run_id = c.post(f"/api/plans/{pid}/run").json()["run_id"]
+            for _ in range(120):
+                run = c.get(f"/api/runs/{run_id}").json()
+                if run["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):
+                    break
+                time.sleep(0.5)
+            self.assertEqual(run["status"], "FAILED")
+            self.assertEqual(run["diagnosis"]["category"], "APP_BUG")
+            self.assertIn("JavaScript error", run["diagnosis"]["explanation"])
+            self.assertIn("## Website errors", c.get(f"/api/runs/{run_id}/bug-report").text)
+        finally:
+            server.shutdown()
+            tmp.cleanup()

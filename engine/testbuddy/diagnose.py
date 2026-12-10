@@ -3,7 +3,8 @@ answer). No AI. Each answer says how sure it is and what to do next.
 
 Categories:
   APP_CRASH     the app crashed (crash log from the phone)
-  APP_BUG       the app showed something wrong (wrong value, an error message, something that should be gone)
+  APP_BUG       the app showed something wrong (wrong value, an error message, something that should be gone);
+                websites: a JavaScript error or a server error (HTTP 5xx) during the steps
   TEST_PROBLEM  the test is out of date (an element was renamed) or has a mistake
   SLOW          the app was still loading when the step gave up
   ENVIRONMENT   device, Appium, app file or a missing secret: not the app's fault
@@ -41,7 +42,14 @@ def _out(category, title, explanation, suggestions=(), evidence=(), step=None, s
 
 def _environment(message: str) -> dict:
     m = message.lower()
-    if "cannot reach the appium" in m:
+    if "playwright is not installed" in m or "browser is not installed" in m:
+        tips = ["In the Test Buddy folder run:  .venv\\Scripts\\python -m playwright install chromium"]
+        title = "The test browser is not installed"
+    elif "could not open the website" in m:
+        tips = ["Check the website address in the plan, and that the website is running and reachable from "
+                "this computer (open it in your own browser)."]
+        title = "The website could not be opened"
+    elif "cannot reach the appium" in m:
         tips = ["Open a terminal and run  appium  then run the test again."]
         title = "Appium is not running"
     elif "app file not found" in m:
@@ -90,6 +98,18 @@ def diagnose(result, plan=None) -> dict:
                     "This is not an app failure.",
                     [{"text": f"In the terminal that starts Test Buddy:  $env:{var} = \"...\"  then start it again."}],
                     [shot], n, "certain")
+
+    upto = [s for s in result.steps if s.number <= n]
+    page_errors = [(s, e) for s in upto for e in (getattr(s, "page_errors", None) or [])]
+    if page_errors:
+        first_step, first = page_errors[0]
+        where = "during this step" if first_step.number == n else f"at step {first_step.number} ({first_step.summary})"
+        more = f" ({len(page_errors) - 1} more in the report)" if len(page_errors) > 1 else ""
+        return _out("APP_BUG", f"The website had an error {'at step ' + str(first_step.number)}",
+                    f"The website reported an error {where}: {first}{more}. Then step {n} failed: {failed.message.rstrip('.')}. "
+                    "This points to a bug in the website, not in the test.",
+                    [{"text": "Download the bug report below; it includes the website errors for the developers."}],
+                    [first_step.screenshot, shot], n)
 
     if failed.foreground and package and failed.foreground != package:
         return _out("NEEDS_LOOK", f"The app was no longer on screen at step {n}",

@@ -90,7 +90,8 @@ class Database:
         for r in rows:
             body = json.loads(r["body"])
             out.append({"id": r["id"], "name": r["name"], "updated": r["updated"], "steps": len(body.get("steps", [])),
-                        "app": (body.get("app") or {}).get("package", ""), "last_status": r["last_status"],
+                        "app": (body.get("app") or {}).get("package", "") or (body.get("app") or {}).get("url", ""),
+                        "platform": body.get("platform") or "android", "last_status": r["last_status"],
                         "last_run": r["last_run"], "baseline_run_id": r["baseline_run_id"],
                         "flaky": set((r["outcomes"] or "").split(",")) == {"PASSED", "FAILED"}})
         return out

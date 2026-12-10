@@ -17,6 +17,17 @@ class ElementNotFound(Exception):
         self.locator = locator
 
 
+def driver_for(plan, appium_url: str = "http://127.0.0.1:4723", udid: str = "", app_path: str = "",
+               viewport: str = "1280x800", headless: bool = True):
+    """The right driver for a plan: a browser for websites, Appium for Android."""
+    if getattr(plan, "platform", "android") == "web":
+        from .web import WebDriver
+        return WebDriver(plan.url, viewport=viewport or "1280x800", headless=headless)
+    from .android import AndroidDriver
+    return AndroidDriver(server=appium_url or "http://127.0.0.1:4723", app_package=plan.app_package,
+                         app_path=app_path or plan.app_path, udid=udid)
+
+
 class Driver(Protocol):
     def start(self) -> dict: ...                       # opens the app; returns device info (model, OS version...)
     def stop(self) -> None: ...                        # always safe to call, also after errors

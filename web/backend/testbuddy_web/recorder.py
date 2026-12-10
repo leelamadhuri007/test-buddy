@@ -1,4 +1,4 @@
-"""Screen recorder: the live device screen in the browser. Each click is done on the device and becomes a test
+"""Screen recorder: the live device screen (or website) in the browser. Each click is done on the device and becomes a test
 step with a robust locator. No AI.
 
 Safety:
@@ -41,6 +41,7 @@ class Recorder:
         self.driver = None
         self.package = ""
         self.app_path = ""
+        self.url = ""                            # websites: the start page (empty = Android app)
         self.steps: list[dict] = []
         self.elements: list[Element] = []
         self.png = b""
@@ -52,25 +53,33 @@ class Recorder:
 
     # ------------------------------------------------------------------ lifecycle
 
-    def start(self, package: str, app_path: str, settings: dict) -> dict:
+    def start(self, package: str, app_path: str, settings: dict, url: str = "") -> dict:
         with self._lock:
+            url = (url or "").strip()
             if self.active:
                 raise RecorderError("A recording is already open. Finish or cancel it first.")
-            if not package.strip():
+            if url and not re.match(r"^https?://", url):
+                raise RecorderError("Enter the full website address, starting with http:// or https://")
+            if not url and not package.strip():
                 raise RecorderError("Enter the app package (for example com.saucelabs.mydemoapp.android).")
-            if app_path and not os.path.isfile(app_path):
+            if not url and app_path and not os.path.isfile(app_path):
                 raise RecorderError(f"App file not found: {app_path}")
             if not self._device_lock.acquire(blocking=False):
                 raise RecorderError("The device is busy with a test run. Wait for it to finish.")
             try:
-                plan = Plan(name="Recording", steps=[], app_package=package.strip(), app_path=app_path)
+                if url:
+                    plan = Plan(name="Recording", steps=[], platform="web", url=url)
+                else:
+                    plan = Plan(name="Recording", steps=[], app_package=package.strip(), app_path=app_path)
                 self.driver = self.driver_factory(plan, {**settings, "app_path": app_path or settings.get("app_path")})
                 self.device = self.driver.start()
             except Exception as e:
                 self.driver = None
                 self._device_lock.release()
-                raise RecorderError(f"Could not open the app on the device: {e}") from None
-            self.active, self.package, self.app_path, self.steps = True, package.strip(), app_path, []
+                where = "the website" if url else "the app on the device"
+                raise RecorderError(f"Could not open {where}: {e}") from None
+            self.active, self.steps = True, []
+            self.package, self.app_path, self.url = ("", "", url) if url else (package.strip(), app_path, "")
             self._snapshot(settle=True)
             return self.state()
 
@@ -101,7 +110,14 @@ class Recorder:
         self.version += 1
 
     def state(self) -> dict:
+        page = ""
+        if self.active and self.url and hasattr(self.driver, "current_url"):
+            try:
+                page = self.driver.current_url()
+            except Exception:
+                page = ""
         return {"active": self.active, "package": self.package, "steps": self.steps, "version": self.version,
+                "platform": "web" if self.url else "android", "url": self.url, "page": page,
                 "width": self.size[0], "height": self.size[1], "message": self.message,
                 "elements": [self._describe(e) for e in self.elements if e.identifiable() and e.area > 0]}
 
@@ -188,7 +204,7 @@ class Recorder:
                 if loc.startswith("text="):
                     description = f"Check “{el.text}” is shown"
                 else:
-                    name = re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", el.short_id or el.desc).strip()
+                    name = re.sub(r"(?<=[a-z])(?=[A-Z])|[_-]", " ", el.short_id or el.testid or el.desc).strip()
                     description = f"Check {name} shows “{el.text}”"
                 self._add({"action": "check", "target": loc, "value": el.text, "description": description}, el)
             else:
@@ -206,6 +222,22 @@ class Recorder:
         elif kind == "back":
             d.back()
             self._add({"action": "back", "description": "Press Back"})
+        elif kind == "open":
+            if not self.url:
+                raise RecorderError("Opening an address only works for websites.")
+            address = value.strip()
+            if not address:
+                raise RecorderError("Enter the address to open (a full address or a path like /cart).")
+            d.open(address)
+            self._add({"action": "open", "value": address, "description": f"Open {address}"})
+        elif kind == "press":
+            if not self.url:
+                raise RecorderError("Pressing keys only works for websites.")
+            key = value.strip() or "Enter"
+            if not re.match(r"^[A-Za-z0-9+]{1,30}$", key):
+                raise RecorderError("Enter a key name such as Enter, Tab or Escape.")
+            d.press(key)
+            self._add({"action": "press", "value": key, "description": f"Press {key}"})
         elif kind == "hide_keyboard":
             d.hide_keyboard()
             self._add({"action": "hide_keyboard", "description": "Hide the keyboard"})
@@ -245,13 +277,17 @@ class Recorder:
         with self._lock:
             if self.steps:
                 self.steps.pop()
-                self.message = "Removed the last step. The phone was not changed back: if needed, go back on the " \
+                self.message = "Removed the last step. The screen was not changed back: if needed, go back on the " \
                                "screen yourself (the Back button records a step)."
             return self.state()
 
     def plan(self, name: str, instruction: str = "", steps: list[dict] | None = None) -> dict:
+        steps = steps if steps is not None else self.steps
+        if self.url:
+            return {"name": name.strip(), "instruction": instruction.strip(), "platform": "web",
+                    "app": {"url": self.url}, "steps": steps}
         body = {"name": name.strip(), "instruction": instruction.strip(), "app": {"package": self.package},
-                "steps": steps if steps is not None else self.steps}
+                "steps": steps}
         if self.app_path:
             body["app"]["path"] = self.app_path
         return body

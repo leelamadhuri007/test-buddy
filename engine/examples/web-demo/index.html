@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buddy Shop (Test Buddy demo website)</title>
+<!--
+  A small, made-up shop for trying Test Buddy's website testing. Runs locally; no real payments, no network.
+  It contains two deliberate bugs so the bug detective has something to find:
+    - "Broken Mug": Add to cart throws a JavaScript error and the cart does not change.
+    - "Check stock" on the Lamp calls api/fail, which answers HTTP 500 when served by Test Buddy.
+  Demo login: demo@example.com / buddy123 (public, not a real account).
+-->
+<style>
+  :root { font-family: system-ui, "Segoe UI", sans-serif; color: #191919; background: #f6f6f6; }
+  body { margin: 0; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 24px; background: #fff; border-bottom: 1px solid #e3e3e3; }
+  header .logo { font-weight: 800; font-size: 20px; margin-right: auto; color: #3b3bd1; text-decoration: none; }
+  header a { color: #191919; }
+  .badge { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 10px; background: #3b3bd1; color: #fff; text-align: center; font-size: 13px; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
+  .card { background: #fff; border: 1px solid #e3e3e3; border-radius: 10px; padding: 14px; }
+  .swatch { height: 110px; border-radius: 8px; margin-bottom: 10px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #3b3bd1; background: #3b3bd1; color: #fff; cursor: pointer; }
+  button.secondary { background: #fff; color: #3b3bd1; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #bbb; border-radius: 8px; width: 260px; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  .error { color: #b3261e; font-weight: 600; }
+  .ok { color: #0a7a1c; font-weight: 600; }
+  .spinner { width: 22px; height: 22px; border: 3px solid #ccc; border-top-color: #3b3bd1; border-radius: 50%; animation: s 0.8s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  table { border-collapse: collapse; width: 100%; background: #fff; }
+  td, th { text-align: left; padding: 8px; border-bottom: 1px solid #eee; }
+</style>
+</head>
+<body>
+<header>
+  <a class="logo" href="#/">Buddy Shop</a>
+  <span id="welcome"></span>
+  <a href="#/login" id="login-link">Log in</a>
+  <a href="#/cart" aria-label="Cart">Cart <span class="badge" id="cart-count" data-testid="cart-count">0</span></a>
+</header>
+<main id="view"></main>
+<script>
+const PRODUCTS = [
+  { id: 1, name: "Trail Backpack", price: 49.99, color: "#2d2d2d" },
+  { id: 2, name: "Bike Light", price: 9.99, color: "#e0b100" },
+  { id: 3, name: "Desk Lamp", price: 24.50, color: "#2f7dd1" },
+  { id: 4, name: "Broken Mug", price: 7.00, color: "#c0392b" },
+];
+const state = { cart: [], user: null };
+const view = document.getElementById("view");
+const money = (n) => "$" + n.toFixed(2);
+
+function renderHeader() {
+  document.getElementById("cart-count").textContent = String(state.cart.length);
+  document.getElementById("welcome").textContent = state.user ? "Hi, " + state.user : "";
+  document.getElementById("login-link").textContent = state.user ? "Log out" : "Log in";
+}
+
+function addToCart(p) {
+  if (p.id === 4) {
+    // deliberate bug for the demo: a typo makes this throw, so the cart is not updated
+    state.cart.push(p.missing.field);
+  }
+  state.cart.push(p);
+  renderHeader();
+  const msg = document.getElementById("added");
+  if (msg) msg.textContent = p.name + " was added to your cart";
+}
+
+const pages = {
+  home() {
+    view.innerHTML = `<h1>Products</h1><div class="grid">${PRODUCTS.map((p) => `
+      <div class="card" data-testid="product-card">
+        <a href="#/product/${p.id}"><div class="swatch" role="img" aria-label="${p.name} picture" style="background:${p.color}"></div></a>
+        <a href="#/product/${p.id}" data-testid="product-name">${p.name}</a>
+        <p data-testid="product-price">${money(p.price)}</p>
+        <button id="add-${p.id}">Add to cart</button>
+      </div>`).join("")}</div><p id="added" class="ok"></p>`;
+    PRODUCTS.forEach((p) => document.getElementById("add-" + p.id).onclick = () => addToCart(p));
+  },
+  product(id) {
+    const p = PRODUCTS.find((x) => x.id === Number(id));
+    if (!p) { view.innerHTML = `<h1>Not found</h1>`; return; }
+    view.innerHTML = `<p><a href="#/">&larr; All products</a></p>
+      <div class="card"><div class="swatch" style="background:${p.color};height:200px"></div>
+      <h1 id="product-title">${p.name}</h1><p id="product-price">${money(p.price)}</p>
+      <button id="add-to-cart">Add to cart</button> <button class="secondary" id="check-stock">Check stock</button>
+      <p id="stock"></p><p id="added" class="ok"></p></div>`;
+    document.getElementById("add-to-cart").onclick = () => addToCart(p);
+    document.getElementById("check-stock").onclick = async () => {
+      const out = document.getElementById("stock");
+      out.innerHTML = `<div class="spinner" role="progressbar" aria-label="Loading"></div>`;
+      await new Promise((r) => setTimeout(r, 600));
+      try {
+        const res = await fetch(p.id === 3 ? "api/fail" : "api/stock");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        out.innerHTML = `<span class="ok" id="stock-result">In stock</span>`;
+      } catch (e) {
+        out.innerHTML = `<span class="error" id="stock-result">Something went wrong, please try again</span>`;
+      }
+    };
+  },
+  login() {
+    if (state.user) { state.user = null; renderHeader(); location.hash = "#/"; return; }
+    view.innerHTML = `<h1>Log in</h1>
+      <label for="email">Email</label><input id="email" type="email" placeholder="you@example.com">
+      <label for="password">Password</label><input id="password" type="password" placeholder="Password">
+      <p><button id="login-button">Log in</button></p><p id="login-error" class="error"></p>`;
+    document.getElementById("login-button").onclick = () => {
+      const email = document.getElementById("email").value.trim();
+      const pw = document.getElementById("password").value;
+      if (email === "demo@example.com" && pw === "buddy123") {
+        state.user = "demo"; renderHeader(); location.hash = "#/";
+      } else {
+        document.getElementById("login-error").textContent = "Wrong email or password";
+      }
+    };
+  },
+  cart() {
+    const total = state.cart.reduce((s, p) => s + p.price, 0);
+    view.innerHTML = `<h1>Your cart</h1>${state.cart.length ? `<table><tbody>${state.cart.map((p) =>
+      `<tr><td data-testid="cart-item">${p.name}</td><td>${money(p.price)}</td></tr>`).join("")}</tbody></table>
+      <p>Total: <b id="cart-total">${money(total)}</b></p><button id="place-order">Place order</button>`
+      : `<p id="cart-empty">Your cart is empty</p>`}`;
+    const btn = document.getElementById("place-order");
+    if (btn) btn.onclick = () => { state.cart = []; renderHeader(); location.hash = "#/done"; };
+  },
+  done() {
+    view.innerHTML = `<h1 id="order-done">Thank you for your order</h1><p>This is a demo: nothing was bought.</p>`;
+  },
+};
+
+function route() {
+  const [, page, arg] = (location.hash || "#/").split("/");
+  (pages[page] || pages.home)(arg);
+  renderHeader();
+}
+window.addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>

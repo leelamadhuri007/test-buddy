@@ -1,10 +1,13 @@
 # Test Buddy engine
 
-Runs a test plan on an Android device, one step at a time, and writes a report with a screenshot of every step.
+Runs a test plan on an Android device or a website, one step at a time, and writes a report with a screenshot of
+every step.
 This is the core that the AI agent will drive next: the AI writes the plan (and later decides each step); the
 engine does the work on the device and records honest evidence.
 
-Plain Python 3.9+, standard library only: nothing to install.
+Plain Python 3.9+. Android tests need only the standard library. Optional: `pip install -e engine[visual]`
+(Pillow, visual comparison) and `pip install -e engine[web]` then `python -m playwright install chromium`
+(website tests).
 
 ## Before a run
 
@@ -66,17 +69,47 @@ JSON with a name, the app package and steps. Actions: `tap`, `type`, `check` (sh
 After each step the runner waits until the screen stops changing, then takes the screenshot, and checks the phone's
 crash log: a crash fails the step. Failed runs get a "What went wrong" section in the report and `bug-report.md`.
 
+## Website testing
+
+A website plan has `"platform": "web"` and `"app": {"url": "https://..."}`. The same steps work (tap, type, check,
+back, scroll_to, wait), plus `open` (go to an address or path) and `press` (a key such as Enter). Extra locators:
+`testid=` (data-testid) and `css=`; `desc=` finds aria-label, placeholder, title or image alt text.
+`drivers/web.py` uses Playwright with Chromium in the background (headless; `--headed` shows the window).
+
+JavaScript errors and server errors (HTTP 5xx) during a step are recorded with the step; the bug detective treats
+them like an app crash on a phone (likely app bug), and the bug report lists them.
+
+Try it with Buddy Shop, a small demo website in `examples/web-demo` with two deliberate bugs:
+
+```powershell
+python -m testbuddy demo-site
+```
+
+Then, in a second terminal (the login step reads the demo's public password from an environment variable):
+
+```powershell
+$env:TB_WEB_PASSWORD = "buddy123"; python -m testbuddy run examples/web-demo-cart.json
+```
+
+```powershell
+python -m testbuddy run examples/web-demo-broken-mug.json
+```
+
 ## Tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-36 tests on a fake device (no emulator needed): passing runs, wrong text, missing elements, risky steps blocked
-and approved, secrets never saved, device errors, Back, the report, the screen reader and locators, healing, every
-diagnosis category, the bug report and visual comparison.
+48 tests. 36 on a fake device (no emulator needed): passing runs, wrong text, missing elements, risky steps
+blocked and approved, secrets never saved, device errors, Back, the report, the screen reader and locators, healing,
+every diagnosis category, the bug report and visual comparison. 12 for websites, 6 of them in a real headless
+browser against the demo website (skipped when Playwright is not installed): a passing plan, a JavaScript error, a
+server error, a healing suggestion, a password never read back, and an unreachable website.
 
 ## Status
 
-Tested: the 36 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app crash, healing and visual comparison (see web/README.md).
-Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, other apps.
+Tested: the 48 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+crash, healing and visual comparison; websites in Chromium against the demo website (see web/README.md).
+Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, other browsers (Firefox,
+Safari), real-world websites beyond the demo.

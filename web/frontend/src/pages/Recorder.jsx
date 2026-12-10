@@ -4,7 +4,7 @@ import { api } from '../api.js'
 import { ErrorBox, PageTitle } from '../ui.jsx'
 
 const MODES = [
-  ['tap', 'Tap', 'Click a button or text on the screen: it is tapped on the phone and recorded.'],
+  ['tap', 'Tap', 'Click a button or text on the screen: it is tapped for real and recorded.'],
   ['type', 'Type text', 'Enter the text, then click the field. For passwords enter env:NAME.'],
   ['check_text', 'Check text', 'Click a text: the test will check it shows exactly this text.'],
   ['check_shown', 'Check it is shown', 'Click an element: the test will check it is on the screen.'],
@@ -23,22 +23,42 @@ function smallestAt(elements, x, y) {
 }
 
 function Start({ onStarted }) {
+  const [kind, setKind] = useState(localStorage.getItem('tb.rec.kind') || 'android')
   const [pkg, setPkg] = useState(localStorage.getItem('tb.rec.package') || '')
+  const [url, setUrl] = useState(localStorage.getItem('tb.rec.url') || `${window.location.origin}/demo-shop/`)
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const web = kind === 'web'
   const start = async () => {
     setBusy(true); setError(null)
     try {
-      localStorage.setItem('tb.rec.package', pkg)
-      onStarted(await api.post('/api/recorder/start', { package: pkg, app_path: path || null }))
+      localStorage.setItem('tb.rec.kind', kind)
+      if (web) localStorage.setItem('tb.rec.url', url); else localStorage.setItem('tb.rec.package', pkg)
+      onStarted(await api.post('/api/recorder/start', web ? { url } : { package: pkg, app_path: path || null }))
     } catch (e) { setError(e) } finally { setBusy(false) }
   }
   return (
     <div className="card max-w-2xl">
-      <p className="mb-4">The phone screen appears here. Click on it to tap, type and check things; every action becomes a
-        test step. No AI, no code. The app starts fresh, as in a test run.</p>
+      <p className="mb-4">The screen appears here. Click on it to tap, type and check things; every action becomes a
+        test step. No AI, no code. The app or website starts fresh, as in a test run.</p>
       <ErrorBox error={error} />
+      <div className="mb-3 flex gap-4 text-sm" role="radiogroup" aria-label="What to record">
+        {[['android', 'Android app'], ['web', 'Website']].map(([k, label]) => (
+          <label key={k} className="flex items-center gap-2">
+            <input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> {label}
+          </label>
+        ))}
+      </div>
+      {web ? (<>
+      <label className="block text-sm font-medium">Website address
+        <input className="input mono mt-1" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://staging.example.com/" />
+      </label>
+      <p className="mt-1 text-xs muted">Try it with Buddy Shop, the demo website that comes with Test Buddy: {window.location.origin}/demo-shop/</p>
+      <button className="btn-primary mt-4" disabled={busy || !url.trim()} onClick={start}>
+        {busy ? 'Opening the website…' : '● Start recording'}
+      </button>
+      </>) : (<>
       <label className="block text-sm font-medium">App package
         <input className="input mono mt-1" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="com.saucelabs.mydemoapp.android" />
       </label>
@@ -48,6 +68,7 @@ function Start({ onStarted }) {
       <button className="btn-primary mt-4" disabled={busy || !pkg.trim()} onClick={start}>
         {busy ? 'Opening the app on the phone… (up to a minute)' : '● Start recording'}
       </button>
+      </>)}
     </div>
   )
 }
@@ -73,7 +94,7 @@ export default function Recorder() {
     try { setState(await api.put('/api/recorder/steps', { steps: next })) } catch (e) { setError(e) }
   }
 
-  const act = async (kind, extra = {}, label = 'Doing it on the phone…') => {
+  const act = async (kind, extra = {}, label = state?.platform === 'web' ? 'Doing it in the browser…' : 'Doing it on the phone…') => {
     setBusy(label); setError(null); setConfirm(null)
     try {
       const s = await api.post('/api/recorder/action', { kind, ...extra })
@@ -112,6 +133,15 @@ export default function Recorder() {
     const t = window.prompt('Text that must NOT be on the screen:')
     if (t) act('check_not_shown', { value: t }, 'Adding the check…')
   }
+  const web = state.platform === 'web'
+  const openAddress = () => {
+    const t = window.prompt('Address to open (a full address, or a path like /cart or #/cart):')
+    if (t) act('open', { value: t }, 'Opening…')
+  }
+  const pressKey = () => {
+    const t = window.prompt('Key to press (Enter, Tab, Escape, ArrowDown…):', 'Enter')
+    if (t) act('press', { value: t }, 'Pressing…')
+  }
   const pct = (v, total) => `${(100 * v) / total}%`
   const modeHelp = MODES.find((m) => m[0] === mode)[2]
 
@@ -120,7 +150,7 @@ export default function Recorder() {
       <PageTitle actions={<>
         <button className="btn-ghost" onClick={cancel}>Cancel</button>
         <button className="btn-primary" disabled={!steps.length || !name.trim() || !!busy} onClick={save}>Save as plan</button>
-      </>}>Recording <span className="text-base font-normal muted">{state.package}</span></PageTitle>
+      </>}>Recording <span className="text-base font-normal muted wrap-any">{web ? (state.page || state.url) : state.package}</span></PageTitle>
       <ErrorBox error={error} />
       {state.message && <p className="mb-3 text-sm muted">{state.message}</p>}
       {confirm && (
@@ -129,13 +159,13 @@ export default function Recorder() {
           <p className="mt-1 text-sm muted">Only continue if this is a test environment and nothing real will be paid, sent or deleted.</p>
           <div className="mt-3 flex gap-2">
             <button className="btn-ghost" onClick={() => setConfirm(null)}>Don’t do it</button>
-            <button className="btn-primary" onClick={() => act('tap', { x: confirm.x, y: confirm.y, confirm: true })}>Do it on the phone and record it</button>
+            <button className="btn-primary" onClick={() => act('tap', { x: confirm.x, y: confirm.y, confirm: true })}>Do it and record it</button>
           </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
-        <div className="min-w-0 max-w-sm">
+      <div className={`grid grid-cols-1 gap-5 ${web ? 'xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]'}`}>
+        <div className={`min-w-0 ${web ? '' : 'max-w-sm'}`}>
           <div className="mb-2 flex flex-wrap gap-1" role="radiogroup" aria-label="What a click does">
             {MODES.map(([k, label]) => (
               <button key={k} role="radio" aria-checked={mode === k} onClick={() => setMode(k)}
@@ -147,7 +177,7 @@ export default function Recorder() {
           )}
           <p className="mb-2 text-xs muted">{modeHelp}</p>
           <div className="relative select-none overflow-hidden rounded-xl border border-neutral-300 bg-black dark:border-neutral-700">
-            <img ref={img} src={`/api/recorder/screen.png?v=${state.version}`} alt="Live phone screen" draggable={false}
+            <img ref={img} src={`/api/recorder/screen.png?v=${state.version}`} alt={web ? 'Live website screen' : 'Live phone screen'} draggable={false}
               className={`block w-full ${busy ? 'opacity-60' : 'cursor-crosshair'}`}
               onMouseMove={(ev) => { const { x, y } = toDevice(ev); setHover(smallestAt(state.elements, x, y)) }}
               onMouseLeave={() => setHover(null)} onClick={onClick} />
@@ -163,7 +193,10 @@ export default function Recorder() {
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('back')}>◀ Back</button>
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('scroll_down', {}, 'Scrolling…')}>Scroll down</button>
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('scroll_up', {}, 'Scrolling…')}>Scroll up</button>
-            <button className="btn-ghost" disabled={!!busy} onClick={() => act('hide_keyboard')}>Hide keyboard</button>
+            {web ? (<>
+              <button className="btn-ghost" disabled={!!busy} onClick={openAddress}>Open address…</button>
+              <button className="btn-ghost" disabled={!!busy} onClick={pressKey}>Press key…</button>
+            </>) : <button className="btn-ghost" disabled={!!busy} onClick={() => act('hide_keyboard')}>Hide keyboard</button>}
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('wait', { value: '2' }, 'Waiting 2 s…')}>Wait 2 s</button>
             <button className="btn-ghost" disabled={!!busy} onClick={notShown}>Check NOT shown…</button>
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('refresh', {}, 'Refreshing…')}>↻ Refresh</button>
@@ -178,7 +211,7 @@ export default function Recorder() {
             <h2 className="font-semibold">Recorded steps ({steps.length})</h2>
             <button className="btn-ghost" disabled={!steps.length || !!busy} onClick={async () => setState(await api.post('/api/recorder/undo'))}>Undo last</button>
           </div>
-          {!steps.length && <p className="text-sm muted">Nothing yet. Click on the phone screen to start.</p>}
+          {!steps.length && <p className="text-sm muted">Nothing yet. Click on the screen to start.</p>}
           <ol className="space-y-2">
             {steps.map((s, i) => (
               <li key={i} className="flex items-start gap-2">
@@ -193,7 +226,7 @@ export default function Recorder() {
               </li>
             ))}
           </ol>
-          <p className="mt-4 text-xs muted">Removing a step here does not undo it on the phone. Taps that pay, buy or delete ask you first.</p>
+          <p className="mt-4 text-xs muted">Removing a step here does not undo it on the screen. Taps that pay, buy or delete ask you first.</p>
         </div>
       </div>
     </>

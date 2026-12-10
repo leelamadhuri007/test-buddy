@@ -15,12 +15,15 @@ def bug_report(result, diagnosis: dict | None = None) -> str:
     if d:
         lines += [f"**Type:** {d.get('label', '')} ({d.get('sure', 'likely')})", "", d.get("explanation", ""), ""]
     device = result.device or {}
-    lines += ["## Environment", "",
-              f"- App: {device.get('app') or getattr(result, 'app_package', '') or 'unknown'}",
-              f"- Device: {device.get('model') or device.get('device') or 'unknown'}"
-              f" ({device.get('platform', 'Android')} {device.get('os_version', '')})".rstrip(),
-              f"- Screen: {device.get('screen', 'unknown')}",
-              f"- Run: {result.started} (Test Buddy)", "",
+    if device.get("platform") == "Web":
+        env = [f"- Website: {device.get('url', 'unknown')}", f"- Browser: {device.get('browser', 'unknown')}",
+               f"- Window: {device.get('screen', 'unknown')}"]
+    else:
+        env = [f"- App: {device.get('app') or getattr(result, 'app_package', '') or 'unknown'}",
+               f"- Device: {device.get('model') or device.get('device') or 'unknown'}"
+               f" ({device.get('platform', 'Android')} {device.get('os_version', '')})".rstrip(),
+               f"- Screen: {device.get('screen', 'unknown')}"]
+    lines += ["## Environment", "", *env, f"- Run: {result.started} (Test Buddy)", "",
               "## Steps to reproduce", ""]
     for s in steps[:n]:
         detail = f" (`{s.action} {s.target}" + (f" = {s.value}" if s.value else "") + "`)"
@@ -36,6 +39,9 @@ def bug_report(result, diagnosis: dict | None = None) -> str:
             lines += ["## Crash log", "", "```", "\n".join(log.splitlines()[:40]), "```", ""]
         except OSError:
             pass
+    web_errors = [f"- Step {s.number}: {e}" for s in steps[:n] for e in (getattr(s, "page_errors", None) or [])]
+    if web_errors:
+        lines += ["## Website errors", "", *web_errors[:20], ""]
     files = [f for f in ([failed.screenshot, failed.page_source, failed.crash_log] if failed else []) if f]
     if n > 1 and steps[n - 2].screenshot:
         files.insert(0, steps[n - 2].screenshot)

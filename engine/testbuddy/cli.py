@@ -2,6 +2,7 @@
 
     python -m testbuddy doctor                     check this computer: adb, emulator/phone, Appium, Java, API key
     python -m testbuddy check examples/demo-cart.json      check a plan without running it
+    python -m testbuddy demo-site                  serve the Buddy Shop demo website on http://127.0.0.1:8765/demo-shop/
     python -m testbuddy run examples/demo-cart.json [--appium http://127.0.0.1:4723] [--udid emulator-5554]
                                                     [--app path/to/app.apk] [--out runs] [--timeout 10] [--no-open]
 
@@ -15,7 +16,7 @@ import sys
 import webbrowser
 
 from .doctor import checks, ready
-from .drivers.android import AndroidDriver
+from .drivers import driver_for
 from .plan import PlanError, Step, load_plan
 from .report import write_report
 from .runner import BLOCKED, ERROR, FAILED, PASSED, run_plan
@@ -41,7 +42,8 @@ def cmd_run(a) -> int:
     if app_path and not os.path.isfile(app_path):
         print(f"App file not found: {app_path}")
         return 3
-    driver = AndroidDriver(server=a.appium, app_package=plan.app_package, app_path=app_path, udid=a.udid)
+    driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app_path, viewport=a.viewport,
+                        headless=not a.headed)
     print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
 
     def show(res):
@@ -64,7 +66,8 @@ def cmd_check(a) -> int:
     except PlanError as e:
         print(e)
         return 3
-    print(f"OK: '{plan.name}', {len(plan.steps)} steps, app {plan.app_package or '(not set)'}")
+    where = plan.url if plan.platform == "web" else f"app {plan.app_package or '(not set)'}"
+    print(f"OK: '{plan.name}', {len(plan.steps)} steps, {where}")
     for i, s in enumerate(plan.steps, 1):
         print(f"  {i:>2}. {s.summary()}")
     return 0
@@ -81,6 +84,24 @@ def cmd_doctor(a) -> int:
     return 0 if good else 1
 
 
+def cmd_demo_site(a) -> int:
+    import time
+
+    from .demo_site import start
+    try:
+        server, address = start(a.port)
+    except OSError:
+        print(f"Port {a.port} is in use (is the Test Buddy web app running? It serves the demo shop too).")
+        return 1
+    print(f"Buddy Shop demo website: {address}  (Ctrl+C to stop)")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        server.shutdown()
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="testbuddy", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -92,9 +113,13 @@ def main(argv=None) -> int:
     r.add_argument("--out", default="runs")
     r.add_argument("--timeout", type=float, default=10.0, help="seconds to wait for an element")
     r.add_argument("--no-open", action="store_true", help="do not open the report in the browser")
+    r.add_argument("--viewport", default="1280x800", help="websites: browser window size")
+    r.add_argument("--headed", action="store_true", help="websites: show the browser window while testing")
     c = sub.add_parser("check", help="check a plan without running it")
     c.add_argument("plan")
     d = sub.add_parser("doctor", help="check this computer is ready")
     d.add_argument("--appium", default="http://127.0.0.1:4723")
+    s = sub.add_parser("demo-site", help="serve the Buddy Shop demo website")
+    s.add_argument("--port", type=int, default=8765)
     a = p.parse_args(argv)
-    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor}[a.cmd](a)
+    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site}[a.cmd](a)

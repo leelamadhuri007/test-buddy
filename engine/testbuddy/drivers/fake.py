@@ -137,6 +137,12 @@ class FakeDriver:
     def swipe(self, direction: str = "up") -> None:
         self.actions.append(("swipe", direction))
 
+    def open(self, address: str) -> None:              # websites
+        self.actions.append(("open", address))
+
+    def press(self, key: str) -> None:                 # websites
+        self.actions.append(("press", key))
+
     def foreground_app(self) -> str:
         return "com.android.launcher3" if self.crashed else self.package
 

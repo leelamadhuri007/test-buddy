@@ -42,7 +42,8 @@ def write_report(result: RunResult) -> Path:
             f'<div class="head">{badge(s.status)}<b>{esc(s.summary)}</b></div>'
             f'<div class="meta">{esc(s.action)} {esc(s.target)}{(" = " + esc(s.value)) if s.value else ""}'
             f'{f" &middot; {s.seconds:.1f}s" if s.seconds else ""}{src}</div>'
-            f'{check}{f"<div class=msg>{esc(s.message)}</div>" if s.message else ""}</div>'
+            f'{check}{f"<div class=msg>{esc(s.message)}</div>" if s.message else ""}'
+            + "".join(f"<div class=msg>⚠ {esc(e)}</div>" for e in (s.page_errors or [])) + '</div>'
             f'<div class="shot">{shot if s.status != SKIPPED else ""}</div></li>')
     diag = ""
     d = result.diagnosis or {}

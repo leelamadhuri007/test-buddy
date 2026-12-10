@@ -23,17 +23,25 @@ Actions:
     back           press the Android Back button
     hide_keyboard  close the on-screen keyboard if it is open
     wait           pause; value = seconds (at most 30)
+    open           websites: go to a page; value = an address, or a path relative to app.url
+    press          websites: press a key; value = e.g. Enter, Tab, Escape
 Locators (target): id=..., text=..., textcontains=..., desc=..., xpath=... ; add |2 for the 2nd match.
+Websites also css=... and testid=... (data-testid). desc= finds aria-label, placeholder, title or image alt text.
+
+A website plan has "platform": "web" and "app": {"url": "https://..."}; the test starts on that page.
 """
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .locators import LocatorError, parse_locator
+from .locators import WEB_ONLY, LocatorError, parse_locator
 
-ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait"}
+ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait", "open", "press"}
+WEB_ACTIONS = {"open", "press"}
+PLATFORMS = ("android", "web")
 NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to"}
 MAX_WAIT_SECONDS = 30
 
@@ -61,8 +69,11 @@ class Step:
         if self.description:
             return self.description
         words = {"tap": "Tap", "type": "Type into", "check": "Check", "check_not_shown": "Check not shown",
-                 "scroll_to": "Scroll to", "back": "Press Back", "hide_keyboard": "Hide keyboard", "wait": "Wait"}
+                 "scroll_to": "Scroll to", "back": "Press Back", "hide_keyboard": "Hide keyboard", "wait": "Wait",
+                 "open": "Open", "press": "Press"}
         text = f"{words.get(self.action, self.action)} {self.target}".strip()
+        if self.action in ("open", "press"):
+            return f"{words[self.action]} {self.value}"
         if self.value and self.action != "wait":
             text += f" = {self.shown_value()}" if self.action == "check" else f": {self.shown_value()}"
         elif self.action == "wait":
@@ -78,6 +89,8 @@ class Plan:
     app_path: str = ""
     instruction: str = ""
     extra: dict = field(default_factory=dict)
+    platform: str = "android"
+    url: str = ""                                   # websites: the start page
 
 
 def plan_from_dict(data: dict) -> Plan:
@@ -91,6 +104,12 @@ def plan_from_dict(data: dict) -> Plan:
     if not isinstance(app, dict):
         problems.append("'app' must be an object like {\"package\": \"com.example\"}.")
         app = {}
+    platform = str(data.get("platform") or "android").strip().lower()
+    if platform not in PLATFORMS:
+        problems.append(f"'platform' must be one of: {', '.join(PLATFORMS)}.")
+    url = str(app.get("url", "") or "").strip()
+    if platform == "web" and not re.match(r"^(https?|file)://", url):
+        problems.append("A website plan needs 'app': {\"url\": \"https://...\"} (the page the test starts on).")
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         problems.append("'steps' must be a non-empty list.")
@@ -113,6 +132,12 @@ def plan_from_dict(data: dict) -> Plan:
                 parse_locator(step.target)
             except LocatorError as e:
                 problems.append(f"step {i} ({action}): {e}")
+        if action in WEB_ACTIONS and platform != "web":
+            problems.append(f"step {i} ({action}): only for websites.")
+        if action in ("open", "press") and not step.value.strip():
+            problems.append(f"step {i} ({action}): 'value' is missing (an address for open, a key for press).")
+        if platform != "web" and step.target.split("=", 1)[0] in WEB_ONLY:
+            problems.append(f"step {i} ({action}): {step.target.split('=', 1)[0]}= locators only work for websites.")
         if action == "type" and step.value == "":
             problems.append(f"step {i} (type): 'value' is missing.")
         if action == "wait":
@@ -126,7 +151,8 @@ def plan_from_dict(data: dict) -> Plan:
         raise PlanError("The plan has problems:\n- " + "\n- ".join(problems))
     return Plan(name=name, steps=steps, app_package=str(app.get("package", "") or ""),
                 app_path=str(app.get("path", "") or ""), instruction=str(data.get("instruction", "") or ""),
-                extra={k: v for k, v in data.items() if k not in ("name", "app", "steps", "instruction")})
+                extra={k: v for k, v in data.items() if k not in ("name", "app", "steps", "instruction", "platform")},
+                platform=platform, url=url)
 
 
 def load_plan(path: str | Path) -> Plan:
