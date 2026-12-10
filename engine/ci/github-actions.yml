@@ -1,0 +1,53 @@
+# Copy this file to .github/workflows/test-buddy.yml in YOUR project to run your Test Buddy plans on every pull
+# request and every night. Put your plans in a folder (here: test-plans/).
+#
+# Secrets: add them under Settings > Secrets and variables > Actions, then pass them below as environment
+# variables. Plans read them with env:NAME (screens) or {{env:NAME}} (APIs); they are never written to reports.
+#
+# Websites and APIs run as they are. Android tests need a device: use a self-hosted runner with an emulator or a
+# phone connected, and Appium running.
+name: Test Buddy
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 2 * * *"            # every night at 02:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Test Buddy
+        run: |
+          pip install "testbuddy[visual,web] @ git+https://github.com/leelamadhuri007/test-buddy.git#subdirectory=engine"
+          python -m playwright install --with-deps chromium
+      - name: Run the plans
+        env:
+          TB_WEB_PASSWORD: ${{ secrets.TB_WEB_PASSWORD }}
+          # Only needed if you add --slack (a summary message) or --jira (issues for likely app bugs) below:
+          TB_SLACK_WEBHOOK: ${{ secrets.TB_SLACK_WEBHOOK }}
+          TB_JIRA_URL: ${{ vars.TB_JIRA_URL }}
+          TB_JIRA_PROJECT: ${{ vars.TB_JIRA_PROJECT }}
+          TB_JIRA_EMAIL: ${{ vars.TB_JIRA_EMAIL }}
+          TB_JIRA_TOKEN: ${{ secrets.TB_JIRA_TOKEN }}
+        # --server: run the same plans against your staging server. Add --slack and/or --jira if you want them.
+        run: |
+          python -m testbuddy run test-plans/ --server https://staging.example.com --junit results/junit.xml --title "Test Buddy on ${{ github.ref_name }}"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-buddy-runs
+          path: |
+            runs/
+            results/
+          retention-days: 14

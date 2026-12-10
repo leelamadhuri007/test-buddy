@@ -37,7 +37,12 @@ It proves the engine reports real failures instead of passing them.
 |---|---|
 | `python -m testbuddy doctor` | Checks Python, the Android device, Appium, Java and the Claude API key |
 | `python -m testbuddy check <plan.json>` | Checks a plan without running it and lists its steps |
-| `python -m testbuddy run <plan.json> [--app file.apk] [--udid emulator-5554] [--appium URL] [--timeout 10] [--out runs] [--no-open]` | Runs the plan. Exit code 0 passed, 1 failed, 2 blocked or device problem, 3 invalid plan |
+| `python -m testbuddy run <plans...> [--app file.apk] [--udid emulator-5554] [--appium URL] [--timeout 10] [--out runs] [--no-open]` | Runs plan files, folders of plans or patterns (`plans/web-*.json`). Exit code 0 all passed, 1 a test failed, 2 blocked or could not run, 3 invalid plan |
+| `... run plans/ --server https://staging.example.com` | Websites and APIs: the same plans on another server (each plan keeps its path) |
+| `... run plans/ --junit results/junit.xml --summary summary.md` | Results for CI. In GitHub Actions the summary also appears on the run page |
+| `... run plans/ --slack --jira --title "Nightly"` | Afterwards: a summary to Slack, and a Jira issue for each likely app bug or crash. Only with these flags |
+| `python -m testbuddy notify <run folder> --slack --jira` | Sends an earlier run, after a person has looked at it (Jira: any failure) |
+| `python -m testbuddy notify --status` | Is Slack / Jira set up? Never shows keys |
 
 ## Plans
 
@@ -134,6 +139,34 @@ A plan with `"platform": "api"` tests a JSON API over HTTP. No device or browser
 The demo website also has an API (`examples/api-demo-*.json`, run with `python -m testbuddy demo-site` running
 and `$env:TB_WEB_PASSWORD = "buddy123"`); adding two of the same product shows its deliberate total bug.
 
+## CI: GitHub Actions and others
+
+Copy `ci/github-actions.yml` to `.github/workflows/test-buddy.yml` in your project: it installs Test Buddy, runs
+the plans in `test-plans/` on every pull request and every night, and keeps the reports as a download. Secrets go
+in the repository's Actions secrets and reach plans as environment variables. Other CI systems: run the same
+command and read `--junit` results (GitLab, Jenkins and Azure DevOps all read JUnit XML).
+
+In CI nobody can approve a risky step, so it is blocked (exit code 2). Keep plans that pay, order or delete for
+runs with a person, or point them at a test environment where a person has approved them before.
+
+## Jira and Slack
+
+Nothing is sent on its own: only with `--slack` / `--jira`, `testbuddy notify`, or a button in the web app.
+Setup comes from environment variables, never from files:
+
+| Variable | |
+|---|---|
+| `TB_SLACK_WEBHOOK` | Slack incoming-webhook address |
+| `TB_JIRA_URL`, `TB_JIRA_PROJECT` | e.g. `https://yourcompany.atlassian.net`, `QA` |
+| `TB_JIRA_TOKEN` | Jira Cloud API token, or a personal access token (Server / Data Center) |
+| `TB_JIRA_EMAIL` | Jira Cloud only: your login email. Leave unset with a personal access token |
+| `TB_JIRA_ISSUE_TYPE` | optional, default `Bug` |
+
+A Jira issue contains the bug report, with the failed step's screenshot and evidence attached (secrets already
+hidden). Each issue is labelled with a fingerprint of the test, step and kind of problem; while one is open, the
+same failure links to it instead of filing a duplicate. `run --jira` only files likely app bugs and crashes, not
+test problems or setup problems.
+
 ## Tests
 
 ```powershell
@@ -146,12 +179,15 @@ every diagnosis category, the bug report and visual comparison. 26 for websites:
 demo website (a passing plan, a JavaScript error, a server error, a healing suggestion, a password never read back,
 an unreachable website) run three times, with Playwright, Selenium + Chrome and Selenium + Edge; each set is
 skipped when that browser setup is not installed. 16 for APIs, against the demo API over real HTTP: the path reader,
-masking, plan checks, a passing plan with no secret in the run folder, and every API diagnosis.
+masking, plan checks, a passing plan with no secret in the run folder, and every API diagnosis. 11 for CI, Jira
+and Slack against fake servers on this computer: JUnit and summaries, exit codes, many plans at once, nothing sent
+without a flag, Jira Cloud and Server styles, no duplicates, attachments, clear errors without keys.
 
 ## Status
 
-Tested: the 78 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 89 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website; APIs against the demo
-API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads.
+API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
+(only fake ones on this computer); the GitHub Actions workflow outside this repository.
 Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, Firefox and Safari, real-world
 websites beyond the demo.

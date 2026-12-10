@@ -1,5 +1,6 @@
 // Run page sections added in Stage 3: what went wrong (+ fixes), bug report, visual baseline and comparison.
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, fileUrl } from '../api.js'
 import { ErrorBox } from '../ui.jsx'
 
@@ -53,6 +54,49 @@ export function Diagnosis({ run, plan, onFixed }) {
       {plan?.flaky && (
         <p className="mt-3 text-sm"><b>! Possibly flaky:</b> this plan has both passed and failed since it was last edited. Run it again before reporting.</p>
       )}
+    </div>
+  )
+}
+
+// Jira and Slack: nothing is sent unless a person clicks and confirms.
+export function Share({ run, onChange }) {
+  const [st, setSt] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState(null)
+  useEffect(() => { api.get('/api/integrations').then(setSt).catch(() => {}) }, [])
+  if (!st || !run.folder) return null
+  const sent = run.integrations || {}
+  const canJira = st.jira.configured && run.status !== 'PASSED'
+  if (!st.jira.configured && !st.slack.configured) {
+    return <p className="mb-5 text-sm muted">Jira and Slack are not set up. See <Link className="underline" to="/devices">Devices &amp; settings</Link>.</p>
+  }
+  const go = async (what, question) => {
+    if (!window.confirm(question)) return
+    setBusy(what); setError(null)
+    try { await api.post(`/api/runs/${run.id}/${what}`); onChange?.() } catch (e) { setError(e) } finally { setBusy('') }
+  }
+  return (
+    <div className="card mb-5">
+      <h2 className="mb-2 font-semibold">Share</h2>
+      <div className="flex flex-wrap items-center gap-2">
+        {sent.jira ? (
+          <a className="btn-ghost" href={sent.jira.url} target="_blank" rel="noreferrer">Jira {sent.jira.key}{sent.jira.duplicate ? ' (already open)' : ''} ↗</a>
+        ) : canJira && (
+          <button className="btn-ghost" disabled={!!busy} onClick={() => go('jira',
+            `Create a Jira issue in project ${st.jira.project} on ${st.jira.site}?
+
+It contains the bug report, plus the failed step's screenshot and evidence (secrets are already hidden). If an open issue for the same problem exists, Test Buddy links to it instead.`)}>
+            {busy === 'jira' ? 'Creating…' : 'Create Jira issue…'}
+          </button>
+        )}
+        {st.slack.configured && (
+          <button className="btn-ghost" disabled={!!busy} onClick={() => go('slack', 'Send a short summary of this run to Slack?')}>
+            {busy === 'slack' ? 'Sending…' : sent.slack ? 'Send to Slack again…' : 'Send to Slack…'}
+          </button>
+        )}
+        {sent.slack && <span className="text-sm muted">✓ Sent to Slack</span>}
+      </div>
+      <ErrorBox error={error} />
     </div>
   )
 }

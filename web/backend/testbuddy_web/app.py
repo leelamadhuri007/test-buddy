@@ -16,10 +16,11 @@ from pydantic import BaseModel, Field
 
 from testbuddy.doctor import checks, ready
 from testbuddy.drivers import driver_for
+from testbuddy import notify
 from testbuddy.plan import Plan, PlanError, plan_from_dict
 
-from .db import Database
 from .api_recorder import ApiRecorder, ApiRecorderError
+from .db import Database
 from .recorder import Recorder, RecorderError
 from .runs import RunBusy, RunManager
 
@@ -129,6 +130,11 @@ def check_plan(body: dict) -> Plan:
     except PlanError as e:
         lines = [l[2:] for l in str(e).splitlines() if l.startswith("- ")] or [str(e)]
         raise HTTPException(422, {"errors": lines}) from None
+
+
+def now_text() -> str:
+    import datetime as dt
+    return dt.datetime.now().isoformat(timespec="seconds")
 
 
 def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict], Any] = make_driver,
@@ -252,6 +258,11 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         r = db.get_run(run_id)
         if not r:
             raise HTTPException(404, "Run not found")
+        f = Path(r.get("folder") or "") / "integrations.json"
+        try:
+            r["integrations"] = json.loads(f.read_text(encoding="utf-8")) if r.get("folder") and f.is_file() else {}
+        except ValueError:
+            r["integrations"] = {}
         return r
 
     @app.post("/api/runs/{run_id}/approval")
@@ -278,6 +289,47 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         if not r:
             raise HTTPException(404, "Run not found")
         return r
+
+    # ---------------------------------------------------------------- Jira and Slack (only when a person clicks)
+
+    def _finished_run(run_id: int):
+        r = _run_or_404(run_id)
+        if not r.get("folder") or not (Path(r["folder"]) / "results.json").is_file():
+            raise HTTPException(409, {"errors": ["This run has not finished yet."]})
+        return notify.load_run(r["folder"])
+
+    @app.get("/api/integrations")
+    def integrations_status():
+        return notify.status()
+
+    @app.post("/api/runs/{run_id}/jira")
+    def run_to_jira(run_id: int):
+        run = _finished_run(run_id)
+        try:
+            info = notify.create_jira_issue(run)
+        except notify.NotifyError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        notify.save_record(run, "jira", info)
+        return info
+
+    @app.post("/api/runs/{run_id}/slack")
+    def run_to_slack(run_id: int):
+        run = _finished_run(run_id)
+        try:
+            notify.send_slack(notify.slack_text([run]))
+        except notify.NotifyError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        record = {"sent": now_text()}
+        notify.save_record(run, "slack", record)
+        return record
+
+    @app.post("/api/integrations/slack/test")
+    def slack_test():
+        try:
+            notify.send_slack(":wave: Test Buddy is connected. Results you choose to share will appear here.")
+        except notify.NotifyError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        return {"ok": True}
 
     @app.get("/api/runs/{run_id}/bug-report")
     def bug_report_route(run_id: int):

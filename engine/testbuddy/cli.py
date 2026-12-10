@@ -5,8 +5,13 @@
     python -m testbuddy demo-site                  serve the Buddy Shop demo website on http://127.0.0.1:8765/demo-shop/
     python -m testbuddy run examples/demo-cart.json [--appium http://127.0.0.1:4723] [--udid emulator-5554]
                                                     [--app path/to/app.apk] [--out runs] [--timeout 10] [--no-open]
+    python -m testbuddy run plans/ --server https://staging.example.com --junit results.xml --summary summary.md
+                                                    run every plan in a folder (or files, or plans/web-*.json)
+                                                    [--slack] [--jira]   send a summary / file app bugs (only when given)
+    python -m testbuddy notify runs/<run folder> --slack --jira     send an earlier run, after looking at it
+    python -m testbuddy notify --status             is Slack / Jira set up? (never shows keys)
 
-Exit codes of run: 0 passed, 1 failed, 2 blocked or device error, 3 invalid plan.
+Exit codes of run: 0 all passed, 1 a test failed, 2 blocked or could not run, 3 invalid plan.
 """
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ import argparse
 import os
 import sys
 import webbrowser
+from pathlib import Path
 
 from .doctor import checks, ready
 from .drivers import driver_for
@@ -32,32 +38,136 @@ def ask_approval(step: Step, reason: str) -> bool:
     return answer == "yes"
 
 
+def with_server(url: str, server: str) -> str:
+    """https://staging.example.com + http://127.0.0.1:8765/demo-shop/api/ -> https://staging.example.com/demo-shop/api/"""
+    from urllib.parse import urlparse
+    s, u = urlparse(server if "://" in server else "https://" + server), urlparse(url)
+    return u._replace(scheme=s.scheme, netloc=s.netloc).geturl()
+
+
+def _notify_after(a, entries) -> None:
+    """--slack / --jira: only when asked. Problems here never change the test result."""
+    from . import notify
+    results = [e["result"] for e in entries if e.get("result")]
+    if a.slack and results:
+        try:
+            notify.send_slack(notify.slack_text(results, a.title))
+            print("Slack: summary sent.")
+        except notify.NotifyError as e:
+            print(f"Slack: not sent. {e}")
+    if a.jira:
+        for r in results:
+            if not notify.should_file(r):
+                continue
+            try:
+                info = notify.create_jira_issue(notify.load_run(r.folder))
+                notify.save_record(r, "jira", info)
+                print(f"Jira: {'already open' if info['duplicate'] else 'filed'} {info['key']} for '{r.name}': {info['url']}")
+            except notify.NotifyError as e:
+                print(f"Jira: '{r.name}' not filed. {e}")
+
+
 def cmd_run(a) -> int:
+    from . import ci
+    files = ci.expand(a.plan)
+    if not files:
+        print("No plans found: give plan files, a folder of plans, or a pattern like plans/*.json")
+        return 3
+    in_ci = bool(os.environ.get("CI"))
+    entries = []
+    for path in files:
+        try:
+            plan = load_plan(path)
+        except PlanError as e:
+            print(f"{path}: {e}")
+            entries.append({"file": str(path), "name": path.stem, "result": None, "error": str(e)})
+            continue
+        if a.server and plan.platform in ("web", "api"):
+            plan.url = with_server(plan.url, a.server)
+        app_path = a.app or plan.app_path
+        if app_path and not os.path.isfile(app_path):
+            print(f"{path}: app file not found: {app_path}")
+            entries.append({"file": str(path), "name": plan.name, "result": None,
+                            "error": f"App file not found: {app_path}"})
+            continue
+        driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app_path, viewport=a.viewport,
+                            headless=not a.headed, web_engine=a.engine, browser=a.browser)
+        print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
+
+        def show(res):
+            line = f"  [{MARK.get(res.status, res.status):>5}] {res.number:>2}. {res.summary}"
+            if res.status == FAILED:
+                line += f"\n          {res.message}"
+            print(line)
+        result = run_plan(plan, driver, out_root=a.out, timeout=a.timeout, approve=ask_approval, on_step=show)
+        report = write_report(result)
+        print(f"Result: {result.status} - {result.message}")
+        if result.diagnosis.get("title"):
+            print(f"Why:    {result.diagnosis.get('label')}: {result.diagnosis['title']}")
+        print(f"Report: {report.resolve()}\n")
+        entries.append({"file": str(path), "name": plan.name, "result": result})
+        if len(files) == 1 and not a.no_open and not in_ci:
+            webbrowser.open(report.resolve().as_uri())
+    if len(entries) > 1:
+        passed = sum(1 for e in entries if e.get("result") and e["result"].status == PASSED)
+        print(f"{passed} of {len(entries)} tests passed.")
+        for e in entries:
+            r = e.get("result")
+            print(f"  [{MARK.get(r.status, r.status) if r else 'INVALID':>7}] {e['name']}")
+    if a.junit:
+        Path(a.junit).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.junit).write_text(ci.junit_xml(entries), encoding="utf-8")
+        print(f"JUnit results: {Path(a.junit).resolve()}")
+    summary = ci.markdown_summary(entries)
+    if a.summary:
+        Path(a.summary).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.summary).write_text(summary, encoding="utf-8")
+    if ci.write_step_summary(summary):
+        print("Summary added to the GitHub Actions run page.")
+    _notify_after(a, entries)
+    return ci.exit_code(entries)
+
+
+def cmd_notify(a) -> int:
+    """Send an earlier run to Slack or Jira, after a person has looked at it."""
+    from . import notify
+    if a.status:
+        st = notify.status()
+        for name in ("slack", "jira"):
+            s = st[name]
+            print(f"{name.title()}: " + ("set up" if s["configured"] else f"not set up (missing {', '.join(s['missing'])})"))
+        if st["jira"]["configured"]:
+            j = st["jira"]
+            print(f"  Jira site {j['site']}, project {j['project']}, issue type {j['issue_type']}, login with {j['login']}")
+        return 0
+    if not a.folder or not (a.slack or a.jira):
+        print("Give a run folder and --slack and/or --jira, or --status.")
+        return 3
+    code = 0
     try:
-        plan = load_plan(a.plan)
-    except PlanError as e:
+        run = notify.load_run(a.folder)
+    except notify.NotifyError as e:
         print(e)
         return 3
-    app_path = a.app or plan.app_path
-    if app_path and not os.path.isfile(app_path):
-        print(f"App file not found: {app_path}")
-        return 3
-    driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app_path, viewport=a.viewport,
-                        headless=not a.headed, web_engine=a.engine, browser=a.browser)
-    print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
-
-    def show(res):
-        line = f"  [{MARK.get(res.status, res.status):>5}] {res.number:>2}. {res.summary}"
-        if res.status == FAILED:
-            line += f"\n          {res.message}"
-        print(line)
-    result = run_plan(plan, driver, out_root=a.out, timeout=a.timeout, approve=ask_approval, on_step=show)
-    report = write_report(result)
-    print(f"\nResult: {result.status} - {result.message}")
-    print(f"Report: {report.resolve()}")
-    if not a.no_open:
-        webbrowser.open(report.resolve().as_uri())
-    return {PASSED: 0, FAILED: 1}.get(result.status, 2)
+    if a.slack:
+        try:
+            notify.send_slack(notify.slack_text([run], a.title))
+            notify.save_record(run, "slack", {"sent": True})
+            print("Slack: sent.")
+        except notify.NotifyError as e:
+            print(f"Slack: not sent. {e}")
+            code = 1
+    if a.jira:
+        try:
+            info = notify.create_jira_issue(run)
+            notify.save_record(run, "jira", info)
+            print(f"Jira: {'already open' if info['duplicate'] else 'filed'} {info['key']}: {info['url']}")
+            if info["attached"]:
+                print(f"  attached: {', '.join(info['attached'])}")
+        except notify.NotifyError as e:
+            print(f"Jira: not filed. {e}")
+            code = 1
+    return code
 
 
 def cmd_check(a) -> int:
@@ -103,10 +213,20 @@ def cmd_demo_site(a) -> int:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):        # CI logs and redirected output: never crash on • or “”
+        if not stream.isatty() and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="testbuddy", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="run a test plan on a device")
-    r.add_argument("plan")
+    r = sub.add_parser("run", help="run test plans")
+    r.add_argument("plan", nargs="+", help="plan files, folders of plans, or patterns like plans/*.json")
+    r.add_argument("--server", default="", help="websites and APIs: test on this server instead, keeping each "
+                   "plan's path, e.g. https://staging.example.com")
+    r.add_argument("--junit", default="", help="write JUnit XML results here (for CI)")
+    r.add_argument("--summary", default="", help="write a Markdown summary here")
+    r.add_argument("--slack", action="store_true", help="send a summary to Slack afterwards (TB_SLACK_WEBHOOK)")
+    r.add_argument("--jira", action="store_true", help="file a Jira issue for each likely app bug or crash (TB_JIRA_*)")
+    r.add_argument("--title", default="", help="title of the Slack message, e.g. Nightly tests")
     r.add_argument("--appium", default="http://127.0.0.1:4723")
     r.add_argument("--udid", default="")
     r.add_argument("--app", default="", help="app file (.apk) to install; default: the plan's app.path")
@@ -123,7 +243,14 @@ def main(argv=None) -> int:
     c.add_argument("plan")
     d = sub.add_parser("doctor", help="check this computer is ready")
     d.add_argument("--appium", default="http://127.0.0.1:4723")
+    n = sub.add_parser("notify", help="send an earlier run to Slack or Jira")
+    n.add_argument("folder", nargs="?", default="")
+    n.add_argument("--slack", action="store_true")
+    n.add_argument("--jira", action="store_true")
+    n.add_argument("--status", action="store_true", help="show whether Slack and Jira are set up")
+    n.add_argument("--title", default="")
     s = sub.add_parser("demo-site", help="serve the Buddy Shop demo website")
     s.add_argument("--port", type=int, default=8765)
     a = p.parse_args(argv)
-    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site}[a.cmd](a)
+    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site,
+            "notify": cmd_notify}[a.cmd](a)
