@@ -11,7 +11,8 @@ Plain Python 3.9+. Android tests need only the standard library. Optional: `pip 
 
 ## Before a run
 
-1. Start the Android emulator (Android Studio > Device Manager > Play) or connect a phone with USB debugging.
+1. Start the Android emulator (Android Studio > Device Manager > Play), or connect a real phone (see "Real phones"
+   below). `python -m testbuddy devices` lists what is connected and what to fix.
 2. In a terminal, start Appium: `appium`
 3. From this `engine` folder: `python -m testbuddy doctor`. Everything should say `ok`.
 
@@ -49,8 +50,24 @@ It proves the engine reports real failures instead of passing them.
 ## Plans
 
 JSON with a name, the app package and steps. Actions: `tap`, `type`, `check` (shown, or exact text),
-`check_not_shown`, `scroll_to`, `back`, `hide_keyboard`, `wait`. Locators: `id=`, `text=`, `textcontains=`,
-`desc=`, `xpath=`, with `|2` for the second match. Full description: `testbuddy/plan.py`.
+`check_not_shown`, `scroll_to`, `back`, `hide_keyboard`, `wait`, and the gestures `swipe` (value up, down, left
+or right: the way the finger moves; optionally on an element), `long_press` (optional seconds), `double_tap`,
+`drag` (target onto the element in value) and `pinch` (out = zoom in, in = zoom out). Locators: `id=`, `text=`,
+`textcontains=`, `desc=`, `xpath=`, with `|2` for the second match. When a text or label matches several elements
+and no `|2` is given, taps and presses pick the first one that can be tapped (the "Login" button, not a "Login"
+title). Full description: `testbuddy/plan.py`. `examples/demo-gestures.json` swipes through the demo app and long
+presses a product.
+
+## Real phones
+
+Any Android phone works like the emulator. Once: Settings > About phone > tap **Build number** 7 times, then
+Settings > Developer options > **USB debugging** on. Plug the phone in and tap **Allow** on "Allow USB debugging?"
+(tick "Always allow"). Phones over Wi-Fi (wireless debugging, `adb connect`) work too.
+
+Before every run Test Buddy checks the device with adb and says in plain words what to do: phone not connected,
+waiting for Allow, offline, several devices connected (choose one with `--udid`), or an app install the phone
+refused (for example "Install via USB" switched off on Xiaomi phones, or an older build of the app already
+installed). Results say whether they ran on an emulator or a real phone.
 
 ## Rules the engine always follows
 
@@ -114,12 +131,22 @@ a plan as a normal test file your team can keep in its own project. Nothing is r
 | `selenium-java` | websites | TestNG + selenium-java 4 (Maven) |
 | `appium-java` | Android apps | TestNG + io.appium:java-client (checked with 11.1), an Appium server |
 | `appium-python` | Android apps | Appium-Python-Client, an Appium server |
+| `maestro` | Android apps | `maestro test -e TB_DEMO_PASSWORD=... flow.yaml` (Maestro CLI, checked with 2.13) |
 | `api-python` | APIs | `python test_x.py`, Python standard library only |
 
 The same rules come along: secrets are read from environment variables (the file lists which), risky steps stop
 unless `TB_APPROVE_RISKY=yes` is set (only in a test environment), `TB_START_URL` / `TB_BASE_URL` point the file at
 another server, and each step has its plain-English summary as a comment. The exported file has no healing, bug
 detective or report: those stay in Test Buddy.
+
+**Maestro** ([maestro.dev](https://maestro.dev)) works both ways. `--to maestro` writes a flow: the same steps,
+the app started with its data cleared, screen swipes as the same finger movement, risky steps stopped by an
+`assertTrue` unless `-e TB_APPROVE_RISKY=yes`. Maestro has no drag, pinch or xpath, so those plans are refused
+with the reason. `python -m testbuddy import flow.yaml [--out plan.json]` (or **Import a Maestro flow** on the
+web app's Test plans page) turns a flow into a plan: tapOn, inputText (into the field tapped before),
+assertVisible / assertNotVisible, scroll, scrollUntilVisible, swipe, back, hideKeyboard, longPressOn, doubleTapOn
+and waitForAnimationToEnd; `${NAME}` becomes `env:NAME`. Other commands (runFlow, takeScreenshot...) are listed,
+never dropped silently. Reading flows needs PyYAML: `pip install -e engine[maestro]`.
 
 Try it with Buddy Shop, a small demo website in `examples/web-demo` with two deliberate bugs:
 
@@ -253,7 +280,12 @@ guessed.
 python -m unittest discover -s tests -v
 ```
 
-141 tests in all (the counts below are from earlier stages; Stage 8 added 28). Stage 8: Firefox and Selenium Grid
+166 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25). Stage 9: every
+gesture in the plan check, on the fake device and against a fake Appium server (the exact commands sent, the
+tappable-match rule, the device check before Appium), the adb device list and its messages (unauthorized, offline,
+Wi-Fi, several devices, install errors), Maestro export and import (escaping, refusals, risky guard, round trip,
+commands). With `TB_TEST_DEVICE=emulator-5554` the gesture example also runs on the device, and with
+`TB_TEST_MAESTRO=<maestro program>` the exported flows run in Maestro. Stage 8: Firefox and Selenium Grid
 runs of the same website checks (Grid tests run when `TB_TEST_GRID=http://127.0.0.1:4444` is set, Firefox ones
 where Firefox starts), every example exported to every fitting format, the exported Python files run against the
 demo website and API (pass, and the deliberate bugs found), secrets and risky steps in exports, parallel runs with
@@ -276,15 +308,22 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 141 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 166 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
 `--parallel 4` with 4 demo plans; the exported Playwright, Selenium (local, Edge and Grid) and API Python files
 against the demo; the Selenium Java exports run with TestNG on the local Grid (pass, and the deliberate bug found);
-the Appium Java exports compiled (java-client 11.1.0, TestNG 7.10.2); APIs against the demo
+the Appium Java exports compiled (java-client 11.1.0, TestNG 7.10.2), and the gestures one run with TestNG on the
+emulator; Stage 9 on the Android 11 emulator: every gesture (swipe up/down on the screen and on a list, long press
+on the app and on the home screen, double tap, drag, pinch run without errors), the gesture example 3 times, the
+device check (wrong device named, emulator recorded), the exported demo flows in Maestro 2.13 (cart passes, the
+deliberately wrong one fails, gestures 5 of 5, risky step blocked / allowed), and imported Maestro flows run in
+Test Buddy; APIs against the demo
 API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
 (only fake ones on this computer); the GitHub Actions workflow outside this repository; any real AI model and the real Copilot CLI or Copilot Chat (no key, no Ollama and no Copilot CLI on the test computer: only fake provider servers and the mock), so the quality of AI-written plans
 is unknown.
 Not tested on this laptop: Firefox (it will not start here; tested only on GitHub's Linux machines), a Grid on
-another computer, running the exported Appium files on a device (Java only compiled, Python only checked).
-Not yet: AI that looks at the app while writing or fixing a test, real phones, iOS, Safari, real-world
-websites beyond the demo.
+another computer, the exported appium-python files on a device (only checked: the Appium Python client is not
+installed here), a real phone (only the emulator and adb output from fakes; no phone was connected), whether
+double tap, drag and pinch have the intended effect in a real app (the demo app does not react to them).
+Not yet: AI that looks at the app while writing or fixing a test, device clouds and several phones at once, iOS,
+Safari, real-world websites beyond the demo.

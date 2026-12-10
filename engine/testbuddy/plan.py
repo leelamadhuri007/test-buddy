@@ -25,6 +25,13 @@ Actions:
     wait           pause; value = seconds (at most 30)
     open           websites: go to a page; value = an address, or a path relative to app.url
     press          websites: press a key; value = e.g. Enter, Tab, Escape
+Gestures (Android apps):
+    swipe          value up, down, left or right (the way the finger moves: "up" shows what is further down);
+                   with a target, swipes on that element (a carousel, a list), else on the whole screen
+    long_press     press and hold the element; value = seconds (optional, default 1, at most 10)
+    double_tap     tap the element twice quickly
+    drag           drag the element (target) and drop it on another element (value = its locator)
+    pinch          value "out" (zoom in, fingers apart) or "in" (zoom out); on the target element or the screen
 Locators (target): id=..., text=..., textcontains=..., desc=..., xpath=... ; add |2 for the 2nd match.
 Websites also css=... and testid=... (data-testid). desc= finds aria-label, placeholder, title or image alt text.
 
@@ -52,13 +59,16 @@ from pathlib import Path
 
 from .locators import API_ONLY, WEB_ONLY, LocatorError, parse_locator
 
+GESTURES = {"swipe", "long_press", "double_tap", "drag", "pinch"}
 ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait", "open", "press",
-           "request", "check_status", "save", "check_time"}
+           "request", "check_status", "save", "check_time"} | GESTURES
 WEB_ACTIONS = {"open", "press"}
+DIRECTIONS = ("up", "down", "left", "right")
+MAX_LONG_PRESS = 10
 API_ACTIONS = {"request", "check_status", "check", "check_not_shown", "save", "check_time", "wait"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 PLATFORMS = ("android", "web", "api")
-NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to"}
+NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to", "long_press", "double_tap", "drag"}
 MAX_WAIT_SECONDS = 30
 
 
@@ -102,6 +112,16 @@ class Step:
             return f"Save {self.target} as {{{{{self.value}}}}}"
         if self.action == "check_time":
             return f"Check the answer took at most {self.value} ms"
+        if self.action == "swipe":
+            return f"Swipe {self.value}" + (f" on {self.target}" if self.target else "")
+        if self.action == "pinch":
+            return ("Zoom in" if self.value == "out" else "Zoom out") + (f" on {self.target}" if self.target else "")
+        if self.action == "drag":
+            return f"Drag {self.target} to {self.value}"
+        if self.action == "long_press":
+            return f"Long press {self.target}" + (f" for {self.value}s" if self.value else "")
+        if self.action == "double_tap":
+            return f"Double tap {self.target}"
         words = {"tap": "Tap", "type": "Type into", "check": "Check", "check_not_shown": "Check not shown",
                  "scroll_to": "Scroll to", "back": "Press Back", "hide_keyboard": "Hide keyboard", "wait": "Wait",
                  "open": "Open", "press": "Press"}
@@ -181,11 +201,13 @@ def plan_from_dict(data: dict) -> Plan:
             problems.append(f"step {i} ({action}): only for API tests.")
         if action in NEEDS_TARGET and not step.target:
             problems.append(f"step {i} ({action}): 'target' is missing.")
-        if action in NEEDS_TARGET - {"scroll_to"} and step.target:
+        if action in (NEEDS_TARGET - {"scroll_to"} | {"swipe", "pinch"}) and step.target:
             try:
                 parse_locator(step.target)
             except LocatorError as e:
                 problems.append(f"step {i} ({action}): {e}")
+        if action in GESTURES:
+            _check_gesture(i, step, platform, problems)
         if action in WEB_ACTIONS and platform != "web":
             problems.append(f"step {i} ({action}): only for websites.")
         if action in ("open", "press") and not step.value.strip():
@@ -209,6 +231,30 @@ def plan_from_dict(data: dict) -> Plan:
                 app_path=str(app.get("path", "") or ""), instruction=str(data.get("instruction", "") or ""),
                 extra={k: v for k, v in data.items() if k not in ("name", "app", "steps", "instruction", "platform")},
                 platform=platform, url=url, headers=dict(app_headers))
+
+
+def _check_gesture(i: int, step: Step, platform: str, problems: list[str]) -> None:
+    a = step.action
+    if platform != "android":
+        problems.append(f"step {i} ({a}): gestures are only for Android apps.")
+    if a == "swipe" and step.value not in DIRECTIONS:
+        problems.append(f"step {i} (swipe): 'value' must be up, down, left or right (the way the finger moves).")
+    if a == "pinch" and step.value not in ("in", "out"):
+        problems.append(f"step {i} (pinch): 'value' must be out (zoom in) or in (zoom out).")
+    if a == "long_press" and step.value:
+        try:
+            if not 0 < float(step.value) <= MAX_LONG_PRESS:
+                raise ValueError
+        except ValueError:
+            problems.append(f"step {i} (long_press): 'value' must be a number of seconds from 0 to {MAX_LONG_PRESS}.")
+    if a == "drag":
+        if not step.value:
+            problems.append(f"step {i} (drag): 'value' is missing: the locator of where to drop it.")
+        else:
+            try:
+                parse_locator(step.value)
+            except LocatorError as e:
+                problems.append(f"step {i} (drag): where to drop it: {e}")
 
 
 def _check_api_step(i: int, step: Step, problems: list[str]) -> None:

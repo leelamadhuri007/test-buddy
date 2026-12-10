@@ -15,14 +15,14 @@ RISKY = [
 
 
 def needs_approval(step: Step) -> str | None:
-    """The reason a person must approve this step, or None. Only taps, typing and API requests that change
-    something act."""
+    """The reason a person must approve this step, or None. Only taps, typing, the touch gestures (long press,
+    double tap, drag) and API requests that change something act."""
     if step.action == "request":
         if step.method == "DELETE":
             return "deletes something"
         if step.method in ("GET", "HEAD", "OPTIONS", ""):
             return None
-    elif step.action not in ("tap", "type"):
+    elif step.action not in ("tap", "type", "long_press", "double_tap", "drag"):
         return None
     text = " ".join((step.target, step.description, "" if step.secret or "{{env:" in step.value else step.value))
     text = text.replace("/", " ")

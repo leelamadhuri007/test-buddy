@@ -9,6 +9,8 @@ const MODES = [
   ['type', 'Type text', 'Enter the text, then click the field. For passwords enter env:NAME.'],
   ['check_text', 'Check text', 'Click a text: the test will check it shows exactly this text.'],
   ['check_shown', 'Check it is shown', 'Click an element: the test will check it is on the screen.'],
+  ['long_press', 'Long press', 'Click an element: it is pressed and held for 1 second, for real, and recorded.', 'app'],
+  ['double_tap', 'Double tap', 'Click an element: it is tapped twice quickly, for real, and recorded.', 'app'],
 ]
 
 function smallestAt(elements, x, y) {
@@ -164,7 +166,7 @@ export default function Recorder() {
           <p className="mt-1 text-sm muted">Only continue if this is a test environment and nothing real will be paid, sent or deleted.</p>
           <div className="mt-3 flex gap-2">
             <button className="btn-ghost" onClick={() => setConfirm(null)}>Don’t do it</button>
-            <button className="btn-primary" onClick={() => act('tap', { x: confirm.x, y: confirm.y, confirm: true })}>Do it and record it</button>
+            <button className="btn-primary" onClick={() => act(confirm.kind || 'tap', { x: confirm.x, y: confirm.y, confirm: true })}>Do it and record it</button>
           </div>
         </div>
       )}
@@ -172,7 +174,7 @@ export default function Recorder() {
       <div className={`grid grid-cols-1 gap-5 ${web ? 'xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : 'lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]'}`}>
         <div className={`min-w-0 ${web ? '' : 'max-w-sm'}`}>
           <div className="mb-2 flex flex-wrap gap-1" role="radiogroup" aria-label="What a click does">
-            {MODES.map(([k, label]) => (
+            {MODES.filter((m) => !(web && m[3] === 'app')).map(([k, label]) => (
               <button key={k} role="radio" aria-checked={mode === k} onClick={() => setMode(k)}
                 className={`btn ${mode === k ? 'bg-indigo-600 text-white' : 'border border-neutral-300 dark:border-neutral-700'}`}>{label}</button>
             ))}
@@ -201,7 +203,11 @@ export default function Recorder() {
             {web ? (<>
               <button className="btn-ghost" disabled={!!busy} onClick={openAddress}>Open address…</button>
               <button className="btn-ghost" disabled={!!busy} onClick={pressKey}>Press key…</button>
-            </>) : <button className="btn-ghost" disabled={!!busy} onClick={() => act('hide_keyboard')}>Hide keyboard</button>}
+            </>) : (<>
+              <button className="btn-ghost" disabled={!!busy} onClick={() => act('hide_keyboard')}>Hide keyboard</button>
+              <button className="btn-ghost" disabled={!!busy} onClick={() => act('swipe_left', {}, 'Swiping…')} title="Recorded as a step, for carousels and pages">Swipe ←</button>
+              <button className="btn-ghost" disabled={!!busy} onClick={() => act('swipe_right', {}, 'Swiping…')} title="Recorded as a step, for carousels and pages">Swipe →</button>
+            </>)}
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('wait', { value: '2' }, 'Waiting 2 s…')}>Wait 2 s</button>
             <button className="btn-ghost" disabled={!!busy} onClick={notShown}>Check NOT shown…</button>
             <button className="btn-ghost" disabled={!!busy} onClick={() => act('refresh', {}, 'Refreshing…')}>↻ Refresh</button>

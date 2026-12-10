@@ -1,14 +1,18 @@
 """Android driver: talks to an Appium server (UiAutomator2) over its HTTP API. Standard library only.
 
-Works with an emulator or phone on this computer (local Appium server). Device clouds come later."""
+Works with an emulator or a real phone (USB or Wi-Fi) on this computer, through a local Appium server. Before the
+session it checks the device with adb (devices.py), so an unplugged, locked or not-yet-allowed phone gives a clear
+message instead of an Appium error. Device clouds come later."""
 from __future__ import annotations
 
 import base64
 import json
+import shutil
 import time
 import urllib.error
 import urllib.request
 
+from ..devices import choose, explain_install_error, list_devices
 from ..locators import Locator, android_strategy
 from . import DriverError, ElementNotFound
 
@@ -18,7 +22,8 @@ POLL = 0.5
 
 class AndroidDriver:
     def __init__(self, server: str = "http://127.0.0.1:4723", app_package: str = "", app_path: str = "",
-                 udid: str = "", app_activity: str = "", idle_timeout: int = 300, reset: bool = True):
+                 udid: str = "", app_activity: str = "", idle_timeout: int = 300, reset: bool = True,
+                 check_device: bool = True):
         self.server = server.rstrip("/")
         self.app_package = app_package
         self.app_path = app_path
@@ -26,6 +31,8 @@ class AndroidDriver:
         self.app_activity = app_activity
         self.idle_timeout = idle_timeout
         self.reset = reset
+        self.check_device = check_device
+        self.device = None
         self.session = ""
 
     # ------------------------------------------------------------------ HTTP
@@ -58,6 +65,9 @@ class AndroidDriver:
     # ------------------------------------------------------------------ session
 
     def start(self) -> dict:
+        if self.check_device and shutil.which("adb"):
+            self.device = choose(self.udid, list_devices(details=False))     # DriverError with what to do
+            self.udid = self.device.udid
         caps = {"platformName": "Android", "appium:automationName": "UiAutomator2",
                 "appium:newCommandTimeout": self.idle_timeout, "appium:autoGrantPermissions": True,
                 "appium:appWaitActivity": "*", "appium:appWaitDuration": 60000,
@@ -75,14 +85,17 @@ class AndroidDriver:
             value = self._call("POST", "/session", {"capabilities": {"alwaysMatch": caps, "firstMatch": [{}]}},
                                timeout=300)
         except _W3CError as e:
-            raise DriverError(f"Could not open the app on the device: {e.message}") from None
+            hint = explain_install_error(e.message)
+            raise DriverError(f"Could not open the app on the device: {e.message}"
+                              + (f" What to do: {hint}." if hint else "")) from None
         self.session = value["sessionId"]
         c = value.get("capabilities", {})
         info = {"platform": "Android", "device": c.get("deviceName") or c.get("appium:deviceName", ""),
                 "model": c.get("deviceModel", ""), "manufacturer": c.get("deviceManufacturer", ""),
                 "os_version": c.get("platformVersion") or c.get("appium:platformVersion", ""),
                 "udid": c.get("deviceUDID") or c.get("udid", ""), "screen": c.get("deviceScreenSize", ""),
-                "app": self.app_package}
+                "app": self.app_package,
+                "kind": ("emulator" if self.device.kind == "emulator" else "real phone") if self.device else ""}
         return {k: v for k, v in info.items() if v}
 
     def stop(self) -> None:
@@ -96,7 +109,9 @@ class AndroidDriver:
 
     # ------------------------------------------------------------------ elements
 
-    def _find(self, loc: Locator, timeout: float) -> str:
+    def _find(self, loc: Locator, timeout: float, tappable: bool = False) -> str:
+        """The element's id. tappable: when a text or label matches several elements and no position (|2) is
+        given, prefer the first one that can be tapped (a "Login" button rather than a "Login" title)."""
         using, selector = android_strategy(loc, self.app_package)
         deadline = time.monotonic() + timeout
         while True:
@@ -107,14 +122,22 @@ class AndroidDriver:
                     raise DriverError(f"The locator {loc} is not valid here: {e.message}") from None
                 found = []
             if isinstance(found, list) and len(found) >= loc.index:
-                el = found[loc.index - 1]
-                return el.get(W3C_ELEMENT) or el.get("ELEMENT")
+                ids = [e.get(W3C_ELEMENT) or e.get("ELEMENT") for e in found]
+                if tappable and loc.index == 1 and len(ids) > 1 and loc.kind in ("text", "textcontains", "desc"):
+                    return next((i for i in ids if self._clickable(i)), ids[0])
+                return ids[loc.index - 1]
             if time.monotonic() >= deadline:
                 raise ElementNotFound(loc, timeout)
             time.sleep(POLL)
 
+    def _clickable(self, el: str) -> bool:
+        try:
+            return str(self._call("GET", self._s(f"/element/{el}/attribute/clickable"))).lower() == "true"
+        except (_W3CError, DriverError):
+            return False
+
     def tap(self, loc: Locator, timeout: float) -> None:
-        el = self._find(loc, timeout)
+        el = self._find(loc, timeout, tappable=True)
         self._el_call("POST", el, "/click", {})
 
     def type(self, loc: Locator, text: str, timeout: float) -> None:
@@ -184,19 +207,62 @@ class AndroidDriver:
         except (DriverError, _W3CError):
             pass
 
-    def swipe(self, direction: str = "up") -> None:
-        """Swipe the screen: "up" shows what is further down, "down" goes back up."""
+    # ------------------------------------------------------------------ gestures (UiAutomator2 "mobile:" commands)
+
+    def _gesture(self, name: str, args: dict) -> None:
+        try:
+            self._call("POST", self._s("/execute/sync"), {"script": f"mobile: {name}", "args": [args]})
+        except _W3CError as e:
+            if e.error == "stale element reference":
+                raise ElementNotFound(Locator("id", "(element changed while using it)"), 0) from None
+            raise DriverError(f"{name} failed: {e.message}") from None
+
+    def _screen_area(self) -> dict:
+        """The middle of the screen, away from the status bar and the navigation buttons."""
         rect = self._call("GET", self._s("/window/rect")) or {}
         w, h = int(rect.get("width", 1080)), int(rect.get("height", 1920))
-        y1, y2 = (int(h * 0.70), int(h * 0.30)) if direction == "up" else (int(h * 0.30), int(h * 0.70))
+        return {"left": w // 10, "top": h // 5, "width": w * 8 // 10, "height": h * 3 // 5}
+
+    def swipe(self, direction: str = "up", loc: Locator | None = None, timeout: float = 10) -> None:
+        """Swipe the way the finger moves: "up" shows what is further down. On the element, or the whole screen.
+        (A finger movement, not UiAutomator2's swipeGesture: that one did not swipe down in some apps.)"""
+        if loc:
+            r = self._el_call("GET", self._find(loc, timeout), "/rect", None) or {}
+            area = {"left": int(r.get("x", 0)), "top": int(r.get("y", 0)),
+                    "width": int(r.get("width", 0)), "height": int(r.get("height", 0))}
+        else:
+            area = self._screen_area()
+        cx, cy = area["left"] + area["width"] // 2, area["top"] + area["height"] // 2
+        dx, dy = int(area["width"] * 0.35), int(area["height"] * 0.35)
+        x1, y1, x2, y2 = {"up": (cx, cy + dy, cx, cy - dy), "down": (cx, cy - dy, cx, cy + dy),
+                          "left": (cx + dx, cy, cx - dx, cy), "right": (cx - dx, cy, cx + dx, cy)}[direction]
         finger = {"type": "pointer", "id": "finger1", "parameters": {"pointerType": "touch"}, "actions": [
-            {"type": "pointerMove", "duration": 0, "x": w // 2, "y": y1}, {"type": "pointerDown", "button": 0},
-            {"type": "pause", "duration": 100}, {"type": "pointerMove", "duration": 450, "x": w // 2, "y": y2},
-            {"type": "pointerUp", "button": 0}]}
+            {"type": "pointerMove", "duration": 0, "x": x1, "y": y1}, {"type": "pointerDown", "button": 0},
+            {"type": "pause", "duration": 100}, {"type": "pointerMove", "duration": 450, "x": x2, "y": y2},
+            {"type": "pause", "duration": 100}, {"type": "pointerUp", "button": 0}]}
         try:
             self._call("POST", self._s("/actions"), {"actions": [finger]})
         except _W3CError as e:
             raise DriverError(f"swipe failed: {e.message}") from None
+
+    def long_press(self, loc: Locator, seconds: float, timeout: float) -> None:
+        self._gesture("longClickGesture", {"elementId": self._find(loc, timeout, tappable=True),
+                                           "duration": int(seconds * 1000)})
+
+    def double_tap(self, loc: Locator, timeout: float) -> None:
+        self._gesture("doubleClickGesture", {"elementId": self._find(loc, timeout, tappable=True)})
+
+    def drag(self, loc: Locator, to: Locator, timeout: float) -> None:
+        el = self._find(loc, timeout)
+        target = self._find(to, timeout)
+        r = self._el_call("GET", target, "/rect", None) or {}
+        x, y = int(r.get("x", 0) + r.get("width", 0) / 2), int(r.get("y", 0) + r.get("height", 0) / 2)
+        self._gesture("dragGesture", {"elementId": el, "endX": x, "endY": y})
+
+    def pinch(self, direction: str, loc: Locator | None = None, timeout: float = 10) -> None:
+        """direction "out": fingers apart (zoom in); "in": fingers together (zoom out)."""
+        where = {"elementId": self._find(loc, timeout)} if loc else self._screen_area()
+        self._gesture("pinchOpenGesture" if direction == "out" else "pinchCloseGesture", {**where, "percent": 0.75})
 
     def foreground_app(self) -> str:
         try:

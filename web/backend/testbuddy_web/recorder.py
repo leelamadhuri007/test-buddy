@@ -219,6 +219,29 @@ class Recorder:
                 raise RecorderError(f"“{text}” is on the screen right now, so this check would fail.")
             self._add({"action": "check_not_shown", "target": loc, "description": f"Check “{text}” is not shown"})
             return self.state()
+        elif kind in ("long_press", "double_tap"):
+            if self.url:
+                raise RecorderError("Long press and double tap are for Android apps.")
+            el, loc = self._element(x, y)
+            what = "Long press" if kind == "long_press" else "Double tap"
+            step = {"action": kind, "target": loc, "description": f"{what} “{el.label()}”"}
+            if kind == "long_press":
+                step["value"] = "1"
+            reason = needs_approval(Step(kind, loc, description=step["description"]))
+            if reason and not confirm:
+                return {**self.state(), "needs_confirm": {"reason": reason, "summary": step["description"],
+                                                          "x": x, "y": y, "kind": kind}}
+            if kind == "long_press":
+                d.long_press(parse_locator(loc), 1.0, 5)
+            else:
+                d.double_tap(parse_locator(loc), 5)
+            self._add(step, el)
+        elif kind in ("swipe_left", "swipe_right"):
+            if self.url:
+                raise RecorderError("Swiping left and right is for Android apps.")
+            direction = kind.split("_")[1]
+            d.swipe(direction)
+            self._add({"action": "swipe", "value": direction, "description": f"Swipe {direction}"})
         elif kind == "back":
             d.back()
             self._add({"action": "back", "description": "Press Back"})
