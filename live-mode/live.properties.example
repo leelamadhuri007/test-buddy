@@ -6,6 +6,13 @@
 #   perfecto = a Perfecto device
 target=local
 
+# android (default) or ios. iOS support is new: not yet tested on a real device.
+platform=android
+# iOS only: the app's bundle id (ask your team), used instead of appPackage
+bundleId=
+# iOS only: accept system alerts (permissions) automatically
+autoAcceptAlerts=false
+
 # Package name of the app under test (adb shell pm list packages, or ask your team)
 appPackage=com.saucelabs.mydemoapp.android
 # Optional: the activity to open (leave empty to use the app's normal launch screen)
