@@ -12,7 +12,10 @@ if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed." }
 
 Write-Host "2/4 Test browser for website testing (Chromium from Playwright, about 150 MB, once)..."
 & "$root\.venv\Scripts\python.exe" -m playwright install chromium
-if ($LASTEXITCODE -ne 0) { throw "Installing the test browser failed." }
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning ("The Playwright browser could not be downloaded (blocked network?). Website tests can still run " +
+                   "with Selenium and the Chrome or Edge on this computer: Devices & settings > Website tests run with > Selenium.")
+}
 
 Write-Host "3/4 Web interface packages..."
 Push-Location "$root\web\frontend"

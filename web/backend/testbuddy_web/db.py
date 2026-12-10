@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 
-DEFAULT_SETTINGS = {"appium_url": "http://127.0.0.1:4723", "udid": "", "app_path": "", "timeout": "10"}
+DEFAULT_SETTINGS = {"appium_url": "http://127.0.0.1:4723", "udid": "", "app_path": "", "timeout": "10",
+                    "web_engine": "playwright", "web_browser": "chrome"}
 
 
 def now() -> str:

@@ -340,3 +340,20 @@ class RealBrowserTests(unittest.TestCase):
         finally:
             server.shutdown()
             tmp.cleanup()
+
+
+class SeleniumSettingTests(ApiTests):
+    def test_web_engine_setting_reaches_the_driver(self):
+        self.assertEqual(self.c.get("/api/settings").json()["web_engine"], "playwright")
+        bad = self.c.put("/api/settings", json={"web_engine": "cypress"})
+        self.assertEqual(bad.status_code, 422)
+        s = self.c.put("/api/settings", json={"web_engine": "selenium", "web_browser": "edge"}).json()
+        self.assertEqual((s["web_engine"], s["web_browser"]), ("selenium", "edge"))
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        from testbuddy.plan import plan_from_dict
+        from testbuddy_web.app import make_driver
+        plan = plan_from_dict({"name": "w", "platform": "web", "app": {"url": "http://127.0.0.1:1/"},
+                               "steps": [{"action": "back"}]})
+        d = make_driver(plan, self.app.state.db.settings())
+        self.assertIsInstance(d, SeleniumWebDriver)
+        self.assertEqual(d.browser_name, "edge")

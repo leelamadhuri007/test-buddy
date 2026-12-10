@@ -15,7 +15,9 @@ powershell -ExecutionPolicy Bypass -File web\setup.ps1
 ```
 
 This creates `.venv` (Python packages), downloads the test browser for website tests (Chromium from Playwright,
-about 150 MB, once) and builds the web interface. Nothing is installed system-wide.
+about 150 MB, once) and builds the web interface. Nothing is installed system-wide. If that browser download is
+blocked (some work networks), setup continues: choose **Selenium** in Devices & settings to test websites with the
+Chrome or Edge already on the computer.
 
 ## Start it
 
@@ -40,7 +42,7 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
 | Plan editor | Name, Android app or website address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
 | Run | Live progress, screenshot after every step, expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. Passed runs can become the **visual baseline**; later runs show which screens look different |
-| Devices & settings | Readiness check (adb, device, Appium, Java, API key) and settings: app file, device, Appium address, wait time |
+| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, API key) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge) |
 
 ## Rules
 
@@ -70,7 +72,7 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
-Tested: 43 API tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
+Tested: 55 API tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
 - Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the
   approval card, plan checks, settings, dashboard.
 - Stage 3: a test recorded by clicking (4 steps) that then passed on its own; a real app crash found and diagnosed
@@ -81,7 +83,10 @@ Tested: 43 API tests (fake device; one in a real browser). In the browser on the
   mug example failed and was diagnosed from the website's JavaScript error, shown on the step and in the bug
   report; a website test recorded by clicking (tap, then a check on the cart badge) passed on its own; two identical
   runs showed 0% visual difference; an existing Android plan still passed 4/4 on the emulator.
+- Selenium (setting switched to Selenium + Edge in Devices & settings): the login and cart example passed 13/13;
+  the broken mug was diagnosed from its JavaScript error; the recorded website test passed and its screenshots
+  matched the Playwright baseline (0.01% different); recording worked (a click became `tap text=Desk Lamp`).
 Not tested on the real device: the “app too slow” and “error message on screen” diagnoses (tested on the fake
 device only).
-Not yet: the AI agent, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari,
+Not yet: the AI agent, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
 real-world websites beyond the demo. One test or recording at a time, even when one is a website.

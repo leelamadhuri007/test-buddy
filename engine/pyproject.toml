@@ -12,6 +12,7 @@ dependencies = []
 [project.optional-dependencies]
 visual = ["pillow>=10"]
 web = ["playwright>=1.48"]
+selenium = ["selenium>=4.20"]
 
 [tool.setuptools.packages.find]
 include = ["testbuddy*"]

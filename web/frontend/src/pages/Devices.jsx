@@ -74,6 +74,24 @@ export default function Devices() {
             {field('udid', 'Device', 'Leave empty to use the only connected device, or e.g. emulator-5554.', 'emulator-5554')}
             {field('appium_url', 'Appium server', 'Where Appium is running.', 'http://127.0.0.1:4723')}
             {field('timeout', 'Wait for elements (seconds)', 'How long a step waits for an element to appear.', '10')}
+            <label className="block text-sm font-medium">Website tests run with
+              <select className="input mt-1" value={settings.web_engine}
+                onChange={(e) => { setSettings({ ...settings, web_engine: e.target.value }); setSaved(false) }}>
+                <option value="playwright">Playwright (its own Chromium browser)</option>
+                <option value="selenium">Selenium (the Chrome or Edge on this computer)</option>
+              </select>
+              <span className="mt-1 block text-xs font-normal muted">Same plans and results either way. Choose Selenium where Playwright cannot be installed.</span>
+            </label>
+            {settings.web_engine === 'selenium' && (
+            <label className="block text-sm font-medium">Browser for Selenium
+              <select className="input mt-1" value={settings.web_browser}
+                onChange={(e) => { setSettings({ ...settings, web_browser: e.target.value }); setSaved(false) }}>
+                <option value="chrome">Google Chrome</option>
+                <option value="edge">Microsoft Edge</option>
+              </select>
+              <span className="mt-1 block text-xs font-normal muted">Must be installed on this computer. The matching driver is found or downloaded by Selenium the first time.</span>
+            </label>
+            )}
             <div className="md:col-span-2 flex items-center gap-3">
               <button className="btn-primary" onClick={save}>Save settings</button>
               {saved && <span className="text-sm text-green-700 dark:text-green-400">✓ Saved</span>}

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
@@ -74,12 +74,16 @@ class Settings(BaseModel):
     udid: str | None = None
     app_path: str | None = None
     timeout: float | None = Field(None, gt=0, le=120)
+    web_engine: Literal["playwright", "selenium"] | None = None      # how website tests drive the browser
+    web_browser: Literal["chrome", "edge"] | None = None             # Selenium: the installed browser
 
 
 def make_driver(plan: Plan, settings: dict):
     """A browser for website plans, the Android device for app plans."""
     if plan.platform == "web":
-        return driver_for(plan, viewport=settings.get("viewport") or "1280x800")
+        return driver_for(plan, viewport=settings.get("viewport") or "1280x800",
+                          web_engine=settings.get("web_engine") or "playwright",
+                          browser=settings.get("web_browser") or "chrome")
     app_path = plan.app_path or settings.get("app_path", "")
     if app_path and not os.path.isfile(app_path):
         raise FileNotFoundError(f"App file not found: {app_path} (Settings > App file)")

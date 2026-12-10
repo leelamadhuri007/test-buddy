@@ -18,9 +18,15 @@ class ElementNotFound(Exception):
 
 
 def driver_for(plan, appium_url: str = "http://127.0.0.1:4723", udid: str = "", app_path: str = "",
-               viewport: str = "1280x800", headless: bool = True):
-    """The right driver for a plan: a browser for websites, Appium for Android."""
+               viewport: str = "1280x800", headless: bool = True, web_engine: str = "playwright",
+               browser: str = "chrome"):
+    """The right driver for a plan: a browser for websites (Playwright, or Selenium with the Chrome or Edge
+    installed on the computer), Appium for Android."""
     if getattr(plan, "platform", "android") == "web":
+        if (web_engine or "playwright").lower() == "selenium":
+            from .selenium_web import SeleniumWebDriver
+            return SeleniumWebDriver(plan.url, viewport=viewport or "1280x800", headless=headless,
+                                     browser=browser or "chrome")
         from .web import WebDriver
         return WebDriver(plan.url, viewport=viewport or "1280x800", headless=headless)
     from .android import AndroidDriver
