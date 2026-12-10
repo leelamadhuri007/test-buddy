@@ -44,6 +44,7 @@ function StepRow({ step, runId, current, live }) {
           </div>
         )}
         {step.message && <div className={`mt-1 text-sm wrap-any ${step.status === 'FAILED' ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{step.message}</div>}
+        {step.page_errors?.map((e, i) => <div key={i} className="mt-1 text-sm wrap-any text-amber-800 dark:text-amber-300">⚠ {e}</div>)}
         {step.crash_log && <a className="mr-3 text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.crash_log)} target="_blank" rel="noreferrer">Crash log</a>}
         {step.page_source && <a className="text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.page_source)} target="_blank" rel="noreferrer">Screen source (XML)</a>}
       </div>

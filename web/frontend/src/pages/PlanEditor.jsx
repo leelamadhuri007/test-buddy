@@ -11,17 +11,21 @@ const ACTIONS = {
   check_not_shown: { label: 'Check NOT shown', target: true, value: false },
   scroll_to: { label: 'Scroll to text', target: true, value: false, hint: 'the visible text to scroll to, e.g. Sauce Labs Onesie' },
   back: { label: 'Press Back', target: false, value: false },
-  hide_keyboard: { label: 'Hide keyboard', target: false, value: false },
+  hide_keyboard: { label: 'Hide keyboard', target: false, value: false, only: 'android' },
   wait: { label: 'Wait (seconds)', target: false, value: true, valueHint: 'seconds, at most 30' },
+  open: { label: 'Open address', target: false, value: true, only: 'web', valueHint: 'a full address, or a path like /cart or #/cart' },
+  press: { label: 'Press key', target: false, value: true, only: 'web', valueHint: 'Enter, Tab, Escape, ArrowDown…' },
 }
+const WEB_HINT = 'id=login · text=Log in · desc=Search (label, placeholder or alt text) · testid=cart-count · css=.card a · add |2 for the 2nd match'
 
-const EMPTY = { name: '', instruction: '', app: { package: '', path: '' }, steps: [{ action: 'tap', target: '', value: '', description: '' }] }
+const EMPTY = { name: '', instruction: '', platform: 'android', app: { package: '', path: '', url: '' }, steps: [{ action: 'tap', target: '', value: '', description: '' }] }
 
 function clean(plan) {
-  const app = { package: plan.app?.package?.trim() || '' }
-  if (plan.app?.path?.trim()) app.path = plan.app.path.trim()
+  const web = plan.platform === 'web'
+  const app = web ? { url: plan.app?.url?.trim() || '' } : { package: plan.app?.package?.trim() || '' }
+  if (!web && plan.app?.path?.trim()) app.path = plan.app.path.trim()
   return {
-    name: plan.name.trim(), instruction: plan.instruction?.trim() || '', app,
+    name: plan.name.trim(), instruction: plan.instruction?.trim() || '', ...(web ? { platform: 'web' } : {}), app,
     steps: plan.steps.map((s) => {
       const a = ACTIONS[s.action] || {}
       const out = { action: s.action }
@@ -125,12 +129,25 @@ export default function PlanEditor() {
             <label className="text-sm font-medium md:col-span-2">What should this test prove? <span className="muted font-normal">(optional, shown in the report)</span>
               <textarea className="input mt-1" rows={2} value={plan.instruction} onChange={(e) => set({ instruction: e.target.value })} />
             </label>
+            <div className="md:col-span-2 flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label="What is tested">
+              {[['android', 'Android app'], ['web', 'Website']].map(([k, label]) => (
+                <label key={k} className="flex items-center gap-2">
+                  <input type="radio" name="platform" checked={(plan.platform || 'android') === k} onChange={() => set({ platform: k })} /> {label}
+                </label>
+              ))}
+            </div>
+            {plan.platform === 'web' ? (
+            <label className="text-sm font-medium md:col-span-2">Website address <span className="muted font-normal">(the page the test starts on)</span>
+              <input className="input mt-1 mono" value={plan.app.url} onChange={(e) => set({ app: { ...plan.app, url: e.target.value } })} placeholder="https://staging.example.com/" />
+            </label>
+            ) : (<>
             <label className="text-sm font-medium">App package
               <input className="input mt-1 mono" value={plan.app.package} onChange={(e) => set({ app: { ...plan.app, package: e.target.value } })} placeholder="com.saucelabs.mydemoapp.android" />
             </label>
             <label className="text-sm font-medium">App file <span className="muted font-normal">(optional; otherwise the one in Settings)</span>
               <input className="input mt-1 mono" value={plan.app.path} onChange={(e) => set({ app: { ...plan.app, path: e.target.value } })} placeholder="C:\apps\my-app.apk" />
             </label>
+            </>)}
           </div>
 
           <div className="card">
@@ -138,15 +155,17 @@ export default function PlanEditor() {
             <ol className="space-y-3">
               {plan.steps.map((s, i) => {
                 const a = ACTIONS[s.action] || ACTIONS.tap
+                const platform = plan.platform || 'android'
+                const hint = platform === 'web' && s.action !== 'scroll_to' && a.hint ? WEB_HINT : a.hint
                 return (
                   <li key={i} className="rounded-lg border border-neutral-200 p-3 dark:border-neutral-700">
                     <div className="flex flex-wrap items-start gap-2">
                       <span className="mt-2 w-6 text-right font-bold muted">{i + 1}</span>
                       <select aria-label={`Step ${i + 1} action`} className="input w-44" value={s.action} onChange={(e) => setStep(i, { action: e.target.value })}>
-                        {Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                        {Object.entries(ACTIONS).filter(([k, v]) => !v.only || v.only === platform || k === s.action).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                       </select>
                       {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={s.action === 'scroll_to' ? 'text to scroll to' : 'id=loginBtn'} onChange={(e) => setStep(i, { target: e.target.value })} />}
-                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={s.action === 'wait' ? '2' : 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
+                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
                       <div className="flex gap-1">
                         <button className="btn-ghost px-2" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
                         <button className="btn-ghost px-2" aria-label="Move down" disabled={i === plan.steps.length - 1} onClick={() => move(i, 1)}>↓</button>
@@ -155,7 +174,7 @@ export default function PlanEditor() {
                     </div>
                     <div className="ml-8 mt-2">
                       <input aria-label={`Step ${i + 1} description`} className="input" value={s.description} placeholder="Description in plain English (shown in the report)" onChange={(e) => setStep(i, { description: e.target.value })} />
-                      {(a.hint || a.valueHint) && <p className="mt-1 text-xs muted">{[a.hint, a.valueHint].filter(Boolean).join(' — ')}</p>}
+                      {(hint || a.valueHint) && <p className="mt-1 text-xs muted">{[hint, a.valueHint].filter(Boolean).join(' — ')}</p>}
                     </div>
                   </li>
                 )

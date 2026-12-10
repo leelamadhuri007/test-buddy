@@ -41,11 +41,12 @@ def suggest(locator: str, page_source: str, app_package: str = "", limit: int = 
         loc = parse_locator(locator)
     except ValueError:
         return []
-    if loc.kind == "xpath":
+    if loc.kind in ("xpath", "css"):
         return []
     wanted = loc.value
     elements = parse(page_source)
-    fields = {"id": (("short_id", 1.0), ("text", 0.8), ("desc", 0.8)),
+    fields = {"id": (("short_id", 1.0), ("testid", 0.9), ("text", 0.8), ("desc", 0.8)),
+              "testid": (("testid", 1.0), ("short_id", 0.9), ("text", 0.8), ("desc", 0.8)),
               "text": (("text", 1.0), ("desc", 0.9), ("short_id", 0.7)),
               "textcontains": (("text", 1.0), ("desc", 0.9), ("short_id", 0.7)),
               "desc": (("desc", 1.0), ("text", 0.9), ("short_id", 0.7))}[loc.kind]

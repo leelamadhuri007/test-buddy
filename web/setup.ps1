@@ -4,18 +4,22 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
-Write-Host "1/3 Python environment (.venv)..."
+Write-Host "1/4 Python environment (.venv)..."
 if (-not (Test-Path "$root\.venv")) { python -m venv "$root\.venv" }
 & "$root\.venv\Scripts\python.exe" -m pip install --quiet --upgrade pip
 & "$root\.venv\Scripts\python.exe" -m pip install --quiet -e "$root\engine" -e "$root\web\backend[test]"
 if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed." }
 
-Write-Host "2/3 Web interface packages..."
+Write-Host "2/4 Test browser for website testing (Chromium from Playwright, about 150 MB, once)..."
+& "$root\.venv\Scripts\python.exe" -m playwright install chromium
+if ($LASTEXITCODE -ne 0) { throw "Installing the test browser failed." }
+
+Write-Host "3/4 Web interface packages..."
 Push-Location "$root\web\frontend"
 try {
     npm install --no-fund --no-audit
     if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
-    Write-Host "3/3 Building the web interface..."
+    Write-Host "4/4 Building the web interface..."
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "Building the web interface failed." }
 } finally { Pop-Location }

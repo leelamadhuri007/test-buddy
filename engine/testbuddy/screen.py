@@ -25,6 +25,7 @@ class Element:
     password: bool
     editable: bool
     scrollable: bool
+    testid: str = ""            # websites: data-testid
 
     @property
     def short_id(self) -> str:
@@ -38,11 +39,11 @@ class Element:
         return self.x1 <= x < self.x2 and self.y1 <= y < self.y2
 
     def identifiable(self) -> bool:
-        return bool(self.rid or self.text or self.desc)
+        return bool(self.rid or self.text or self.desc or self.testid)
 
     def label(self) -> str:
         """Plain-English name for descriptions: the text or label people see, else a readable id."""
-        name = self.text or self.desc or re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", self.short_id).strip()
+        name = self.text or self.desc or re.sub(r"(?<=[a-z])(?=[A-Z])|[_-]", " ", self.short_id or self.testid).strip()
         return name[:60]
 
     def to_dict(self) -> dict:
@@ -67,8 +68,8 @@ def parse(xml: str) -> list[Element]:
                            text="" if password else node.get("text", ""),           # never read a password
                            desc=node.get("content-desc", ""), x1=x1, y1=y1, x2=x2, y2=y2,
                            clickable=node.get("clickable") == "true", password=password,
-                           editable="EditText" in node.get("class", node.tag),
-                           scrollable=node.get("scrollable") == "true"))
+                           editable="EditText" in node.get("class", node.tag) or node.get("editable") == "true",
+                           scrollable=node.get("scrollable") == "true", testid=node.get("testid", "")))
     return out
 
 
@@ -83,6 +84,8 @@ def element_at(elements: list[Element], x: float, y: float) -> Element | None:
 def best_locator(el: Element, elements: list[Element], app_package: str = "") -> str:
     """The most stable locator for el: id, else text, else accessibility label; |n only when needed."""
     candidates = []
+    if el.testid:
+        candidates.append(("testid", el.testid, [e for e in elements if e.testid == el.testid]))
     if el.rid:
         same_pkg = not app_package or el.rid.startswith(app_package + ":id/")
         value = el.short_id if same_pkg else el.rid
@@ -115,6 +118,8 @@ def locator_matches(locator: str, elements: list[Element], app_package: str = ""
         found = [e for e in elements if v in e.text]
     elif loc.kind == "desc":
         found = [e for e in elements if e.desc == v]
+    elif loc.kind == "testid":
+        found = [e for e in elements if e.testid == v]
     else:
         return []
     return found[loc.index - 1: loc.index] if len(found) >= loc.index else []

@@ -41,6 +41,7 @@ class StepResult:
     screenshot: str = ""            # file name inside the run folder
     page_source: str = ""           # saved for failed steps
     crash_log: str = ""             # saved when the app crashed
+    page_errors: list = field(default_factory=list)   # websites: JavaScript errors and server errors during the step
     foreground: str = ""            # app in front when the step failed
 
 
@@ -121,9 +122,13 @@ def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
         driver.hide_keyboard()
     elif step.action == "wait":
         time.sleep(float(step.value))
+    elif step.action == "open":
+        driver.open(step.value)
+    elif step.action == "press":
+        driver.press(step.value)
 
 
-SETTLE_AFTER = ("tap", "type", "back", "hide_keyboard", "scroll_to")
+SETTLE_AFTER = ("tap", "type", "back", "hide_keyboard", "scroll_to", "open", "press")
 
 
 def _optional(driver, name: str, *args, default=None):
@@ -191,6 +196,7 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                 res.status, res.message = FAILED, str(e)
             if step.action in SETTLE_AFTER:
                 _optional(driver, "settle")
+            res.page_errors = _optional(driver, "page_errors", default=[]) or []
             crash = _optional(driver, "crash_log", default=[]) or []
             if any("FATAL EXCEPTION" in line for line in crash):
                 (folder / "screens" / f"{res.number:02d}-crash.txt").write_text("\n".join(crash), encoding="utf-8")

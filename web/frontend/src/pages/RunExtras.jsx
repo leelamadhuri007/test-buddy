@@ -99,7 +99,7 @@ export function Visual({ run, plan }) {
             <p className="mt-2">{data.changed
               ? <b>! {data.changed} of {data.steps.length} screens look different from the baseline.</b>
               : <b>✓ All {data.steps.length} screens look the same as the baseline.</b>}
-              <span className="text-sm muted"> The clock and navigation bars are ignored.</span></p>
+              {plan?.plan?.platform !== 'web' && <span className="text-sm muted"> The clock and navigation bars are ignored.</span>}</p>
           )}
           <div className="mt-3 overflow-x-auto"><table className="w-full text-sm">
             <thead><tr className="text-left muted"><th className="whitespace-nowrap py-1 pr-3 font-medium">Step</th><th className="py-1 pr-3 font-medium">Screen</th><th className="whitespace-nowrap py-1 pr-3 font-medium">Different</th><th /></tr></thead>

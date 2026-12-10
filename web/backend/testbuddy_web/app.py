@@ -9,13 +9,13 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from testbuddy.doctor import checks, ready
-from testbuddy.drivers.android import AndroidDriver
+from testbuddy.drivers import driver_for
 from testbuddy.plan import Plan, PlanError, plan_from_dict
 
 from .db import Database
@@ -46,8 +46,9 @@ class Baseline(BaseModel):
 
 
 class RecStart(BaseModel):
-    package: str
+    package: str = ""
     app_path: str | None = None
+    url: str | None = None                     # set = record a website
 
 
 class RecAction(BaseModel):
@@ -75,12 +76,18 @@ class Settings(BaseModel):
     timeout: float | None = Field(None, gt=0, le=120)
 
 
-def android_driver(plan: Plan, settings: dict) -> AndroidDriver:
+def make_driver(plan: Plan, settings: dict):
+    """A browser for website plans, the Android device for app plans."""
+    if plan.platform == "web":
+        return driver_for(plan, viewport=settings.get("viewport") or "1280x800")
     app_path = plan.app_path or settings.get("app_path", "")
     if app_path and not os.path.isfile(app_path):
         raise FileNotFoundError(f"App file not found: {app_path} (Settings > App file)")
-    return AndroidDriver(server=settings.get("appium_url") or "http://127.0.0.1:4723", app_package=plan.app_package,
-                         app_path=app_path, udid=settings.get("udid", ""))
+    return driver_for(plan, appium_url=settings.get("appium_url") or "", udid=settings.get("udid", ""),
+                      app_path=app_path)
+
+
+android_driver = make_driver            # old name
 
 
 def check_plan(body: dict) -> Plan:
@@ -94,13 +101,13 @@ def check_plan(body: dict) -> Plan:
         raise HTTPException(422, {"errors": lines}) from None
 
 
-def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict], Any] = android_driver,
+def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict], Any] = make_driver,
                doctor: Callable[[str], list] = checks) -> FastAPI:
     data_dir = Path(data_dir or Path(__file__).resolve().parents[2] / "data")
     db = Database(data_dir / "testbuddy.db")
     runs_dir = (data_dir / "runs").resolve()
     manager = RunManager(db, runs_dir, driver_factory)
-    app = FastAPI(title="Test Buddy", version="0.2.0")
+    app = FastAPI(title="Test Buddy", version="0.4.0")
     recorder = Recorder(manager._busy, driver_factory)
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
 
@@ -108,7 +115,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/status")
     def status():
-        return {"version": "0.3.0", "busy": manager.busy(), "recording": recorder.active,
+        return {"version": "0.4.0", "busy": manager.busy(), "recording": recorder.active,
                 "ai_connected": bool(os.environ.get("ANTHROPIC_API_KEY")), "ai_available": False}
 
     @app.get("/api/doctor")
@@ -146,11 +153,15 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         return db.list_plans()
 
     @app.get("/api/examples")
-    def examples():
+    def examples(request: Request):
         out = []
+        here = str(request.base_url).rstrip("/")
         for f in sorted(EXAMPLES.glob("*.json")) if EXAMPLES.is_dir() else []:
             try:
                 body = json.loads(f.read_text(encoding="utf-8"))
+                url = (body.get("app") or {}).get("url", "")
+                if body.get("platform") == "web" and "/demo-shop/" in url:     # the demo shop served by this app
+                    body["app"]["url"] = here + "/demo-shop/" + url.split("/demo-shop/", 1)[1]
                 out.append({"file": f.name, "name": body.get("name", f.stem), "steps": len(body.get("steps", [])),
                             "plan": body})
             except (OSError, ValueError):
@@ -307,7 +318,10 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             if not (a.is_file() and b.is_file()):
                 continue
             diff_rel = f"visual/{s['number']:02d}-diff.png"
-            res = compare(a, b, Path(r["folder"]) / diff_rel)
+            if p["plan"].get("platform") == "web":                 # no clock or navigation bars in a browser
+                res = compare(a, b, Path(r["folder"]) / diff_rel, ignore_top=0, ignore_bottom=0)
+            else:
+                res = compare(a, b, Path(r["folder"]) / diff_rel)
             out.append({"number": s["number"], "summary": s.get("summary", ""), "changed": res["changed"],
                         "changed_percent": res["changed_percent"], "boxes": len(res["boxes"]),
                         "baseline": theirs, "current": mine, "diff": diff_rel})
@@ -336,7 +350,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.post("/api/recorder/start")
     def recorder_start(body: RecStart):
         settings = db.settings()
-        return _rec(recorder.start, body.package, body.app_path or "", settings)
+        return _rec(recorder.start, body.package, body.app_path or "", settings, body.url or "")
 
     @app.get("/api/recorder/screen.png")
     def recorder_screen(v: int = 0):
@@ -372,6 +386,26 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     def recorder_stop():
         recorder.stop()
         return {"ok": True}
+
+    # ---------------------------------------------------------------- demo website
+
+    from testbuddy.demo_site import SITE as DEMO_SITE
+
+    @app.get("/demo-shop/api/fail")
+    def demo_fail():
+        return JSONResponse({"error": "demo server error"}, status_code=500)     # deliberate, for the bug detective
+
+    @app.get("/demo-shop/api/stock")
+    def demo_stock():
+        return {"stock": 5}
+
+    @app.get("/demo-shop")
+    def demo_root():
+        return Response(status_code=307, headers={"Location": "/demo-shop/"})
+
+    @app.get("/demo-shop/")
+    def demo_index():
+        return FileResponse(DEMO_SITE / "index.html", headers={"Cache-Control": "no-store"})
 
     # ---------------------------------------------------------------- web interface
 

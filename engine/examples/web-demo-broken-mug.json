@@ -1,0 +1,10 @@
+{
+  "name": "Website: add the Broken Mug (finds a deliberate bug)",
+  "platform": "web",
+  "instruction": "Add the Broken Mug from the product list; the cart badge should show 1. The demo site has a bug here.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/"},
+  "steps": [
+    {"action": "tap", "target": "id=add-4", "description": "Add the Broken Mug to the cart"},
+    {"action": "check", "target": "testid=cart-count", "value": "1", "description": "The cart badge shows 1"}
+  ]
+}

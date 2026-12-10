@@ -40,10 +40,30 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
                     "detail": f"not reachable at {appium_url}: open a terminal and run  appium"})
     java = shutil.which("java")
     out.append({"name": "Java", "ok": bool(java), "detail": java or "not found (needed by Appium's Android driver)"})
+    out.append(web_check())
     key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     out.append({"name": "Claude API key", "ok": True if key else None,
                 "detail": "set" if key else "not set (only needed for the AI agent)"})
     return out
+
+
+def web_check() -> dict:
+    """Website testing: Playwright and its Chromium browser. Optional: only needed for website tests."""
+    name = "Website testing (browser)"
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return {"name": name, "ok": None, "detail": "not installed (only needed for website tests): "
+                                                    "pip install playwright  then  python -m playwright install chromium"}
+    try:
+        with sync_playwright() as p:
+            path = p.chromium.executable_path
+        if os.path.isfile(path):
+            return {"name": name, "ok": True, "detail": "Playwright with Chromium is ready"}
+    except Exception:
+        pass
+    return {"name": name, "ok": None, "detail": "browser not installed (only needed for website tests): "
+                                                "python -m playwright install chromium"}
 
 
 def ready(results: list[dict]) -> bool:
