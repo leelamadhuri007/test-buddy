@@ -1,0 +1,87 @@
+{
+  "name": "Cart badge check (deliberately wrong: expects 2)",
+  "instruction": "Same as demo-cart, but expects the badge to show 2 after adding one item, to prove failures are caught.",
+  "app": {
+    "package": "com.saucelabs.mydemoapp.android"
+  },
+  "steps": [
+    {
+      "action": "check",
+      "target": "id=productTV",
+      "value": "Products",
+      "description": "App opens on the Products page"
+    },
+    {
+      "action": "tap",
+      "target": "id=menuIV",
+      "description": "Open the menu"
+    },
+    {
+      "action": "tap",
+      "target": "text=Log In",
+      "description": "Choose Log In"
+    },
+    {
+      "action": "type",
+      "target": "id=nameET",
+      "value": "bod@example.com",
+      "description": "Enter the test username"
+    },
+    {
+      "action": "type",
+      "target": "id=passwordET",
+      "value": "env:TB_DEMO_PASSWORD",
+      "description": "Enter the test password"
+    },
+    {
+      "action": "tap",
+      "target": "id=loginBtn",
+      "description": "Tap Login"
+    },
+    {
+      "action": "check",
+      "target": "id=productTV",
+      "value": "Products",
+      "description": "Back on the Products page after login"
+    },
+    {
+      "action": "tap",
+      "target": "id=productIV|1",
+      "description": "Open the first product"
+    },
+    {
+      "action": "check",
+      "target": "id=productTV",
+      "value": "Sauce Labs Backpack",
+      "description": "Product page shows the backpack"
+    },
+    {
+      "action": "tap",
+      "target": "id=cartBt",
+      "description": "Add to cart"
+    },
+    {
+      "action": "check",
+      "target": "id=cartTV",
+      "value": "2",
+      "description": "Cart badge shows 2 (wrong on purpose)"
+    },
+    {
+      "action": "tap",
+      "target": "id=cartRL",
+      "description": "Open the cart"
+    },
+    {
+      "action": "check",
+      "target": "id=productTV",
+      "value": "My Cart",
+      "description": "Cart page is open"
+    },
+    {
+      "action": "check",
+      "target": "id=titleTV",
+      "value": "Sauce Labs Backpack",
+      "description": "The backpack is in the cart"
+    }
+  ]
+}

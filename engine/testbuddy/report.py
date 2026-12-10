@@ -1,0 +1,95 @@
+"""HTML report of a run: result, plain-English reason, device, and every step with its screenshot.
+
+report.html is written into the run folder next to results.json and screens/; open it in any browser. Keep the
+folder together (zip it to share)."""
+from __future__ import annotations
+
+import html
+from pathlib import Path
+
+from .runner import BLOCKED, ERROR, FAILED, PASSED, SKIPPED, RunResult
+
+STATUS = {PASSED: ("#0aac23", "✓", "Passed"), FAILED: ("#dc3c3d", "✕", "Failed"),
+          BLOCKED: ("#fbb315", "!", "Blocked"), ERROR: ("#f18a59", "!", "Error"),
+          SKIPPED: ("#9c9c9c", "–", "Not run")}
+
+
+def esc(s: object) -> str:
+    return html.escape(str(s if s is not None else ""))
+
+
+def badge(status: str) -> str:
+    color, icon, label = STATUS.get(status, ("#9c9c9c", "?", status))
+    ink = "#0b0b0b" if status == BLOCKED else "#ffffff"
+    return f'<span class="badge" style="background:{color};color:{ink}">{icon} {esc(label)}</span>'
+
+
+def write_report(result: RunResult) -> Path:
+    folder = Path(result.folder)
+    c = result.counts()
+    device = ", ".join(f"{k}: {v}" for k, v in result.device.items()) or "unknown (the device did not start)"
+    steps = []
+    for s in result.steps:
+        check = ""
+        if s.expected or s.actual:
+            check = (f'<div class="kv"><span>Expected</span>{esc(s.expected)}</div>'
+                     f'<div class="kv"><span>Actual</span>{esc(s.actual)}</div>')
+        shot = (f'<a href="{esc(s.screenshot)}" target="_blank"><img src="{esc(s.screenshot)}" loading="lazy" '
+                f'alt="Screen after step {s.number}"></a>' if s.screenshot else '<div class="noshot">no screenshot</div>')
+        src = f' &middot; <a href="{esc(s.page_source)}">screen source (XML)</a>' if s.page_source else ""
+        steps.append(
+            f'<li class="step {s.status.lower()}"><div class="num">{s.number}</div><div class="body">'
+            f'<div class="head">{badge(s.status)}<b>{esc(s.summary)}</b></div>'
+            f'<div class="meta">{esc(s.action)} {esc(s.target)}{(" = " + esc(s.value)) if s.value else ""}'
+            f'{f" &middot; {s.seconds:.1f}s" if s.seconds else ""}{src}</div>'
+            f'{check}{f"<div class=msg>{esc(s.message)}</div>" if s.message else ""}</div>'
+            f'<div class="shot">{shot if s.status != SKIPPED else ""}</div></li>')
+    start = folder / "screens" / "00-start.png"
+    start_html = (f'<figure class="start"><img src="screens/00-start.png" alt="Screen when the app opened">'
+                  f'<figcaption>App opened</figcaption></figure>' if start.exists() else "")
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(result.name)} - Test Buddy report</title>
+<style>
+:root{{color-scheme:light;--bg:#f6f6f6;--card:#ffffff;--text:#191919;--muted:#666666;--line:#e7e7e7}}
+@media (prefers-color-scheme:dark){{:root{{color-scheme:dark;--bg:#191919;--card:#222222;--text:#efefef;
+--muted:#9c9c9c;--line:#303030}}}}
+body{{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,Segoe UI,sans-serif}}
+main{{max-width:980px;margin:0 auto;padding:24px}}
+.card{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:16px}}
+h1{{font-size:20px;margin:6px 0}}.muted{{color:var(--muted)}}
+.badge{{display:inline-block;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600;margin-right:8px;
+white-space:nowrap}}
+.big .badge{{font-size:15px;padding:3px 12px}}
+.counts span{{margin-right:16px}}
+ol{{list-style:none;padding:0;margin:0}}
+.step{{display:grid;grid-template-columns:32px 1fr 140px;gap:12px;padding:12px 0;border-top:1px solid var(--line)}}
+.step:first-child{{border-top:0}}.step.skipped{{opacity:.55}}
+.num{{font-weight:700;color:var(--muted);text-align:right}}
+.meta{{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace;word-break:break-all}}
+.kv{{font-size:13px}}.kv span{{display:inline-block;width:70px;color:var(--muted)}}
+.msg{{margin-top:4px;font-size:13px}}
+.failed .msg{{color:#dc3c3d;font-weight:600}}
+.shot img,.start img{{width:140px;border:1px solid var(--line);border-radius:6px;display:block}}
+.noshot{{font-size:12px;color:var(--muted)}}
+.start{{margin:0}}.start figcaption{{font-size:12px;color:var(--muted)}}
+.top{{display:flex;gap:20px;justify-content:space-between}}
+</style></head><body><main>
+<div class="card top"><div>
+<div class="muted">Test Buddy report</div>
+<h1>{esc(result.name)}</h1>
+{f'<div class="muted">Request: {esc(result.instruction)}</div>' if result.instruction else ''}
+<p class="big">{badge(result.status)} {esc(result.message)}</p>
+<div class="counts muted"><span>{c[PASSED]} passed</span><span>{c[FAILED]} failed</span><span>{c[BLOCKED]} blocked</span>
+<span>{c[SKIPPED]} not run</span><span>{result.seconds:.0f}s</span></div>
+<div class="muted">Device: {esc(device)}</div>
+<div class="muted">Started {esc(result.started)} &middot; finished {esc(result.finished)}</div>
+</div>{start_html}</div>
+<div class="card"><h2 style="font-size:16px;margin:0 0 6px">Steps</h2><ol>{''.join(steps)}</ol></div>
+<p class="muted">Results: <a href="results.json">results.json</a>. Screenshots are taken after each step.
+Values typed from environment variables are never shown.</p>
+</main></body></html>
+"""
+    out = folder / "report.html"
+    out.write_text(page, encoding="utf-8")
+    return out

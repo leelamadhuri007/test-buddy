@@ -12,6 +12,7 @@ A practice kit for Android mobile test automation, plus AI helpers that write th
 | [`android-tests`](android-tests) | Java 17 + Maven + Appium + TestNG tests (Page Object Model) for the Sauce Labs **My Demo App**. Runs on a free local Android emulator, or on the Perfecto device cloud. |
 | [`test-agent`](test-agent) | Helpers that turn a plain-English test idea into Java test code for that project. |
 | [`live-mode`](live-mode) | **Live mode**: the AI drives the app on a device (emulator or Perfecto) step by step, then writes the test from what worked. Android; iOS added but not yet tested on a device. |
+| [`engine`](engine) | **Test Buddy engine** (new): runs a test plan on an Android emulator step by step and writes a report with a screenshot of every step. The base for the AI agent. |
 | [`qa-tools`](qa-tools) | Python scripts for the QA workflow: result counting with flaky detection, step and locator checks, locator healing, visual comparison, accessibility, Jira/Xray exports, dashboard, nightly runs. |
 
 ## The helpers
