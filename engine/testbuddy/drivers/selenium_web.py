@@ -99,6 +99,11 @@ class SeleniumWebDriver:
             except WebDriverException as e:
                 self.stop()
                 raise DriverError(f"Could not open the website {self.url}: {str(e).splitlines()[0][:200]}") from None
+            except Exception as e:                      # e.g. the browser stopped answering (a timeout)
+                self.stop()
+                detail = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
+                raise DriverError(f"Could not open the website {self.url}: the browser stopped answering "
+                                  f"({detail})") from None
             caps = self._d.capabilities
             return {"platform": "Web", "browser": f"{'Edge' if edge else 'Chrome'} {caps.get('browserVersion', '')}"
                                                   " (Selenium)",
