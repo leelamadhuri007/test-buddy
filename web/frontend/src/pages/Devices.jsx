@@ -1,0 +1,90 @@
+import { useEffect, useState } from 'react'
+import { api } from '../api.js'
+import { ErrorBox, PageTitle, usePoll } from '../ui.jsx'
+
+const MARK = {
+  true: { icon: '✓', cls: 'text-green-700 dark:text-green-400', label: 'OK' },
+  false: { icon: '✕', cls: 'text-red-700 dark:text-red-400', label: 'Needs fixing' },
+  null: { icon: '–', cls: 'muted', label: 'Optional' },
+}
+
+export default function Devices() {
+  const [doctor, doctorError, recheck] = usePoll(() => api.get('/api/doctor'), 0)
+  const [settings, setSettings] = useState(null)
+  const [error, setError] = useState(null)
+  const [errors, setErrors] = useState([])
+  const [saved, setSaved] = useState(false)
+  const [checking, setChecking] = useState(false)
+
+  useEffect(() => { api.get('/api/settings').then(setSettings).catch(setError) }, [])
+
+  const save = async () => {
+    setErrors([]); setError(null); setSaved(false)
+    try {
+      const body = { ...settings, timeout: Number(settings.timeout) }
+      setSettings(await api.put('/api/settings', body)); setSaved(true)
+    } catch (e) { if (e.errors) setErrors(e.errors); else setError(e) }
+  }
+  const again = async () => { setChecking(true); await recheck(); setChecking(false) }
+  const field = (key, label, hint, placeholder) => (
+    <label className="block text-sm font-medium">{label}
+      <input className="input mono mt-1" value={settings[key] ?? ''} placeholder={placeholder}
+        onChange={(e) => { setSettings({ ...settings, [key]: e.target.value }); setSaved(false) }} />
+      <span className="mt-1 block text-xs font-normal muted">{hint}</span>
+    </label>
+  )
+
+  return (
+    <>
+      <PageTitle>Devices &amp; settings</PageTitle>
+      <div className="card mb-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-semibold">Is this computer ready?</h2>
+          <button className="btn-ghost" onClick={again} disabled={checking}>{checking ? 'Checking…' : 'Check again'}</button>
+        </div>
+        <ErrorBox error={doctorError} />
+        {doctor && (
+          <>
+            <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {doctor.checks.map((c) => {
+                const m = MARK[String(c.ok)]
+                return (
+                  <li key={c.name} className="flex gap-3 py-2.5 text-sm">
+                    <span className={`w-28 shrink-0 font-semibold ${m.cls}`}><span aria-hidden>{m.icon}</span> {m.label}</span>
+                    <span className="w-36 shrink-0 font-medium">{c.name}</span>
+                    <span className="min-w-0 break-words muted">{c.detail}</span>
+                  </li>
+                )
+              })}
+            </ul>
+            <p className={`mt-3 text-sm font-semibold ${doctor.ready ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>
+              {doctor.ready ? '✓ Ready to run tests.' : '✕ Fix the items marked "Needs fixing" first.'}
+            </p>
+          </>
+        )}
+      </div>
+
+      <div className="card">
+        <h2 className="mb-3 font-semibold">Settings</h2>
+        <ErrorBox error={error} />
+        {errors.length > 0 && <div role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{errors.join(' ')}</div>}
+        {settings && (
+          <div className="grid gap-4 md:grid-cols-2">
+            {field('app_path', 'App file (.apk)', 'Installed before each run. Plans can set their own.', 'C:\\Users\\you\\Downloads\\mda-2.3.0-27.apk')}
+            {field('udid', 'Device', 'Leave empty to use the only connected device, or e.g. emulator-5554.', 'emulator-5554')}
+            {field('appium_url', 'Appium server', 'Where Appium is running.', 'http://127.0.0.1:4723')}
+            {field('timeout', 'Wait for elements (seconds)', 'How long a step waits for an element to appear.', '10')}
+            <div className="md:col-span-2 flex items-center gap-3">
+              <button className="btn-primary" onClick={save}>Save settings</button>
+              {saved && <span className="text-sm text-green-700 dark:text-green-400">✓ Saved</span>}
+            </div>
+          </div>
+        )}
+        <p className="mt-4 text-xs muted">
+          Secrets such as passwords are never stored here. A plan step with the value <span className="mono">env:NAME</span> reads it
+          from an environment variable on this computer when the test runs.
+        </p>
+      </div>
+    </>
+  )
+}

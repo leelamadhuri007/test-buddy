@@ -10,14 +10,11 @@ Exit codes of run: 0 passed, 1 failed, 2 blocked or device error, 3 invalid plan
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import shutil
-import subprocess
 import sys
-import urllib.request
 import webbrowser
 
+from .doctor import checks, ready
 from .drivers.android import AndroidDriver
 from .plan import PlanError, Step, load_plan
 from .report import write_report
@@ -74,34 +71,14 @@ def cmd_check(a) -> int:
 
 
 def cmd_doctor(a) -> int:
-    ok = True
-
-    def line(good: bool, what: str, detail: str):
-        nonlocal ok
-        ok &= good
-        print(f"  [{'ok' if good else '!!'}] {what}: {detail}")
+    results = checks(a.appium)
     print("Test Buddy doctor")
-    line(sys.version_info >= (3, 9), "Python", sys.version.split()[0])
-    adb = shutil.which("adb")
-    if adb:
-        out = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=30).stdout
-        devices = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
-        line(bool(devices), "Android device", ", ".join(devices) or "none connected: start the emulator "
-             "(Android Studio > Device Manager > Play) or plug in a phone with USB debugging")
-    else:
-        line(False, "adb", "not found: install Android Studio (platform-tools) and add it to PATH")
-    try:
-        with urllib.request.urlopen(a.appium.rstrip("/") + "/status", timeout=5) as r:
-            ver = json.loads(r.read()).get("value", {}).get("build", {}).get("version", "?")
-        line(True, "Appium server", f"running at {a.appium} (version {ver})")
-    except Exception:
-        line(False, "Appium server", f"not reachable at {a.appium}: open a terminal and run  appium")
-    java = shutil.which("java")
-    line(bool(java), "Java", java or "not found (needed by Appium's Android driver)")
-    has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
-    print(f"  [{'ok' if has_key else '--'}] Claude API key: {'set' if has_key else 'not set (only needed for the AI planner, coming next)'}")
-    print("Ready to run tests." if ok else "Fix the items marked !! first.")
-    return 0 if ok else 1
+    for c in results:
+        mark = {True: "ok", False: "!!", None: "--"}[c["ok"]]
+        print(f"  [{mark}] {c['name']}: {c['detail']}")
+    good = ready(results)
+    print("Ready to run tests." if good else "Fix the items marked !! first.")
+    return 0 if good else 1
 
 
 def main(argv=None) -> int:
