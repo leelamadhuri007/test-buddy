@@ -1,0 +1,120 @@
+"""Reads a screen (the page source XML from the device) into a simple list of elements, and builds the most
+robust locator for an element. Used by the recorder (click on the screen -> a step) and by healing (an element was
+not found -> what on this screen is most likely the same thing). Android UiAutomator2 format."""
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass
+
+_BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
+
+
+@dataclass
+class Element:
+    order: int                  # position in the screen's element tree (Appium returns matches in this order)
+    cls: str                    # e.g. android.widget.Button
+    rid: str                    # resource id, full (com.app:id/loginBtn)
+    text: str
+    desc: str                   # content-desc (accessibility label)
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    clickable: bool
+    password: bool
+    editable: bool
+    scrollable: bool
+
+    @property
+    def short_id(self) -> str:
+        return self.rid.split(":id/", 1)[-1] if self.rid else ""
+
+    @property
+    def area(self) -> int:
+        return max(0, self.x2 - self.x1) * max(0, self.y2 - self.y1)
+
+    def contains(self, x: float, y: float) -> bool:
+        return self.x1 <= x < self.x2 and self.y1 <= y < self.y2
+
+    def identifiable(self) -> bool:
+        return bool(self.rid or self.text or self.desc)
+
+    def label(self) -> str:
+        """Plain-English name for descriptions: the text or label people see, else a readable id."""
+        name = self.text or self.desc or re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", self.short_id).strip()
+        return name[:60]
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["short_id"] = self.short_id
+        return d
+
+
+def parse(xml: str) -> list[Element]:
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return []
+    out: list[Element] = []
+    for node in root.iter():
+        m = _BOUNDS.match(node.get("bounds", ""))
+        if not m:
+            continue
+        x1, y1, x2, y2 = map(int, m.groups())
+        password = node.get("password") == "true"
+        out.append(Element(order=len(out), cls=node.get("class", node.tag), rid=node.get("resource-id", ""),
+                           text="" if password else node.get("text", ""),           # never read a password
+                           desc=node.get("content-desc", ""), x1=x1, y1=y1, x2=x2, y2=y2,
+                           clickable=node.get("clickable") == "true", password=password,
+                           editable="EditText" in node.get("class", node.tag),
+                           scrollable=node.get("scrollable") == "true"))
+    return out
+
+
+def element_at(elements: list[Element], x: float, y: float) -> Element | None:
+    """The element a person most likely meant when clicking at (x, y): the smallest identifiable one there."""
+    hits = [e for e in elements if e.contains(x, y) and e.area > 0 and e.identifiable()]
+    if not hits:
+        return None
+    return min(hits, key=lambda e: (e.area, -e.order))
+
+
+def best_locator(el: Element, elements: list[Element], app_package: str = "") -> str:
+    """The most stable locator for el: id, else text, else accessibility label; |n only when needed."""
+    candidates = []
+    if el.rid:
+        same_pkg = not app_package or el.rid.startswith(app_package + ":id/")
+        value = el.short_id if same_pkg else el.rid
+        candidates.append(("id", value, [e for e in elements if e.rid == el.rid]))
+    if el.text and len(el.text) <= 80 and "\n" not in el.text:
+        candidates.append(("text", el.text, [e for e in elements if e.text == el.text]))
+    if el.desc and len(el.desc) <= 80:
+        candidates.append(("desc", el.desc, [e for e in elements if e.desc == el.desc]))
+    for kind, value, same in candidates:                    # a unique match wins
+        if len(same) == 1:
+            return f"{kind}={value}"
+    if candidates:                                          # otherwise the first kind with its position
+        kind, value, same = candidates[0]
+        index = [e.order for e in same].index(el.order) + 1
+        return f"{kind}={value}" + (f"|{index}" if index > 1 or len(same) > 1 else "")
+    raise ValueError("this element has no id, text or label to find it by")
+
+
+def locator_matches(locator: str, elements: list[Element], app_package: str = "") -> list[Element]:
+    """Elements of this screen that a locator would find (same rules as the Android driver, without xpath)."""
+    from .locators import parse_locator
+    loc = parse_locator(locator)
+    v = loc.value
+    if loc.kind == "id":
+        full = v if ":id/" in v else (f"{app_package}:id/{v}" if app_package else None)
+        found = [e for e in elements if (e.rid == full if full else e.short_id == v)]
+    elif loc.kind == "text":
+        found = [e for e in elements if e.text == v]
+    elif loc.kind == "textcontains":
+        found = [e for e in elements if v in e.text]
+    elif loc.kind == "desc":
+        found = [e for e in elements if e.desc == v]
+    else:
+        return []
+    return found[loc.index - 1: loc.index] if len(found) >= loc.index else []

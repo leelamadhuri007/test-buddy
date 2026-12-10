@@ -34,15 +34,21 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Page | What it does |
 |---|---|
 | Dashboard | Number of plans and runs, pass rate of the last 20 runs, recent runs with the reason for each result |
-| AI agent | Says plainly that the AI is not connected yet (needs a Claude API key; next stage) |
-| Test plans | Your plans, last result, Run. Examples for the free demo app can be added with one click |
+| AI agent | Says plainly that the AI is not connected yet. Test Buddy works fully without it |
+| Record a test | The live phone screen in the browser. Click to tap, type and check; every action becomes a step with a robust locator. No AI, no code |
+| Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app with one click |
 | Plan editor | Name, app, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
-| Run | Live progress, screenshot after every step, expected vs actual, the approval card for risky steps, link to the full report |
+| Run | Live progress, screenshot after every step, expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. Passed runs can become the **visual baseline**; later runs show which screens look different |
 | Devices & settings | Readiness check (adb, device, Appium, Java, API key) and settings: app file, device, Appium address, wait time |
 
 ## Rules
 
-- One test at a time (one device). Starting a second shows "A test is already running".
+- One device user at a time: a run or a recording. Starting another shows "The device is busy".
+- The recorder asks before a risky tap, only accepts `env:NAME` in password fields, never reads password text, and
+  closes itself after 15 minutes without use.
+- Fixes are only suggested. A person presses **Use this**; a test is never changed silently, because a renamed
+  button can also be a real app bug.
+- A plan is marked “Possibly flaky” when it both passed and failed since it was last edited.
 - Risky steps (pay, transfer, buy, checkout, delete, confirm...) pause the run and show **Block / Approve**. No answer in
   10 minutes means blocked.
 - Secrets are never stored: `env:NAME` values are read from the computer when the step runs and shown as hidden.
@@ -51,7 +57,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 
 ## For developers
 
-- Backend: `web/backend/testbuddy_web` (FastAPI). `app.py` API, `runs.py` background runs and approvals, `db.py` SQLite.
+- Backend: `web/backend/testbuddy_web` (FastAPI). `app.py` API, `runs.py` background runs and approvals,
+  `recorder.py` screen recorder, `db.py` SQLite.
 - Frontend: `web/frontend` (React 19, Vite, Tailwind 4). `npm run dev` serves it on :5173 with API calls sent to
   :8765; `npm run build` makes `dist/`, which the backend serves.
 - Tests (fake device, no emulator needed):
@@ -62,7 +69,13 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
-Tested: 11 API tests; in the browser on the Android 11 emulator, a passing run (14/14), the deliberately wrong plan
-(fails at step 11), a plan created in the form whose checkout step was blocked from the approval card, the plan
-checks, settings and the dashboard.
+Tested: 26 API tests (fake device). In the browser on the Android 11 emulator with My Demo App:
+- Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the
+  approval card, plan checks, settings, dashboard.
+- Stage 3: a test recorded by clicking (4 steps) that then passed on its own; a real app crash found and diagnosed
+  (tapping the green backpack crashes My Demo App 2.3.0: NullPointerException in ProductCatalogFragment), with crash
+  log and bug report; an outdated element name healed with one click, then passed; visual comparison of a changed
+  product screen against a baseline, and 0% difference between two identical runs.
+Not tested on the real device: the “app too slow” and “error message on screen” diagnoses (tested on the fake
+device only).
 Not yet: the AI agent, login and multiple users, several devices at once, iOS, real phones.

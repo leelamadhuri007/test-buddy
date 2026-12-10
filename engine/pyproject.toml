@@ -9,5 +9,8 @@ description = "Test Buddy engine: runs test plans on devices and reports with ev
 requires-python = ">=3.9"
 dependencies = []
 
+[project.optional-dependencies]
+visual = ["pillow>=10"]
+
 [tool.setuptools.packages.find]
 include = ["testbuddy*"]

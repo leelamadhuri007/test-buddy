@@ -52,6 +52,9 @@ class Database:
         self._lock = threading.Lock()
         with self._conn() as c:
             c.executescript(SCHEMA)
+            for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER")):
+                if column not in [r[1] for r in c.execute(f"PRAGMA table_info({table})")]:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             # a run that was in progress when the server stopped can never finish: say so
             c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
                       "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
@@ -78,14 +81,18 @@ class Database:
     def list_plans(self) -> list[dict]:
         rows = self._exec("""SELECT p.id, p.name, p.updated, p.body,
                              (SELECT status FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_status,
-                             (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run
+                             (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run,
+                             (SELECT group_concat(DISTINCT status) FROM runs r WHERE r.plan_id = p.id
+                                AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')) AS outcomes,
+                             p.baseline_run_id
                              FROM plans p ORDER BY p.updated DESC""")
         out = []
         for r in rows:
             body = json.loads(r["body"])
             out.append({"id": r["id"], "name": r["name"], "updated": r["updated"], "steps": len(body.get("steps", [])),
                         "app": (body.get("app") or {}).get("package", ""), "last_status": r["last_status"],
-                        "last_run": r["last_run"]})
+                        "last_run": r["last_run"], "baseline_run_id": r["baseline_run_id"],
+                        "flaky": set((r["outcomes"] or "").split(",")) == {"PASSED", "FAILED"}})
         return out
 
     def get_plan(self, plan_id: int) -> dict | None:
@@ -94,7 +101,17 @@ class Database:
             return None
         r = rows[0]
         return {"id": r["id"], "name": r["name"], "created": r["created"], "updated": r["updated"],
-                "plan": json.loads(r["body"])}
+                "baseline_run_id": r["baseline_run_id"], "plan": json.loads(r["body"]),
+                "flaky": self.outcomes_since_edit(plan_id) == {"PASSED", "FAILED"}}
+
+    def set_baseline(self, plan_id: int, run_id: int | None) -> None:
+        self._exec("UPDATE plans SET baseline_run_id=? WHERE id=?", (run_id, plan_id))
+
+    def outcomes_since_edit(self, plan_id: int) -> set[str]:
+        rows = self._exec("""SELECT DISTINCT r.status FROM runs r JOIN plans p ON p.id = r.plan_id
+                             WHERE p.id=? AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')""",
+                          (plan_id,))
+        return {r[0] for r in rows}
 
     def create_plan(self, body: dict) -> int:
         t = now()
@@ -118,7 +135,7 @@ class Database:
     def update_run(self, run_id: int, **fields) -> None:
         if not fields:
             return
-        for k in ("device", "steps", "approval"):
+        for k in ("device", "steps", "approval", "diagnosis"):
             if k in fields and fields[k] is not None and not isinstance(fields[k], str):
                 fields[k] = json.dumps(fields[k])
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -129,6 +146,7 @@ class Database:
         d["device"] = json.loads(d["device"] or "{}")
         d["steps"] = json.loads(d["steps"] or "[]")
         d["approval"] = json.loads(d["approval"]) if d["approval"] else None
+        d["diagnosis"] = json.loads(d["diagnosis"]) if d.get("diagnosis") else None
         return d
 
     def get_run(self, run_id: int) -> dict | None:

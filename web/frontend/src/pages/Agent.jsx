@@ -22,7 +22,8 @@ export default function Agent() {
             : '– No Claude API key is set on this computer yet. It is needed before the agent can be connected.'}
         </p>
         <p className="mt-3 text-sm muted">
-          Meanwhile you can create plans yourself in <Link className="text-indigo-600 underline dark:text-indigo-400" to="/plans">Test plans</Link> and
+          Test Buddy works fully without it: <Link className="text-indigo-600 underline dark:text-indigo-400" to="/record">record a test</Link> by
+          clicking on the phone screen, or create plans yourself in <Link className="text-indigo-600 underline dark:text-indigo-400" to="/plans">Test plans</Link> and
           run them on the device.
         </p>
       </div>

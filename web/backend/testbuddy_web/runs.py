@@ -35,7 +35,7 @@ class RunManager:
     def start(self, plan_body: dict, plan_id: int | None) -> int:
         plan = plan_from_dict(plan_body)                    # raises PlanError for a bad plan
         if not self._busy.acquire(blocking=False):
-            raise RunBusy("A test is already running on the device. Wait for it to finish.")
+            raise RunBusy("The device is busy (a test run or a recording). Wait for it to finish.")
         steps = [{"number": i, "summary": s.summary(), "action": s.action, "target": s.target,
                   "value": s.shown_value(), "status": "SKIPPED"} for i, s in enumerate(plan.steps, 1)]
         run_id = self.db.create_run(plan_id, plan.name, steps)
@@ -95,7 +95,8 @@ class RunManager:
             write_report(result)
             self.db.update_run(run_id, status=result.status, message=result.message, finished=now(),
                                seconds=result.seconds, folder=result.folder, device=result.device,
-                               steps=[asdict(s) for s in result.steps], current_step=None, approval=None)
+                               steps=[asdict(s) for s in result.steps], current_step=None, approval=None,
+                               diagnosis=result.diagnosis or None)
         except Exception as e:                               # never leave a run "running" forever
             self.db.update_run(run_id, status="ERROR", message=f"Test Buddy problem: {e}", finished=now(),
                                approval=None, current_step=None)

@@ -44,6 +44,20 @@ def write_report(result: RunResult) -> Path:
             f'{f" &middot; {s.seconds:.1f}s" if s.seconds else ""}{src}</div>'
             f'{check}{f"<div class=msg>{esc(s.message)}</div>" if s.message else ""}</div>'
             f'<div class="shot">{shot if s.status != SKIPPED else ""}</div></li>')
+    diag = ""
+    d = result.diagnosis or {}
+    if result.status == FAILED or (d and result.status == ERROR):
+        from .bugreport import bug_report
+        (folder / "bug-report.md").write_text(bug_report(result), encoding="utf-8")
+    if d:
+        tips = "".join(f"<li>{esc(s.get('text', ''))}</li>" for s in d.get("suggestions", []))
+        diag = (f'<div class="card diag"><div class="muted">What went wrong</div>'
+                f'<h2 style="font-size:16px;margin:4px 0">{esc(d.get("title", ""))}</h2>'
+                f'<div><span class="tag">{esc(d.get("label", ""))}</span> <span class="muted">{esc(d.get("sure", ""))}'
+                f'</span></div><p>{esc(d.get("explanation", ""))}</p>'
+                + (f"<b>What to do</b><ul>{tips}</ul>" if tips else "")
+                + ('<p class="muted">Bug report text: <a href="bug-report.md">bug-report.md</a></p>'
+                   if (folder / "bug-report.md").exists() else "") + "</div>")
     start = folder / "screens" / "00-start.png"
     start_html = (f'<figure class="start"><img src="screens/00-start.png" alt="Screen when the app opened">'
                   f'<figcaption>App opened</figcaption></figure>' if start.exists() else "")
@@ -74,6 +88,8 @@ ol{{list-style:none;padding:0;margin:0}}
 .noshot{{font-size:12px;color:var(--muted)}}
 .start{{margin:0}}.start figcaption{{font-size:12px;color:var(--muted)}}
 .top{{display:flex;gap:20px;justify-content:space-between}}
+.diag{{border-left:4px solid #dc3c3d}}.tag{{display:inline-block;border:1px solid var(--line);border-radius:6px;
+padding:0 8px;font-size:12px;font-weight:600}}
 </style></head><body><main>
 <div class="card top"><div>
 <div class="muted">Test Buddy report</div>
@@ -85,6 +101,7 @@ ol{{list-style:none;padding:0;margin:0}}
 <div class="muted">Device: {esc(device)}</div>
 <div class="muted">Started {esc(result.started)} &middot; finished {esc(result.finished)}</div>
 </div>{start_html}</div>
+{diag}
 <div class="card"><h2 style="font-size:16px;margin:0 0 6px">Steps</h2><ol>{''.join(steps)}</ol></div>
 <p class="muted">Results: <a href="results.json">results.json</a>. Screenshots are taken after each step.
 Values typed from environment variables are never shown.</p>

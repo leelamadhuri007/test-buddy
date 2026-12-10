@@ -8,13 +8,15 @@
         "cart":    {"elements": [{"id": "productTV", "text": "My Cart"}, {"id": "cartTV", "text": "0"}]}
       }
     }
-"goto" = screen after a tap; "sets" = change element texts (on any screen) after a tap; "back" on a screen = where
-Back goes. Typed text is kept per element id.
+"goto" = screen after a tap; "sets" = change element texts (on any screen) after a tap; "crash": true = the app
+crashes when tapped; "back" on a screen = where Back goes. Typed text is kept per element id. Optional "package"
+(default com.example.shop) is used for element ids in the page source.
 """
 from __future__ import annotations
 
 import struct
 import zlib
+from xml.sax.saxutils import quoteattr
 
 from ..locators import Locator
 from . import DriverError, ElementNotFound
@@ -41,6 +43,9 @@ class FakeDriver:
         self.started = False
         self.stopped = False
         self.actions: list[tuple] = []
+        self.package = app.get("package", "com.example.shop")
+        self.crashed = False
+        self._new_crash: list[str] = []
 
     def start(self) -> dict:
         if self.fail_start:
@@ -53,6 +58,8 @@ class FakeDriver:
         self.stopped = True
 
     def _elements(self) -> list[dict]:
+        if self.crashed:
+            return []
         return self.app["screens"][self.screen]["elements"]
 
     def _text(self, el: dict) -> str:
@@ -75,6 +82,11 @@ class FakeDriver:
     def tap(self, loc: Locator, timeout: float) -> None:
         el = self._find(loc)
         self.actions.append(("tap", str(loc)))
+        if el.get("crash"):
+            self.crashed = True
+            self._new_crash = ["E AndroidRuntime: FATAL EXCEPTION: main",
+                               "E AndroidRuntime: java.lang.NullPointerException: fake crash"]
+            return
         self.texts.update(el.get("sets", {}))
         if el.get("goto"):
             self.history.append(self.screen)
@@ -106,9 +118,28 @@ class FakeDriver:
         pass
 
     def screenshot(self) -> bytes:
-        return _tiny_png(sorted(self.app["screens"]).index(self.screen) + 1)
+        return _tiny_png(0 if self.crashed else sorted(self.app["screens"]).index(self.screen) + 1)
 
     def page_source(self) -> str:
-        nodes = "".join(f'<node resource-id="fake:id/{e.get("id", "")}" text="{self._text(e)}" '
-                        f'content-desc="{e.get("desc", "")}"/>' for e in self._elements())
-        return f'<hierarchy screen="{self.screen}">{nodes}</hierarchy>'
+        nodes = []
+        for i, e in enumerate(self._elements()):
+            rid = f"{self.package}:id/{e['id']}" if e.get("id") else ""
+            cls = e.get("class", "android.widget.EditText" if e.get("editable") else "android.widget.TextView")
+            nodes.append(f'<node class={quoteattr(cls)} resource-id={quoteattr(rid)} text={quoteattr(self._text(e))} '
+                         f'content-desc={quoteattr(e.get("desc", ""))} clickable="true" '
+                         f'password="{"true" if e.get("password") else "false"}" '
+                         f'bounds="[0,{i * 100}][1080,{i * 100 + 100}]"/>')
+        return f'<hierarchy screen={quoteattr(self.screen)}>{"".join(nodes)}</hierarchy>'
+
+    def settle(self, max_wait: float = 3.0) -> None:
+        pass
+
+    def swipe(self, direction: str = "up") -> None:
+        self.actions.append(("swipe", direction))
+
+    def foreground_app(self) -> str:
+        return "com.android.launcher3" if self.crashed else self.package
+
+    def crash_log(self) -> list[str]:
+        out, self._new_crash = self._new_crash, []
+        return out

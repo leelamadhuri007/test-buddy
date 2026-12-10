@@ -167,6 +167,61 @@ class AndroidDriver:
     def page_source(self) -> str:
         return str(self._call("GET", self._s("/source")))
 
+    # ------------------------------------------------------------------ extras (optional for drivers)
+
+    def settle(self, max_wait: float = 3.0) -> None:
+        """Wait until the screen stops changing (two equal page sources in a row), at most max_wait seconds,
+        so the screenshot after a tap shows the new screen, not the old one."""
+        deadline = time.monotonic() + max_wait
+        try:
+            last = self.page_source()
+            while time.monotonic() < deadline:
+                time.sleep(0.3)
+                now = self.page_source()
+                if now == last:
+                    return
+                last = now
+        except (DriverError, _W3CError):
+            pass
+
+    def swipe(self, direction: str = "up") -> None:
+        """Swipe the screen: "up" shows what is further down, "down" goes back up."""
+        rect = self._call("GET", self._s("/window/rect")) or {}
+        w, h = int(rect.get("width", 1080)), int(rect.get("height", 1920))
+        y1, y2 = (int(h * 0.70), int(h * 0.30)) if direction == "up" else (int(h * 0.30), int(h * 0.70))
+        finger = {"type": "pointer", "id": "finger1", "parameters": {"pointerType": "touch"}, "actions": [
+            {"type": "pointerMove", "duration": 0, "x": w // 2, "y": y1}, {"type": "pointerDown", "button": 0},
+            {"type": "pause", "duration": 100}, {"type": "pointerMove", "duration": 450, "x": w // 2, "y": y2},
+            {"type": "pointerUp", "button": 0}]}
+        try:
+            self._call("POST", self._s("/actions"), {"actions": [finger]})
+        except _W3CError as e:
+            raise DriverError(f"swipe failed: {e.message}") from None
+
+    def foreground_app(self) -> str:
+        try:
+            return str(self._call("POST", self._s("/execute/sync"),
+                                  {"script": "mobile: getCurrentPackage", "args": []}) or "")
+        except (DriverError, _W3CError):
+            return ""
+
+    def crash_log(self) -> list[str]:
+        """New Android crash lines (FATAL EXCEPTION blocks from AndroidRuntime) since the last call."""
+        try:
+            entries = self._call("POST", self._s("/se/log"), {"type": "logcat"}, timeout=60) or []
+        except (DriverError, _W3CError):
+            return []
+        lines = [str(e.get("message", "")) for e in entries if isinstance(e, dict)]
+        out, keep = [], False
+        for line in lines:
+            if "FATAL EXCEPTION" in line:
+                keep = True
+            if keep and ("AndroidRuntime" in line or "FATAL EXCEPTION" in line):
+                out.append(line)
+            elif keep and out and "AndroidRuntime" not in line:
+                keep = False
+        return out[:200]
+
 
 class _W3CError(Exception):
     def __init__(self, error: str, message: str):

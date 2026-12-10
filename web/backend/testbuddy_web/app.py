@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -19,6 +19,7 @@ from testbuddy.drivers.android import AndroidDriver
 from testbuddy.plan import Plan, PlanError, plan_from_dict
 
 from .db import Database
+from .recorder import Recorder, RecorderError
 from .runs import RunBusy, RunManager
 
 MAX_STEPS = 200
@@ -32,6 +33,39 @@ class PlanBody(BaseModel):
 
 class Approval(BaseModel):
     approve: bool
+
+
+class Fix(BaseModel):
+    step: int
+    target: str | None = None
+    value: str | None = None
+
+
+class Baseline(BaseModel):
+    run_id: int | None = None
+
+
+class RecStart(BaseModel):
+    package: str
+    app_path: str | None = None
+
+
+class RecAction(BaseModel):
+    kind: str
+    x: float | None = None
+    y: float | None = None
+    value: str | None = None
+    confirm: bool = False
+
+
+class RecSteps(BaseModel):
+    steps: list[dict[str, Any]]
+
+
+class RecSave(BaseModel):
+    name: str = Field(..., min_length=1)
+    instruction: str | None = None
+    steps: list[dict[str, Any]] | None = None
 
 
 class Settings(BaseModel):
@@ -67,13 +101,14 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     runs_dir = (data_dir / "runs").resolve()
     manager = RunManager(db, runs_dir, driver_factory)
     app = FastAPI(title="Test Buddy", version="0.2.0")
-    app.state.db, app.state.manager = db, manager
+    recorder = Recorder(manager._busy, driver_factory)
+    app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
 
     # ---------------------------------------------------------------- status
 
     @app.get("/api/status")
     def status():
-        return {"version": "0.2.0", "busy": manager.busy(),
+        return {"version": "0.3.0", "busy": manager.busy(), "recording": recorder.active,
                 "ai_connected": bool(os.environ.get("ANTHROPIC_API_KEY")), "ai_available": False}
 
     @app.get("/api/doctor")
@@ -192,6 +227,151 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         if runs_dir not in folder.parents or folder not in target.parents or not target.is_file():
             raise HTTPException(404, "File not found")          # also blocks ../ tricks outside the run folder
         return FileResponse(target)
+
+    # ---------------------------------------------------------------- bug detective, healing, visual
+
+    def _run_or_404(run_id: int) -> dict:
+        r = db.get_run(run_id)
+        if not r:
+            raise HTTPException(404, "Run not found")
+        return r
+
+    @app.get("/api/runs/{run_id}/bug-report")
+    def bug_report_route(run_id: int):
+        r = _run_or_404(run_id)
+        f = Path(r["folder"] or "") / "bug-report.md"
+        if not r.get("folder") or not f.is_file():
+            raise HTTPException(404, "This run has no bug report (only failed runs do).")
+        return PlainTextResponse(f.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="bug-report-run-{run_id}.md"'})
+
+    @app.post("/api/runs/{run_id}/fix")
+    def apply_fix(run_id: int, body: Fix):
+        """A person chose a suggested fix: change that step of the run's plan."""
+        r = _run_or_404(run_id)
+        p = db.get_plan(r["plan_id"]) if r.get("plan_id") else None
+        if not p:
+            raise HTTPException(404, "The plan of this run no longer exists.")
+        steps = p["plan"].get("steps", [])
+        if not 1 <= body.step <= len(steps):
+            raise HTTPException(422, {"errors": [f"The plan has no step {body.step}."]})
+        ran = next((s for s in r["steps"] if s["number"] == body.step), None)
+        now = steps[body.step - 1]
+        if len(steps) != len(r["steps"]) or not ran or ran["action"] != now.get("action")                 or ran["target"] != now.get("target", ""):
+            raise HTTPException(409, "The plan was edited after this run. Open the plan and change the step there.")
+        new = json.loads(json.dumps(p["plan"]))
+        if body.target is not None:
+            new["steps"][body.step - 1]["target"] = body.target
+        if body.value is not None:
+            new["steps"][body.step - 1]["value"] = body.value
+        check_plan(new)
+        db.update_plan(p["id"], new)
+        return db.get_plan(p["id"])
+
+    @app.put("/api/plans/{plan_id}/baseline")
+    def set_baseline(plan_id: int, body: Baseline):
+        if not db.get_plan(plan_id):
+            raise HTTPException(404, "Plan not found")
+        if body.run_id is not None:
+            r = _run_or_404(body.run_id)
+            if r.get("plan_id") != plan_id or r["status"] != "PASSED":
+                raise HTTPException(422, {"errors": ["Only a passed run of this plan can be the baseline."]})
+        db.set_baseline(plan_id, body.run_id)
+        return db.get_plan(plan_id)
+
+    @app.get("/api/runs/{run_id}/visual")
+    def visual(run_id: int):
+        r = _run_or_404(run_id)
+        p = db.get_plan(r["plan_id"]) if r.get("plan_id") else None
+        base_id = p and p.get("baseline_run_id")
+        if not base_id:
+            return {"baseline_run_id": None, "steps": [], "note": "No baseline yet. Open a passed run that looks "
+                    "right and press “Use as visual baseline”."}
+        if base_id == run_id:
+            return {"baseline_run_id": base_id, "steps": [], "note": "This run is the baseline."}
+        base = db.get_run(base_id)
+        if not base or not base.get("folder") or not r.get("folder"):
+            return {"baseline_run_id": base_id, "steps": [], "note": "The baseline run's files are missing."}
+        from testbuddy.visual import METHOD_VERSION, compare
+        cache = Path(r["folder"]) / "visual" / f"against-{base_id}-v{METHOD_VERSION}.json"
+        if cache.is_file():
+            return json.loads(cache.read_text(encoding="utf-8"))
+        (Path(r["folder"]) / "visual").mkdir(exist_ok=True)
+        base_shots = {s["number"]: s.get("screenshot") for s in base["steps"]}
+        out = []
+        for s in r["steps"]:
+            mine, theirs = s.get("screenshot"), base_shots.get(s["number"])
+            if not mine or not theirs:
+                continue
+            a, b = Path(base["folder"]) / theirs, Path(r["folder"]) / mine
+            if not (a.is_file() and b.is_file()):
+                continue
+            diff_rel = f"visual/{s['number']:02d}-diff.png"
+            res = compare(a, b, Path(r["folder"]) / diff_rel)
+            out.append({"number": s["number"], "summary": s.get("summary", ""), "changed": res["changed"],
+                        "changed_percent": res["changed_percent"], "boxes": len(res["boxes"]),
+                        "baseline": theirs, "current": mine, "diff": diff_rel})
+        note = ""
+        if p["updated"] > base["created"]:
+            note = "The plan was edited after the baseline run, so steps may not line up exactly."
+        data = {"baseline_run_id": base_id, "steps": out, "note": note,
+                "changed": sum(1 for s in out if s["changed"])}
+        if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):
+            cache.write_text(json.dumps(data), encoding="utf-8")
+        return data
+
+    # ---------------------------------------------------------------- recorder
+
+    def _rec(fn, *args, **kw):
+        try:
+            return fn(*args, **kw)
+        except RecorderError as e:
+            raise HTTPException(409 if "busy" in str(e) or "already open" in str(e) else 422,
+                                {"errors": [str(e)]}) from None
+
+    @app.get("/api/recorder")
+    def recorder_state():
+        return recorder.state()
+
+    @app.post("/api/recorder/start")
+    def recorder_start(body: RecStart):
+        settings = db.settings()
+        return _rec(recorder.start, body.package, body.app_path or "", settings)
+
+    @app.get("/api/recorder/screen.png")
+    def recorder_screen(v: int = 0):
+        if not recorder.active or not recorder.png:
+            raise HTTPException(404, "No recording is open.")
+        return Response(recorder.png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/recorder/action")
+    def recorder_action(body: RecAction):
+        return _rec(recorder.act, body.kind, body.x, body.y, body.value or "", body.confirm)
+
+    @app.put("/api/recorder/steps")
+    def recorder_steps(body: RecSteps):
+        return _rec(recorder.set_steps, body.steps)
+
+    @app.post("/api/recorder/undo")
+    def recorder_undo():
+        return recorder.undo()
+
+    @app.post("/api/recorder/save", status_code=201)
+    def recorder_save(body: RecSave):
+        if not recorder.active:
+            raise HTTPException(409, "No recording is open.")
+        plan_body = recorder.plan(body.name, body.instruction or "", body.steps)
+        if not plan_body["steps"]:
+            raise HTTPException(422, {"errors": ["Record at least one step first."]})
+        check_plan(plan_body)
+        plan_id = db.create_plan(plan_body)
+        recorder.stop()
+        return db.get_plan(plan_id)
+
+    @app.post("/api/recorder/stop")
+    def recorder_stop():
+        recorder.stop()
+        return {"ok": True}
 
     # ---------------------------------------------------------------- web interface
 

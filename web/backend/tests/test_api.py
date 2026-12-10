@@ -2,6 +2,8 @@
 
     ..\\..\\.venv\\Scripts\\python -m unittest discover -s tests -v
 """
+import json
+import os
 import tempfile
 import time
 import unittest
@@ -21,7 +23,8 @@ SHOP = {
                                  {"id": "cartBt", "text": "Add to cart", "sets": {"cartTV": "1"}},
                                  {"id": "cartTV", "text": ""}]},
         "cart": {"elements": [{"id": "productTV", "text": "My Cart"},
-                              {"id": "placeOrderBtn", "text": "Place Order", "goto": "done"}]},
+                              {"id": "placeOrderBtn", "text": "Place Order", "goto": "done"},
+                              {"id": "pinET", "text": "", "editable": True, "password": True}]},
         "done": {"elements": [{"id": "completeTV", "text": "Checkout Complete"}]},
     },
 }
@@ -152,6 +155,95 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(d["ready"])
         st = self.c.get("/api/status").json()
         self.assertFalse(st["ai_available"])
+
+
+class StageThreeTests(ApiTests):
+    """Recorder, fixes, baseline, visual comparison, flaky flag, bug report."""
+
+    def rec(self, kind, y=None, **kw):
+        body = {"kind": kind, **kw}
+        if y is not None:
+            body.update(x=500, y=y)
+        return self.c.post("/api/recorder/action", json=body)
+
+    def test_recorder_records_steps_and_saves_a_plan(self):
+        s = self.c.post("/api/recorder/start", json={"package": "com.example.shop"}).json()
+        self.assertTrue(s["active"])
+        self.assertIn("id=productIV", [e["locator"] for e in s["elements"]])
+        self.assertEqual(self.c.get("/api/recorder/screen.png").status_code, 200)
+        self.assertEqual(self.c.post(f"/api/plans/{self.make(GOOD)}/run").status_code, 409)   # device busy
+        s = self.rec("tap", 150).json()                                 # productIV (row 2 of the catalog)
+        self.assertEqual(s["steps"][-1]["target"], "id=productIV")
+        s = self.rec("check_text", 50).json()                           # productTV on the product screen
+        self.assertEqual(s["steps"][-1], {"action": "check", "target": "id=productTV",
+                                          "value": "Sauce Labs Backpack",
+                                          "description": "Check product TV shows “Sauce Labs Backpack”"})
+        self.assertEqual(self.rec("tap", 2000).status_code, 422)        # nothing there
+        s = self.c.post("/api/recorder/undo").json()
+        self.assertEqual(len(s["steps"]), 1)
+        r = self.c.post("/api/recorder/save", json={"name": "Recorded"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["plan"]["steps"][0]["target"], "id=productIV")
+        self.assertFalse(self.c.get("/api/recorder").json()["active"])
+        run_id = self.c.post(f"/api/plans/{r.json()['id']}/run").json()["run_id"]   # device free again
+        self.assertEqual(self.wait(run_id)["status"], "PASSED")
+
+    def test_recorder_asks_before_risky_tap_and_protects_passwords(self):
+        self.c.post("/api/recorder/start", json={"package": "com.example.shop"})
+        self.rec("tap", 250)                                            # cartRL -> cart screen
+        s = self.rec("tap", 150).json()                                 # Place Order
+        self.assertIn("buys or orders", s["needs_confirm"]["reason"])
+        self.assertEqual(len(s["steps"]), 1)                             # not done, not recorded
+        r = self.rec("type", 250, value="1234")                         # password field, plain text
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("env:NAME", r.json()["detail"]["errors"][0])
+        os.environ["TB_PIN_TEST"] = "9876"
+        try:
+            s = self.rec("type", 250, value="env:TB_PIN_TEST").json()
+        finally:
+            del os.environ["TB_PIN_TEST"]
+        self.assertEqual(s["steps"][-1]["value"], "env:TB_PIN_TEST")
+        self.assertNotIn("9876", json.dumps(s))
+        s = self.rec("tap", 150, confirm=True).json()
+        self.assertEqual(s["steps"][-1]["target"], "id=placeOrderBtn")
+        self.c.post("/api/recorder/stop")
+
+    def test_failed_run_has_diagnosis_fix_and_bug_report(self):
+        body = dict(GOOD, steps=[{"action": "tap", "target": "id=productImage"}])     # renamed element
+        pid = self.make(body)
+        run_id = self.c.post(f"/api/plans/{pid}/run").json()["run_id"]
+        r = self.wait(run_id)
+        self.assertEqual(r["diagnosis"]["category"], "TEST_PROBLEM")
+        fix = r["diagnosis"]["suggestions"][0]["fix"]
+        self.assertEqual(fix, {"step": 1, "target": "id=productIV"})
+        rep = self.c.get(f"/api/runs/{run_id}/bug-report")
+        self.assertEqual(rep.status_code, 200)
+        self.assertIn("Steps to reproduce", rep.text)
+        p = self.c.post(f"/api/runs/{run_id}/fix", json=fix).json()
+        self.assertEqual(p["plan"]["steps"][0]["target"], "id=productIV")
+        again = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
+        self.assertEqual(again["status"], "PASSED")
+        self.assertEqual(self.c.post(f"/api/runs/{run_id}/fix", json=fix).status_code, 409)   # plan changed since
+
+    def test_baseline_visual_and_flaky(self):
+        pid = self.make(GOOD)
+        first = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
+        self.assertEqual(self.c.put(f"/api/plans/{pid}/baseline", json={"run_id": first["id"]}).status_code, 200)
+        second = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
+        v = self.c.get(f"/api/runs/{second['id']}/visual").json()
+        self.assertEqual(v["baseline_run_id"], first["id"])
+        self.assertEqual(len(v["steps"]), 4)
+        self.assertEqual(v["changed"], 0)
+        self.assertEqual(self.c.get(f"/api/runs/{second['id']}/files/{v['steps'][0]['diff']}").status_code, 200)
+        self.assertFalse(self.c.get("/api/plans").json()[0]["flaky"])
+        failing = FakeDriver(dict(SHOP, screens=dict(SHOP["screens"], product={"elements": [
+            {"id": "productTV", "text": "Sauce Labs Backpack"}, {"id": "cartBt", "text": "Add to cart"},
+            {"id": "cartTV", "text": ""}]})))
+        self.app.state.manager.driver_factory = lambda plan, s: failing            # same plan, app misbehaves
+        self.assertEqual(self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])["status"], "FAILED")
+        self.assertTrue(self.c.get("/api/plans").json()[0]["flaky"])
+        bad = self.c.put(f"/api/plans/{pid}/baseline", json={"run_id": 9999})
+        self.assertEqual(bad.status_code, 404)
 
 
 if __name__ == "__main__":
