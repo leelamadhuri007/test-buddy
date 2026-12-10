@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, fileUrl } from '../api.js'
+import { can, useSession } from '../session.jsx'
 import { ErrorBox } from '../ui.jsx'
 
 const CATEGORY = {
@@ -17,6 +18,7 @@ const CATEGORY = {
 export function Diagnosis({ run, plan, onFixed }) {
   const [error, setError] = useState(null)
   const [done, setDone] = useState('')
+  const user = useSession().user
   const d = run.diagnosis
   if (!d) return null
   const c = CATEGORY[d.category] || CATEGORY.UNKNOWN
@@ -40,7 +42,7 @@ export function Diagnosis({ run, plan, onFixed }) {
             {d.suggestions.map((s, i) => (
               <li key={i} className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="min-w-0 wrap-any">• {s.text}</span>
-                {s.fix && run.plan_id && !done && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => fix(s.fix)}>Use this</button>}
+                {s.fix && run.plan_id && !done && can(user, 'tester') && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => fix(s.fix)}>Use this</button>}
               </li>
             ))}
           </ul>
@@ -63,6 +65,7 @@ export function Share({ run, onChange }) {
   const [st, setSt] = useState(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState(null)
+  const user = useSession().user
   useEffect(() => { api.get('/api/integrations').then(setSt).catch(() => {}) }, [])
   if (!st || !run.folder) return null
   const sent = run.integrations || {}
@@ -76,7 +79,7 @@ export function Share({ run, onChange }) {
     try { await api.post(`/api/runs/${run.id}/${what}`); onChange?.() } catch (e) { setError(e) } finally { setBusy('') }
   }
   return (
-    <div className="card mb-5">
+    !can(user, 'tester') ? null : <div className="card mb-5">
       <h2 className="mb-2 font-semibold">Share</h2>
       <div className="flex flex-wrap items-center gap-2">
         {sent.jira ? (
@@ -103,7 +106,8 @@ It contains the bug report, plus the failed step's screenshot and evidence (secr
 
 export function Baseline({ run, plan, onChange }) {
   const [error, setError] = useState(null)
-  if (!plan || run.status !== 'PASSED') return null
+  const user = useSession().user
+  if (!plan || run.status !== 'PASSED' || !can(user, 'tester')) return null
   const isBase = plan.baseline_run_id === run.id
   const set = async (runId) => {
     try { await api.put(`/api/plans/${plan.id}/baseline`, { run_id: runId }); onChange() } catch (e) { setError(e) }

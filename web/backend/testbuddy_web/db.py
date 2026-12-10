@@ -1,9 +1,11 @@
-"""SQLite storage: test plans, runs (with their steps) and settings. One file, no server to install."""
+"""SQLite storage: test plans, runs (with their steps), settings, people, projects and the activity log.
+One file, no server to install."""
 from __future__ import annotations
 
 import json
 import sqlite3
 import threading
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +47,42 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     seconds REAL NOT NULL DEFAULT 0,
     cost_usd REAL                    -- NULL when the price is not known
 );
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,   -- lower case
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,     -- scrypt (see auth.py); never the password
+    role TEXT NOT NULL,              -- viewer tester admin
+    active INTEGER NOT NULL DEFAULT 1,
+    failures INTEGER NOT NULL DEFAULT 0,
+    locked_until REAL NOT NULL DEFAULT 0,
+    created TEXT NOT NULL,
+    last_login TEXT
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,     -- SHA-256 of the cookie value; the cookie value itself is not stored
+    user_id INTEGER NOT NULL,
+    created REAL NOT NULL,
+    last_seen REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (project_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    username TEXT NOT NULL,          -- who ("" before login)
+    action TEXT NOT NULL,            -- e.g. login, plan.create, run.approve
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT ''  -- never passwords or keys
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -66,9 +104,17 @@ class Database:
         self._lock = threading.Lock()
         with self._conn() as c:
             c.executescript(SCHEMA)
-            for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER")):
+            for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER"),
+                                        ("plans", "project_id", "INTEGER"), ("runs", "project_id", "INTEGER"),
+                                        ("runs", "started_by", "TEXT")):
                 if column not in [r[1] for r in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            # projects arrived in version 0.7: everything made before belongs to the Default project
+            if not c.execute("SELECT 1 FROM projects LIMIT 1").fetchall():
+                c.execute("INSERT INTO projects (name, created) VALUES ('Default project', ?)", (now(),))
+            first = c.execute("SELECT MIN(id) FROM projects").fetchone()[0]
+            c.execute("UPDATE plans SET project_id=? WHERE project_id IS NULL", (first,))
+            c.execute("UPDATE runs SET project_id=? WHERE project_id IS NULL", (first,))
             # a run that was in progress when the server stopped can never finish: say so
             c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
                       "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
@@ -92,14 +138,15 @@ class Database:
 
     # ---------------------------------------------------------------- plans
 
-    def list_plans(self) -> list[dict]:
+    def list_plans(self, project_id: int | None = None) -> list[dict]:
         rows = self._exec("""SELECT p.id, p.name, p.updated, p.body,
                              (SELECT status FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_status,
                              (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run,
                              (SELECT group_concat(DISTINCT status) FROM runs r WHERE r.plan_id = p.id
                                 AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')) AS outcomes,
                              p.baseline_run_id
-                             FROM plans p ORDER BY p.updated DESC""")
+                             FROM plans p WHERE (? IS NULL OR p.project_id = ?) ORDER BY p.updated DESC""",
+                          (project_id, project_id))
         out = []
         for r in rows:
             body = json.loads(r["body"])
@@ -116,6 +163,7 @@ class Database:
             return None
         r = rows[0]
         return {"id": r["id"], "name": r["name"], "created": r["created"], "updated": r["updated"],
+                "project_id": r["project_id"],
                 "baseline_run_id": r["baseline_run_id"], "plan": json.loads(r["body"]),
                 "flaky": self.outcomes_since_edit(plan_id) == {"PASSED", "FAILED"}}
 
@@ -128,10 +176,10 @@ class Database:
                           (plan_id,))
         return {r[0] for r in rows}
 
-    def create_plan(self, body: dict) -> int:
+    def create_plan(self, body: dict, project_id: int | None = None) -> int:
         t = now()
-        return self._insert("INSERT INTO plans (name, body, created, updated) VALUES (?,?,?,?)",
-                            (body["name"], json.dumps(body), t, t))
+        return self._insert("INSERT INTO plans (name, body, created, updated, project_id) VALUES (?,?,?,?,?)",
+                            (body["name"], json.dumps(body), t, t, project_id or self.first_project_id()))
 
     def update_plan(self, plan_id: int, body: dict) -> bool:
         self._exec("UPDATE plans SET name=?, body=?, updated=? WHERE id=?", (body["name"], json.dumps(body), now(),
@@ -143,9 +191,11 @@ class Database:
 
     # ---------------------------------------------------------------- runs
 
-    def create_run(self, plan_id: int | None, plan_name: str, steps: list[dict]) -> int:
-        return self._insert("INSERT INTO runs (plan_id, plan_name, status, created, steps) VALUES (?,?,?,?,?)",
-                            (plan_id, plan_name, "QUEUED", now(), json.dumps(steps)))
+    def create_run(self, plan_id: int | None, plan_name: str, steps: list[dict], project_id: int | None = None,
+                   started_by: str = "") -> int:
+        return self._insert("INSERT INTO runs (plan_id, plan_name, status, created, steps, project_id, started_by) "
+                            "VALUES (?,?,?,?,?,?,?)", (plan_id, plan_name, "QUEUED", now(), json.dumps(steps),
+                                                       project_id or self.first_project_id(), started_by))
 
     def update_run(self, run_id: int, **fields) -> None:
         if not fields:
@@ -168,11 +218,9 @@ class Database:
         rows = self._exec("SELECT * FROM runs WHERE id=?", (run_id,))
         return self._run_dict(rows[0]) if rows else None
 
-    def list_runs(self, limit: int = 100, plan_id: int | None = None) -> list[dict]:
-        if plan_id is None:
-            rows = self._exec("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))
-        else:
-            rows = self._exec("SELECT * FROM runs WHERE plan_id=? ORDER BY id DESC LIMIT ?", (plan_id, limit))
+    def list_runs(self, limit: int = 100, plan_id: int | None = None, project_id: int | None = None) -> list[dict]:
+        rows = self._exec("SELECT * FROM runs WHERE (? IS NULL OR plan_id=?) AND (? IS NULL OR project_id=?) "
+                          "ORDER BY id DESC LIMIT ?", (plan_id, plan_id, project_id, project_id, limit))
         out = []
         for r in rows:
             d = self._run_dict(r)
@@ -181,6 +229,109 @@ class Database:
             del d["steps"]
             out.append(d)
         return out
+
+    # ---------------------------------------------------------------- people
+
+    USER_COLS = "id, username, display_name, role, active, created, last_login"
+
+    def count_users(self) -> int:
+        return self._exec("SELECT COUNT(*) FROM users")[0][0]
+
+    def count_admins(self) -> int:
+        return self._exec("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1")[0][0]
+
+    def create_user(self, username: str, display_name: str, password_hash: str, role: str) -> int:
+        return self._insert("INSERT INTO users (username, display_name, password_hash, role, created) "
+                            "VALUES (?,?,?,?,?)", (username, display_name, password_hash, role, now()))
+
+    def user_row(self, username: str) -> dict | None:
+        rows = self._exec("SELECT * FROM users WHERE username=?", (username,))
+        return dict(rows[0]) if rows else None
+
+    def get_user(self, user_id: int) -> dict | None:
+        rows = self._exec(f"SELECT {self.USER_COLS} FROM users WHERE id=?", (user_id,))
+        if not rows:
+            return None
+        u = dict(rows[0])
+        u["active"] = bool(u["active"])
+        u["projects"] = self.user_project_ids(user_id)
+        return u
+
+    def list_users(self) -> list[dict]:
+        return [self.get_user(r["id"]) for r in self._exec("SELECT id FROM users ORDER BY username")]
+
+    def update_user(self, user_id: int, **fields) -> None:
+        allowed = {"display_name", "role", "active", "password_hash", "failures", "locked_until", "last_login"}
+        fields = {k: v for k, v in fields.items() if k in allowed}
+        if fields:
+            cols = ", ".join(f"{k}=?" for k in fields)
+            self._exec(f"UPDATE users SET {cols} WHERE id=?", (*fields.values(), user_id))
+
+    # ---------------------------------------------------------------- sessions
+
+    def create_session(self, token_hash: str, user_id: int) -> None:
+        t = time.time()
+        self._exec("INSERT INTO sessions (token_hash, user_id, created, last_seen) VALUES (?,?,?,?)",
+                   (token_hash, user_id, t, t))
+
+    def session_user(self, token_hash: str, idle: float, longest: float) -> dict | None:
+        """The active user of a session that has not expired, or None. Expired sessions are removed."""
+        t = time.time()
+        self._exec("DELETE FROM sessions WHERE last_seen < ? OR created < ?", (t - idle, t - longest))
+        rows = self._exec("SELECT s.user_id, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id "
+                          "WHERE s.token_hash=? AND u.active=1", (token_hash,))
+        if not rows:
+            return None
+        if t - rows[0]["last_seen"] > 60:
+            self._exec("UPDATE sessions SET last_seen=? WHERE token_hash=?", (t, token_hash))
+        return self.get_user(rows[0]["user_id"])
+
+    def delete_session(self, token_hash: str) -> None:
+        self._exec("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+
+    def delete_user_sessions(self, user_id: int, keep: str = "") -> None:
+        self._exec("DELETE FROM sessions WHERE user_id=? AND token_hash != ?", (user_id, keep))
+
+    # ---------------------------------------------------------------- projects
+
+    def first_project_id(self) -> int:
+        return self._exec("SELECT MIN(id) FROM projects")[0][0]
+
+    def list_projects(self) -> list[dict]:
+        rows = self._exec("SELECT p.id, p.name, p.created, (SELECT COUNT(*) FROM plans WHERE project_id=p.id) plans, "
+                          "(SELECT COUNT(*) FROM runs WHERE project_id=p.id) runs FROM projects p ORDER BY p.name")
+        return [dict(r) for r in rows]
+
+    def get_project(self, project_id: int) -> dict | None:
+        return next((p for p in self.list_projects() if p["id"] == project_id), None)
+
+    def create_project(self, name: str) -> int:
+        return self._insert("INSERT INTO projects (name, created) VALUES (?,?)", (name, now()))
+
+    def rename_project(self, project_id: int, name: str) -> None:
+        self._exec("UPDATE projects SET name=? WHERE id=?", (name, project_id))
+
+    def delete_project(self, project_id: int) -> None:
+        self._exec("DELETE FROM project_members WHERE project_id=?", (project_id,))
+        self._exec("DELETE FROM projects WHERE id=?", (project_id,))
+
+    def user_project_ids(self, user_id: int) -> list[int]:
+        return [r[0] for r in self._exec("SELECT project_id FROM project_members WHERE user_id=? ORDER BY project_id",
+                                         (user_id,))]
+
+    def set_user_projects(self, user_id: int, project_ids: list[int]) -> None:
+        self._exec("DELETE FROM project_members WHERE user_id=?", (user_id,))
+        for pid in sorted(set(project_ids)):
+            self._exec("INSERT INTO project_members (project_id, user_id) VALUES (?,?)", (pid, user_id))
+
+    # ---------------------------------------------------------------- activity log
+
+    def add_audit(self, username: str, action: str, target: str = "", detail: str = "") -> None:
+        self._insert("INSERT INTO audit (at, username, action, target, detail) VALUES (?,?,?,?,?)",
+                     (now(), username, action, target[:200], detail[:500]))
+
+    def list_audit(self, limit: int = 200) -> list[dict]:
+        return [dict(r) for r in self._exec("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]
 
     # ---------------------------------------------------------------- AI usage (counts only: no prompts, no keys)
 

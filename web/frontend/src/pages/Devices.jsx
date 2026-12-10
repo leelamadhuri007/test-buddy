@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
+import { can, useSession } from '../session.jsx'
 import { ErrorBox, PageTitle, usePoll } from '../ui.jsx'
 
 const MARK = {
@@ -15,6 +16,7 @@ export default function Devices() {
   const [errors, setErrors] = useState([])
   const [saved, setSaved] = useState(false)
   const [checking, setChecking] = useState(false)
+  const admin = can(useSession().user, 'admin')
 
   useEffect(() => { api.get('/api/settings').then(setSettings).catch(setError) }, [])
 
@@ -93,7 +95,8 @@ export default function Devices() {
             </label>
             )}
             <div className="md:col-span-2 flex items-center gap-3">
-              <button className="btn-primary" onClick={save}>Save settings</button>
+              {admin ? <button className="btn-primary" onClick={save}>Save settings</button>
+                : <span className="text-sm muted">Only an admin can change settings.</span>}
               {saved && <span className="text-sm text-green-700 dark:text-green-400">✓ Saved</span>}
             </div>
           </div>
@@ -113,6 +116,7 @@ function Integrations() {
   const [st, setSt] = useState(null)
   const [msg, setMsg] = useState('')
   const [error, setError] = useState(null)
+  const admin = can(useSession().user, 'admin')
   useEffect(() => { api.get('/api/integrations').then(setSt).catch(setError) }, [])
   const test = async () => {
     setMsg(''); setError(null)
@@ -133,7 +137,7 @@ function Integrations() {
         {row('Slack', st.slack, 'messages go to the channel of your incoming webhook')}
         {row('Jira', st.jira, `${st.jira.site}, project ${st.jira.project}, issue type ${st.jira.issue_type}, login with ${st.jira.login}`)}
       </ul>
-      {st.slack.configured && <button className="btn-ghost mt-3" onClick={test}>Send a Slack test message</button>}
+      {st.slack.configured && admin && <button className="btn-ghost mt-3" onClick={test}>Send a Slack test message</button>}
       {msg && <p className="mt-2 text-sm text-green-700 dark:text-green-400">{msg}</p>}
       <ErrorBox error={error} />
       <details className="mt-3 text-sm">

@@ -1,6 +1,6 @@
 """Test Buddy web API (FastAPI). Serves the built web interface too, so one command starts everything.
 
-Only listens on this computer (127.0.0.1): there is no login yet, so it must not be reachable from the network.
+Only listens on this computer (127.0.0.1). Everyone logs in (accounts.py); plans and runs belong to projects.
 """
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from testbuddy.drivers import driver_for
 from testbuddy import ai, notify
 from testbuddy.plan import Plan, PlanError, plan_from_dict
 
+from . import accounts
+from .accounts import audit, can_see, current_project, me
 from .api_recorder import ApiRecorder, ApiRecorderError
 from .db import Database
 from .recorder import Recorder, RecorderError
@@ -148,10 +150,13 @@ def now_text() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+DEFAULT_DATA = Path(__file__).resolve().parents[2] / "data"      # web/data
+
+
 def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict], Any] = make_driver,
                doctor: Callable[[str], list] = checks,
                ai_provider: Callable[[], Any] = ai.get_provider) -> FastAPI:
-    data_dir = Path(data_dir or Path(__file__).resolve().parents[2] / "data")
+    data_dir = Path(data_dir or DEFAULT_DATA)
     db = Database(data_dir / "testbuddy.db")
     runs_dir = (data_dir / "runs").resolve()
     manager = RunManager(db, runs_dir, driver_factory)
@@ -160,6 +165,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     api_recorder = ApiRecorder()
     app.state.api_recorder = api_recorder
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
+    accounts.install(app, db)                     # logins, roles, projects, activity log
 
     # ---------------------------------------------------------------- status
 
@@ -226,15 +232,17 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         values = {k: v for k, v in body.model_dump().items() if v is not None}
         if values.get("app_path") and not os.path.isfile(values["app_path"]):
             raise HTTPException(422, {"errors": [f"App file not found: {values['app_path']}"]})
+        audit(db, "settings.change", "", ", ".join(f"{k}={v}" for k, v in values.items()))
         return db.save_settings(values)
 
     @app.get("/api/summary")
     def summary():
-        runs = db.list_runs(limit=500)
+        pid = current_project(db)
+        runs = db.list_runs(limit=500, project_id=pid)
         done = [r for r in runs if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR")]
         recent = done[:20]
         passed = sum(1 for r in recent if r["status"] == "PASSED")
-        return {"plans": len(db.list_plans()), "runs": len(done),
+        return {"plans": len(db.list_plans(pid)), "runs": len(done), "project_id": pid,
                 "pass_rate": round(100 * passed / len(recent)) if recent else None, "recent_count": len(recent),
                 "last_run": runs[0] if runs else None, "recent": runs[:8],
                 "by_status": {s: sum(1 for r in done if r["status"] == s) for s in ("PASSED", "FAILED", "BLOCKED",
@@ -242,9 +250,15 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     # ---------------------------------------------------------------- plans
 
+    def _plan_or_404(plan_id: int) -> dict:
+        p = db.get_plan(plan_id)
+        if not p or not can_see(p["project_id"]):
+            raise HTTPException(404, "Plan not found")
+        return p
+
     @app.get("/api/plans")
     def list_plans():
-        return db.list_plans()
+        return db.list_plans(current_project(db))
 
     @app.get("/api/examples")
     def examples(request: Request):
@@ -270,50 +284,55 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.post("/api/plans", status_code=201)
     def create_plan(body: PlanBody):
         check_plan(body.plan)
-        return db.get_plan(db.create_plan(body.plan))
+        plan_id = db.create_plan(body.plan, current_project(db))
+        audit(db, "plan.create", f"plan {plan_id}", body.plan.get("name", ""))
+        return db.get_plan(plan_id)
 
     @app.get("/api/plans/{plan_id}")
     def get_plan(plan_id: int):
-        p = db.get_plan(plan_id)
-        if not p:
-            raise HTTPException(404, "Plan not found")
-        return p
+        return _plan_or_404(plan_id)
 
     @app.put("/api/plans/{plan_id}")
     def update_plan(plan_id: int, body: PlanBody):
-        if not db.get_plan(plan_id):
-            raise HTTPException(404, "Plan not found")
+        _plan_or_404(plan_id)
         check_plan(body.plan)
         db.update_plan(plan_id, body.plan)
+        audit(db, "plan.update", f"plan {plan_id}", body.plan.get("name", ""))
         return db.get_plan(plan_id)
 
     @app.delete("/api/plans/{plan_id}", status_code=204)
     def delete_plan(plan_id: int):
+        p = _plan_or_404(plan_id)
         db.delete_plan(plan_id)
+        audit(db, "plan.delete", f"plan {plan_id}", p["name"])
 
     @app.post("/api/plans/{plan_id}/run", status_code=202)
     def run_plan_route(plan_id: int):
-        p = db.get_plan(plan_id)
-        if not p:
-            raise HTTPException(404, "Plan not found")
+        p = _plan_or_404(plan_id)
         check_plan(p["plan"])
         try:
-            run_id = manager.start(p["plan"], plan_id)
+            run_id = manager.start(p["plan"], plan_id, p["project_id"], me()["username"])
         except RunBusy as e:
             raise HTTPException(409, str(e)) from None
+        audit(db, "run.start", f"run {run_id}", p["name"])
         return {"run_id": run_id}
 
     # ---------------------------------------------------------------- runs
 
+    def _run_or_404(run_id: int) -> dict:
+        r = db.get_run(run_id)
+        if not r or not can_see(r.get("project_id")):
+            raise HTTPException(404, "Run not found")
+        return r
+
     @app.get("/api/runs")
     def list_runs(plan_id: int | None = None, limit: int = 100):
-        return db.list_runs(limit=max(1, min(limit, 500)), plan_id=plan_id)
+        pid = _plan_or_404(plan_id)["project_id"] if plan_id is not None else current_project(db)
+        return db.list_runs(limit=max(1, min(limit, 500)), plan_id=plan_id, project_id=pid)
 
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: int):
-        r = db.get_run(run_id)
-        if not r:
-            raise HTTPException(404, "Run not found")
+        r = _run_or_404(run_id)
         f = Path(r.get("folder") or "") / "integrations.json"
         try:
             r["integrations"] = json.loads(f.read_text(encoding="utf-8")) if r.get("folder") and f.is_file() else {}
@@ -323,14 +342,17 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.post("/api/runs/{run_id}/approval")
     def approval(run_id: int, body: Approval):
+        r = _run_or_404(run_id)
         if not manager.answer(run_id, body.approve):
             raise HTTPException(409, "This run is not waiting for an approval.")
+        step = (r.get("approval") or {}).get("summary", "")
+        audit(db, "run.approve" if body.approve else "run.block", f"run {run_id}", step)
         return {"ok": True}
 
     @app.get("/api/runs/{run_id}/files/{file_path:path}")
     def run_file(run_id: int, file_path: str):
-        r = db.get_run(run_id)
-        if not r or not r.get("folder"):
+        r = _run_or_404(run_id)
+        if not r.get("folder"):
             raise HTTPException(404, "Run not found")
         folder = Path(r["folder"]).resolve()
         target = (folder / file_path).resolve()
@@ -339,12 +361,6 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         return FileResponse(target)
 
     # ---------------------------------------------------------------- bug detective, healing, visual
-
-    def _run_or_404(run_id: int) -> dict:
-        r = db.get_run(run_id)
-        if not r:
-            raise HTTPException(404, "Run not found")
-        return r
 
     # ---------------------------------------------------------------- Jira and Slack (only when a person clicks)
 
@@ -366,6 +382,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         except notify.NotifyError as e:
             raise HTTPException(422, {"errors": [str(e)]}) from None
         notify.save_record(run, "jira", info)
+        audit(db, "share.jira", f"run {run_id}", info.get("key", ""))
         return info
 
     @app.post("/api/runs/{run_id}/slack")
@@ -377,6 +394,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             raise HTTPException(422, {"errors": [str(e)]}) from None
         record = {"sent": now_text()}
         notify.save_record(run, "slack", record)
+        audit(db, "share.slack", f"run {run_id}")
         return record
 
     @app.post("/api/integrations/slack/test")
@@ -401,7 +419,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         """A person chose a suggested fix: change that step of the run's plan."""
         r = _run_or_404(run_id)
         p = db.get_plan(r["plan_id"]) if r.get("plan_id") else None
-        if not p:
+        if not p or not can_see(p["project_id"]):
             raise HTTPException(404, "The plan of this run no longer exists.")
         steps = p["plan"].get("steps", [])
         if not 1 <= body.step <= len(steps):
@@ -417,17 +435,18 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             new["steps"][body.step - 1]["value"] = body.value
         check_plan(new)
         db.update_plan(p["id"], new)
+        audit(db, "plan.fix", f"plan {p['id']}", f"step {body.step} from run {run_id}")
         return db.get_plan(p["id"])
 
     @app.put("/api/plans/{plan_id}/baseline")
     def set_baseline(plan_id: int, body: Baseline):
-        if not db.get_plan(plan_id):
-            raise HTTPException(404, "Plan not found")
+        _plan_or_404(plan_id)
         if body.run_id is not None:
             r = _run_or_404(body.run_id)
             if r.get("plan_id") != plan_id or r["status"] != "PASSED":
                 raise HTTPException(422, {"errors": ["Only a passed run of this plan can be the baseline."]})
         db.set_baseline(plan_id, body.run_id)
+        audit(db, "plan.baseline", f"plan {plan_id}", f"run {body.run_id}")
         return db.get_plan(plan_id)
 
     @app.get("/api/runs/{run_id}/visual")
@@ -518,7 +537,8 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         if not plan_body["steps"]:
             raise HTTPException(422, {"errors": ["Record at least one step first."]})
         check_plan(plan_body)
-        plan_id = db.create_plan(plan_body)
+        plan_id = db.create_plan(plan_body, current_project(db))
+        audit(db, "plan.record", f"plan {plan_id}", plan_body.get("name", ""))
         recorder.stop()
         return db.get_plan(plan_id)
 
@@ -572,7 +592,8 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         if not plan_body["steps"]:
             raise HTTPException(422, {"errors": ["Record at least one step first."]})
         check_plan(plan_body)
-        plan_id = db.create_plan(plan_body)
+        plan_id = db.create_plan(plan_body, current_project(db))
+        audit(db, "plan.record", f"plan {plan_id}", plan_body.get("name", ""))
         api_recorder.stop()
         return db.get_plan(plan_id)
 
