@@ -8,6 +8,7 @@ Needs: pip install selenium
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from urllib.parse import urljoin
@@ -66,8 +67,19 @@ class SeleniumWebDriver:
                 opts.add_argument("--headless=new")
             opts.add_argument(f"--window-size={self.width},{self.height + 120}")
             opts.set_capability("goog:loggingPrefs", {"browser": "ALL"})
+            def launch():
+                return webdriver.Edge(options=opts) if edge else webdriver.Chrome(options=opts)
             try:
-                self._d = webdriver.Edge(options=opts) if edge else webdriver.Chrome(options=opts)
+                try:
+                    self._d = launch()
+                except WebDriverException:
+                    if not sys.platform.startswith("linux"):
+                        raise
+                    # Linux CI machines and containers often cannot give the browser its sandbox or enough
+                    # shared memory; try once more without them (only after the normal start failed).
+                    opts.add_argument("--no-sandbox")
+                    opts.add_argument("--disable-dev-shm-usage")
+                    self._d = launch()
             except WebDriverException as e:
                 raise DriverError(f"Could not open the website {self.url}: could not start "
                                   f"{'Edge' if edge else 'Chrome'} through Selenium "
