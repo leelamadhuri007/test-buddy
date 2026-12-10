@@ -18,6 +18,9 @@ SELENIUM = selenium_check()
 SELENIUM_BROWSERS = SELENIUM["detail"] if SELENIUM["ok"] else ""
 
 
+ONE = [{"action": "check", "target": "testid=cart-count"}]
+
+
 def web_plan(steps, url="http://127.0.0.1:1/demo-shop/"):
     return plan_from_dict({"name": "w", "platform": "web", "app": {"url": url}, "steps": steps})
 
@@ -167,6 +170,58 @@ class SeleniumChromeRunTests(WebRunTests):
                  "Edge on GitHub's Linux machines starts but then stops answering; Edge is tested on Windows")
 class SeleniumEdgeRunTests(WebRunTests):
     engine, browser = "selenium", "edge"
+
+
+class PlaywrightFirefoxRunTests(WebRunTests):
+    """Playwright's own Firefox. Skipped (with the reason) where it is not installed or will not start."""
+    engine, browser = "playwright", "firefox"
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                p.firefox.launch().close()
+        except Exception as e:
+            raise unittest.SkipTest(f"Playwright's Firefox does not start here: {str(e).splitlines()[0][:120]}")
+        super().setUpClass()
+
+
+@unittest.skipUnless("Firefox" in SELENIUM_BROWSERS, "Selenium with Firefox is not available")
+class SeleniumFirefoxRunTests(WebRunTests):
+    engine, browser = "selenium", "firefox"
+
+
+@unittest.skipUnless(os.environ.get("TB_TEST_GRID"), "no Selenium Grid given (set TB_TEST_GRID=http://host:4444)")
+class SeleniumGridRunTests(WebRunTests):
+    """The browser runs on a Selenium Grid (CI starts one; locally: set TB_TEST_GRID)."""
+    engine, browser = "selenium", "chrome"
+
+    def make_driver(self, plan):
+        from testbuddy.drivers import driver_for
+        return driver_for(plan, web_engine="selenium", browser="chrome", grid=os.environ["TB_TEST_GRID"])
+
+    def test_grid_is_named_in_the_result(self):
+        from testbuddy.runner import run_plan
+        r = run_plan(web_plan([{"action": "check", "target": "testid=cart-count"}], self.url),
+                     self.make_driver(web_plan(ONE, self.url)), out_root=self.out, timeout=5)
+        self.assertEqual(r.status, "PASSED", r.message)
+        self.assertIn("Selenium Grid", r.device["browser"])
+
+
+class GridProblemTests(unittest.TestCase):
+    def test_grid_not_running_is_a_setup_problem(self):
+        from testbuddy.drivers import DriverError, driver_for
+        d = driver_for(web_plan(ONE), web_engine="selenium", grid="http://127.0.0.1:9")
+        with self.assertRaises(DriverError) as e:
+            d.start()
+        self.assertIn("Selenium Grid at http://127.0.0.1:9", str(e.exception))
+
+    def test_playwright_browser_choice(self):
+        from testbuddy.drivers import driver_for
+        self.assertEqual(driver_for(web_plan(ONE), browser="firefox").browser_name, "firefox")
+        self.assertEqual(driver_for(web_plan(ONE), browser="chrome").browser_name, "chromium")
+        self.assertEqual(driver_for(web_plan(ONE), web_engine="selenium", browser="firefox").browser_name, "firefox")
 
 
 class SeleniumHelperTests(unittest.TestCase):

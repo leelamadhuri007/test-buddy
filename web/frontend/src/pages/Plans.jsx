@@ -17,6 +17,13 @@ export default function Plans() {
   const [examples] = usePoll(() => api.get('/api/examples'), 0)
   const [error, setError] = useState(null)
   const tester = can(useSession().user, 'tester')
+  const [picked, setPicked] = useState([])
+  const [started, setStarted] = useState(null)
+
+  const runMany = async (ids) => {
+    setError(null); setStarted(null)
+    try { setStarted(await api.post('/api/plans/run-many', { plan_ids: ids })); setPicked([]) } catch (e) { setError(e) }
+  }
 
   const addExample = async (ex) => {
     try { await api.post('/api/plans', { plan: ex.plan }); reload() } catch (e) { setError(e) }
@@ -26,12 +33,27 @@ export default function Plans() {
     <>
       <PageTitle actions={tester && <><Link className="btn-ghost" to="/plans/new">+ New plan</Link><Link className="btn-primary" to="/record">● Record a test</Link></>}>Test plans</PageTitle>
       <ErrorBox error={error || loadError} />
+      {started && (
+        <div role="status" className="card mb-4 text-sm">
+          ✓ Started {started.runs.length} test{started.runs.length === 1 ? '' : 's'}. Website and API tests run up
+          to {started.parallel_runs} at a time; app tests one after another on the device. <Link className="underline" to="/runs">Follow them on Runs</Link>
+        </div>
+      )}
+      {tester && plans?.length > 1 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+          <button className="btn-ghost" disabled={!picked.length} onClick={() => runMany(picked)}>▶ Run selected ({picked.length})</button>
+          <button className="btn-ghost" onClick={() => runMany(plans.map((p) => p.id))}>▶ Run all {plans.length}</button>
+          <span className="muted">Tick plans to run several at once.</span>
+        </div>
+      )}
       <div className="card">
         {plans?.length === 0 && <p className="muted text-sm">No plans yet. Record one, create one, or add an example below.</p>}
         {plans?.length > 0 && (
           <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
             {plans.map((p) => (
               <li key={p.id} className="flex flex-wrap items-center gap-3 py-3">
+                {tester && plans.length > 1 && <input type="checkbox" aria-label={`Select ${p.name}`} checked={picked.includes(p.id)}
+                  onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))} />}
                 <div className="min-w-0 flex-1">
                   <Link to={`/plans/${p.id}`} className="font-semibold hover:underline">{p.name}</Link>
                   <div className="text-xs muted wrap-any">{p.platform === 'web' ? '🌐 Website · ' : p.platform === 'api' ? '⇄ API · ' : ''}{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>

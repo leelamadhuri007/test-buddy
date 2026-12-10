@@ -39,6 +39,8 @@ It proves the engine reports real failures instead of passing them.
 | `python -m testbuddy check <plan.json>` | Checks a plan without running it and lists its steps |
 | `python -m testbuddy run <plans...> [--app file.apk] [--udid emulator-5554] [--appium URL] [--timeout 10] [--out runs] [--no-open]` | Runs plan files, folders of plans or patterns (`plans/web-*.json`). Exit code 0 all passed, 1 a test failed, 2 blocked or could not run, 3 invalid plan |
 | `... run plans/ --server https://staging.example.com` | Websites and APIs: the same plans on another server (each plan keeps its path) |
+| `... run plans/ --parallel 4` | Website and API plans run up to 4 at the same time (at most 8). Android plans still run one after another on the device. Results and JUnit stay in the order of the files |
+| `python -m testbuddy export <plan.json> --to selenium-java [--out folder] [--force]` | Writes the plan as code (see "Export as code" below). Nothing is run |
 | `... run plans/ --junit results/junit.xml --summary summary.md` | Results for CI. In GitHub Actions the summary also appears on the run page |
 | `... run plans/ --slack --jira --title "Nightly"` | Afterwards: a summary to Slack, and a Jira issue for each likely app bug or crash. Only with these flags |
 | `python -m testbuddy notify <run folder> --slack --jira` | Sends an earlier run, after a person has looked at it (Jira: any failure) |
@@ -80,16 +82,44 @@ A website plan has `"platform": "web"` and `"app": {"url": "https://..."}`. The 
 back, scroll_to, wait), plus `open` (go to an address or path) and `press` (a key such as Enter). Extra locators:
 `testid=` (data-testid) and `css=`; `desc=` finds aria-label, placeholder, title or image alt text.
 `drivers/web.py` uses Playwright with Chromium in the background (headless; `--headed` shows the window).
+`--browser firefox` uses Playwright's Firefox instead (one-time download: `python -m playwright install firefox`).
 
 **Selenium instead of Playwright** (for example on a work laptop where Selenium is already used, or where the
 Playwright browser cannot be downloaded): `pip install -e engine[selenium]`, then add
-`--engine selenium --browser chrome` (or `edge`) to `run`. `drivers/selenium_web.py` uses the Chrome or Edge
-installed on the computer; Selenium Manager finds or fetches the matching driver. Plans, locators, the recorder,
+`--engine selenium --browser chrome` (or `edge` or `firefox`) to `run`. `drivers/selenium_web.py` uses the browser
+installed on the computer; Selenium Manager finds or fetches the matching driver.
+**Selenium Grid**: add `--grid http://grid-host:4444` and the browsers run on the Grid instead (the Grid must offer
+the browser you choose, and must be able to reach the website). If the Grid is not running the run says so as a
+setup problem. Plans, locators, the recorder,
 website errors, healing and visual comparison work the same; screenshots match Playwright's (same 1280x800 page
 area), so a baseline taken with one engine can be compared with the other.
 
 JavaScript errors and server errors (HTTP 5xx) during a step are recorded with the step; the bug detective treats
-them like an app crash on a phone (likely app bug), and the bug report lists them.
+them like an app crash on a phone (likely app bug), and the bug report lists them. (Firefox has no browser log
+for Selenium: there Test Buddy watches for JavaScript and server errors with a small script in the page.)
+
+Known limit: on the Windows laptop used for testing, Playwright's own Firefox would not start (Windows reports
+a missing `mozglue` part; Playwright says "spawn UNKNOWN"), so Test Buddy shows a clear message and Firefox is
+tested on GitHub's Linux machines instead. Selenium with an installed Firefox does not have this problem.
+
+## Export as code
+
+`python -m testbuddy export <plan.json> --to <format>` (or **Export as code** in the web app's plan editor) writes
+a plan as a normal test file your team can keep in its own project. Nothing is run and no AI is used.
+
+| Format | For | Run it with |
+|---|---|---|
+| `playwright-python` | websites | `python test_x.py` or pytest |
+| `selenium-python` | websites | `python test_x.py` or pytest; `TB_BROWSER=chrome/edge/firefox`, `TB_GRID=` for a Grid |
+| `selenium-java` | websites | TestNG + selenium-java 4 (Maven) |
+| `appium-java` | Android apps | TestNG + io.appium:java-client (checked with 11.1), an Appium server |
+| `appium-python` | Android apps | Appium-Python-Client, an Appium server |
+| `api-python` | APIs | `python test_x.py`, Python standard library only |
+
+The same rules come along: secrets are read from environment variables (the file lists which), risky steps stop
+unless `TB_APPROVE_RISKY=yes` is set (only in a test environment), `TB_START_URL` / `TB_BASE_URL` point the file at
+another server, and each step has its plain-English summary as a comment. The exported file has no healing, bug
+detective or report: those stay in Test Buddy.
 
 Try it with Buddy Shop, a small demo website in `examples/web-demo` with two deliberate bugs:
 
@@ -223,6 +253,12 @@ guessed.
 python -m unittest discover -s tests -v
 ```
 
+141 tests in all (the counts below are from earlier stages; Stage 8 added 28). Stage 8: Firefox and Selenium Grid
+runs of the same website checks (Grid tests run when `TB_TEST_GRID=http://127.0.0.1:4444` is set, Firefox ones
+where Firefox starts), every example exported to every fitting format, the exported Python files run against the
+demo website and API (pass, and the deliberate bugs found), secrets and risky steps in exports, parallel runs with
+the same results, and unique run folders. CI also compiles the Java exports with Maven.
+
 48 tests. 36 on a fake device (no emulator needed): passing runs, wrong text, missing elements, risky steps
 blocked and approved, secrets never saved, device errors, Back, the report, the screen reader and locators, healing,
 every diagnosis category, the bug report and visual comparison. 26 for websites: the same 6 real-browser checks against the
@@ -240,10 +276,15 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 113 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
-crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website; APIs against the demo
+Tested: the 141 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
+`--parallel 4` with 4 demo plans; the exported Playwright, Selenium (local, Edge and Grid) and API Python files
+against the demo; the Selenium Java exports run with TestNG on the local Grid (pass, and the deliberate bug found);
+the Appium Java exports compiled (java-client 11.1.0, TestNG 7.10.2); APIs against the demo
 API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
 (only fake ones on this computer); the GitHub Actions workflow outside this repository; any real AI model and the real Copilot CLI or Copilot Chat (no key, no Ollama and no Copilot CLI on the test computer: only fake provider servers and the mock), so the quality of AI-written plans
 is unknown.
-Not yet: AI that looks at the app while writing or fixing a test, real phones, iOS, Firefox and Safari, real-world
+Not tested on this laptop: Firefox (it will not start here; tested only on GitHub's Linux machines), a Grid on
+another computer, running the exported Appium files on a device (Java only compiled, Python only checked).
+Not yet: AI that looks at the app while writing or fixing a test, real phones, iOS, Safari, real-world
 websites beyond the demo.

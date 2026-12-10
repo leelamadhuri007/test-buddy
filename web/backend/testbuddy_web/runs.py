@@ -1,5 +1,8 @@
-"""Runs test plans in the background, one at a time (one device), and keeps the database up to date so the web
-page can show progress live. Risky steps wait for a person to press Approve or Block in the page."""
+"""Runs test plans in the background and keeps the database up to date so the web page can show progress live.
+Risky steps wait for a person to press Approve or Block in the page.
+
+App (Android) plans use the one device: one at a time, and not during a recording. Website and API plans need no
+device: several run at the same time, up to the "parallel_runs" setting; more wait in the queue (QUEUED)."""
 from __future__ import annotations
 
 import threading
@@ -14,6 +17,11 @@ from testbuddy.runner import run_plan
 from .db import Database, now
 
 APPROVAL_TIMEOUT = 600          # seconds: no answer in 10 minutes = not approved
+MAX_PARALLEL = 8
+
+
+def needs_device(plan: Plan) -> bool:
+    return plan.platform not in ("web", "api")
 
 
 class RunBusy(Exception):
@@ -25,21 +33,44 @@ class RunManager:
         self.db = db
         self.runs_dir = Path(runs_dir)
         self.driver_factory = driver_factory
-        self._busy = threading.Lock()
+        self._busy = threading.Lock()                    # the device (app runs and recordings)
+        self._slots = threading.Condition()              # website and API runs
+        self._running = 0
         self._approvals: dict[int, tuple[threading.Event, list]] = {}
         self.threads: list[threading.Thread] = []
 
     def busy(self) -> bool:
         return self._busy.locked()
 
-    def start(self, plan_body: dict, plan_id: int | None, project_id: int | None = None, started_by: str = "") -> int:
+    def running(self) -> int:
+        """Website and API runs going on now."""
+        return self._running
+
+    def limit(self) -> int:
+        try:
+            return max(1, min(int(self.db.settings().get("parallel_runs") or 2), MAX_PARALLEL))
+        except (TypeError, ValueError):
+            return 2
+
+    def start(self, plan_body: dict, plan_id: int | None, project_id: int | None = None, started_by: str = "",
+              queue: bool = False) -> int:
+        """Start a run in the background. An app run refuses when the device is busy (RunBusy), unless queue=True:
+        then it waits for the device. Website and API runs wait for a free place when the limit is reached."""
         plan = plan_from_dict(plan_body)                    # raises PlanError for a bad plan
-        if not self._busy.acquire(blocking=False):
+        device = needs_device(plan)
+        if device and not queue and not self._busy.acquire(blocking=False):
             raise RunBusy("The device is busy (a test run or a recording). Wait for it to finish.")
         steps = [{"number": i, "summary": s.summary(), "action": s.action, "target": s.target,
                   "value": s.shown_value(), "status": "SKIPPED"} for i, s in enumerate(plan.steps, 1)]
-        run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by)
-        t = threading.Thread(target=self._run, args=(run_id, plan), daemon=True, name=f"run-{run_id}")
+        try:
+            run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by)
+        except Exception:
+            if device and not queue:
+                self._busy.release()
+            raise
+        held = device and not queue
+        t = threading.Thread(target=self._queued, args=(run_id, plan, device, held), daemon=True,
+                             name=f"run-{run_id}")
         self.threads.append(t)
         t.start()
         return run_id
@@ -54,11 +85,36 @@ class RunManager:
 
     # ------------------------------------------------------------------ the background run
 
-    def _run(self, run_id: int, plan: Plan) -> None:
+    def _queued(self, run_id: int, plan: Plan, device: bool, held: bool) -> None:
+        """Wait for the device (app runs) or for a free place (website and API runs), then run."""
+        if device:
+            if not held:
+                if not self._busy.acquire(blocking=False):
+                    self.db.update_run(run_id, message="Waiting for the device (another app test or a recording "
+                                                       "is using it)...")
+                    self._busy.acquire()
+            self._run(run_id, plan, self._busy.release)
+            return
+        with self._slots:
+            if self._running >= self.limit():
+                self.db.update_run(run_id, message="Waiting for a free place: the most tests at the same time "
+                                                   "are running (Devices & settings).")
+            while self._running >= self.limit():
+                self._slots.wait(5)                       # also notices a changed setting
+            self._running += 1
+
+        def free():
+            with self._slots:
+                self._running -= 1
+                self._slots.notify_all()
+        self._run(run_id, plan, free)
+
+    def _run(self, run_id: int, plan: Plan, done: Callable[[], None]) -> None:
         try:
             settings = self.db.settings()
-            self.db.update_run(run_id, status="STARTING", started=now(),
-                               message="Opening the app on the device (installing it can take a minute)...")
+            opening = {"web": "Opening the browser...", "api": "Starting..."}.get(
+                plan.platform, "Opening the app on the device (installing it can take a minute)...")
+            self.db.update_run(run_id, status="STARTING", started=now(), message=opening)
             driver = self.driver_factory(plan, settings)
 
             live = {}                                        # the engine's RunResult, once the device is ready
@@ -101,4 +157,4 @@ class RunManager:
             self.db.update_run(run_id, status="ERROR", message=f"Test Buddy problem: {e}", finished=now(),
                                approval=None, current_step=None)
         finally:
-            self._busy.release()
+            done()

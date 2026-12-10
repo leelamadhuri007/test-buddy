@@ -23,9 +23,10 @@ class ElementNotFound(Exception):
 
 def driver_for(plan, appium_url: str = "http://127.0.0.1:4723", udid: str = "", app_path: str = "",
                viewport: str = "1280x800", headless: bool = True, web_engine: str = "playwright",
-               browser: str = "chrome"):
-    """The right driver for a plan: a browser for websites (Playwright, or Selenium with the Chrome or Edge
-    installed on the computer), Appium for Android."""
+               browser: str = "chrome", grid: str = ""):
+    """The right driver for a plan: a browser for websites (Playwright with its own Chromium or Firefox, or
+    Selenium with the Chrome, Edge or Firefox installed on the computer, or on a Selenium Grid), Appium for
+    Android."""
     if getattr(plan, "platform", "android") == "api":
         from .api import ApiDriver
         return ApiDriver(plan.url, headers=getattr(plan, "headers", {}))
@@ -33,9 +34,10 @@ def driver_for(plan, appium_url: str = "http://127.0.0.1:4723", udid: str = "", 
         if (web_engine or "playwright").lower() == "selenium":
             from .selenium_web import SeleniumWebDriver
             return SeleniumWebDriver(plan.url, viewport=viewport or "1280x800", headless=headless,
-                                     browser=browser or "chrome")
+                                     browser=browser or "chrome", grid=grid)
         from .web import WebDriver
-        return WebDriver(plan.url, viewport=viewport or "1280x800", headless=headless)
+        return WebDriver(plan.url, viewport=viewport or "1280x800", headless=headless,
+                         browser="firefox" if (browser or "").lower() == "firefox" else "chromium")
     from .android import AndroidDriver
     return AndroidDriver(server=appium_url or "http://127.0.0.1:4723", app_package=plan.app_package,
                          app_path=app_path or plan.app_path, udid=udid)

@@ -204,6 +204,13 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     now = dt.datetime.now()
     safe_name = "".join(c if c.isalnum() else "-" for c in plan.name.lower()).strip("-")[:40] or "run"
     folder = Path(out_root) / f"{now:%Y%m%d-%H%M%S}-{safe_name}"
+    Path(out_root).mkdir(parents=True, exist_ok=True)
+    for extra in range(2, 1000):                      # tests running at the same time never share a folder
+        try:
+            folder.mkdir()
+            break
+        except FileExistsError:
+            folder = Path(out_root) / f"{now:%Y%m%d-%H%M%S}-{safe_name}-{extra}"
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     result = RunResult(name=plan.name, instruction=plan.instruction, status=PASSED,
                        started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package)

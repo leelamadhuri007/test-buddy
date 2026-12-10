@@ -1,0 +1,216 @@
+"""Stage 8: export plans as code, run tests in parallel, unique run folders.
+The exported-code runs use the local Buddy Shop demo; website ones are skipped without Playwright's Chromium."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from testbuddy.cli import main
+from testbuddy.doctor import selenium_check, web_check
+from testbuddy.export import FORMATS, ExportError, export_plan, formats_for
+from testbuddy.plan import load_plan, plan_from_dict
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+BROWSER = web_check()["ok"] is True
+CHROME = selenium_check()["ok"] is True and "Chrome" in selenium_check()["detail"]
+
+
+def web(steps, url="http://127.0.0.1:1/demo-shop/"):
+    return plan_from_dict({"name": "Odd \"name\" {x}", "platform": "web", "app": {"url": url}, "steps": steps})
+
+
+class ExportTests(unittest.TestCase):
+    def test_every_example_exports_to_every_fitting_format(self):
+        count = 0
+        for f in sorted(EXAMPLES.glob("*.json")):
+            plan = load_plan(f)
+            for fmt in formats_for(plan.platform):
+                name, code = export_plan(plan, fmt["id"])
+                self.assertTrue(name.endswith("." + fmt["ext"]))
+                self.assertIn(plan.steps[0].summary(), code)
+                if fmt["ext"] == "py":
+                    compile(code, name, "exec")                       # valid Python
+                else:
+                    self.assertIn(f"public class {name[:-5]} ", code)
+                count += 1
+        self.assertGreaterEqual(count, 10)
+
+    def test_wrong_or_unknown_format(self):
+        plan = load_plan(EXAMPLES / "web-demo-cart.json")
+        with self.assertRaises(ExportError) as e:
+            export_plan(plan, "appium-java")
+        self.assertIn("playwright-python", str(e.exception))
+        with self.assertRaises(ExportError):
+            export_plan(plan, "cobol")
+        self.assertEqual({f["id"] for f in formats_for("api")}, {"api-python"})
+        self.assertEqual(len(FORMATS), 6)
+
+    def test_secrets_stay_in_the_environment(self):
+        os.environ["TB_EXPORT_SECRET"] = "s3cret-value-123"
+        try:
+            plan = web([{"action": "type", "target": "id=password", "value": "env:TB_EXPORT_SECRET"}])
+            for fmt in ("playwright-python", "selenium-python", "selenium-java"):
+                code = export_plan(plan, fmt)[1]
+                self.assertIn('secret("TB_EXPORT_SECRET")', code)
+                self.assertNotIn("s3cret-value-123", code)
+            api = plan_from_dict({"name": "a", "platform": "api", "app": {"url": "http://x/"}, "steps": [
+                {"action": "request", "target": "POST /login", "value": '{"password": "{{env:TB_EXPORT_SECRET}}"}'}]})
+            code = export_plan(api, "api-python")[1]
+            self.assertNotIn("s3cret-value-123", code)
+            self.assertIn("TB_EXPORT_SECRET", code.split('"""')[1])         # named in the header
+        finally:
+            del os.environ["TB_EXPORT_SECRET"]
+
+    def test_risky_steps_are_guarded(self):
+        plan = web([{"action": "tap", "target": "id=placeOrderBtn"}, {"action": "tap", "target": "id=help"}])
+        for fmt in ("playwright-python", "selenium-python", "selenium-java"):
+            code = export_plan(plan, fmt)[1]
+            self.assertEqual(code.count("// RISKY") + code.count("# RISKY"), 1, fmt)
+            self.assertIn("TB_APPROVE_RISKY", code)
+
+    def test_odd_text_in_locators_stays_valid(self):
+        plan = web([{"action": "check", "target": 'text=Bob\'s "best" {deal}', "value": 'say "hi" {now}'},
+                    {"action": "check_not_shown", "target": "css=a[title=\"x\"]"},
+                    {"action": "press", "value": "Enter"}, {"action": "open", "value": "cart?x={y}"}])
+        for fmt in ("playwright-python", "selenium-python"):
+            name, code = export_plan(plan, fmt)
+            compile(code, name, "exec")
+        java = export_plan(plan, "selenium-java")[1]
+        self.assertIn('"say \\"hi\\" {now}"', java)
+        self.assertIn('new URL(new URL(driver.getCurrentUrl()), "cart?x={y}")', java)
+
+    def test_cli_export(self):
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            self.assertEqual(main(["export", str(EXAMPLES / "api-demo-cart.json"), "--out", out]), 0)
+            self.assertEqual(main(["export", str(EXAMPLES / "api-demo-cart.json"), "--out", out]), 3)   # no overwrite
+            self.assertEqual(main(["export", str(EXAMPLES / "api-demo-cart.json"), "--out", out, "--force"]), 0)
+            self.assertEqual(main(["export", str(EXAMPLES / "demo-cart.json"), "--to", "playwright-python",
+                                   "--out", out]), 3)
+        self.assertIn("already exists", text.getvalue())
+        self.assertEqual([p.name for p in Path(out).iterdir()], ["test_api_log_in_and_add_a_backpack_to_the_cart.py"])
+
+
+class ExportedCodeRunsTests(unittest.TestCase):
+    """The exported files really run, and give the same results as Test Buddy."""
+
+    @classmethod
+    def setUpClass(cls):
+        from testbuddy.demo_site import start
+        cls.server, cls.url = start()
+        cls.out = tempfile.mkdtemp()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def run_export(self, example, fmt, **env):
+        plan = load_plan(EXAMPLES / example)
+        name, code = export_plan(plan, fmt)
+        path = Path(self.out) / name
+        path.write_text(code, encoding="utf-8")
+        base = {k: v for k, v in os.environ.items() if k != "TB_APPROVE_RISKY"}
+        base.update({"TB_WEB_PASSWORD": "buddy123", "TB_START_URL": self.url, "TB_BASE_URL": self.url + "api/", **env})
+        return subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, env=base,
+                              timeout=180)
+
+    def test_api_export_passes_and_finds_the_bug(self):
+        good = self.run_export("api-demo-cart.json", "api-python")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("PASSED", good.stdout)
+        bug = self.run_export("api-demo-quantity-bug.json", "api-python")
+        self.assertNotEqual(bug.returncode, 0)
+        self.assertIn("json=total is '24.5'", bug.stderr)
+
+    def test_risky_api_step_is_not_sent_without_approval(self):
+        plan = plan_from_dict({"name": "Checkout", "platform": "api", "app": {"url": self.url + "api/"}, "steps": [
+            {"action": "request", "target": "POST /checkout", "value": "{}"}]})
+        path = Path(self.out) / export_plan(plan, "api-python")[0]
+        path.write_text(export_plan(plan, "api-python")[1], encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "TB_APPROVE_RISKY"}
+        r = subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, env=env, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("RISKY step", r.stderr)
+        self.assertIn("It was not run", r.stderr)
+
+    @unittest.skipUnless(BROWSER, "Playwright with Chromium is not installed")
+    def test_playwright_export_passes_and_finds_the_bug(self):
+        good = self.run_export("web-demo-cart.json", "playwright-python")
+        self.assertEqual(good.returncode, 0, good.stderr[-800:])
+        bug = self.run_export("web-demo-broken-mug.json", "playwright-python")
+        self.assertNotEqual(bug.returncode, 0)
+        self.assertIn("testid=cart-count did not show", bug.stderr)
+
+    @unittest.skipUnless(CHROME, "Selenium with Chrome is not available")
+    def test_selenium_export_passes(self):
+        good = self.run_export("web-demo-cart.json", "selenium-python", TB_BROWSER="chrome",
+                               **({"TB_GRID": os.environ["TB_TEST_GRID"]} if os.environ.get("TB_TEST_GRID") else {}))
+        self.assertEqual(good.returncode, 0, good.stderr[-800:])
+
+
+class ParallelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from testbuddy.demo_site import start
+        cls.server, cls.url = start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        self.out = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def test_parallel_run_gives_the_same_results(self):
+        junit = Path(self.out) / "junit.xml"
+        copy = Path(self.out) / "copy-of-cart.json"                  # the same plan (same name) twice
+        shutil.copy(EXAMPLES / "api-demo-cart.json", copy)
+        runs = Path(self.out) / "runs"
+        args = ["run", str(EXAMPLES / "api-demo-cart.json"), str(EXAMPLES / "api-demo-quantity-bug.json"),
+                str(copy), "--server", self.url, "--out", str(runs), "--junit", str(junit), "--no-open"]
+        os.environ["TB_WEB_PASSWORD"] = "buddy123"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                code = main(args + ["--parallel", "3"])
+        finally:
+            del os.environ["TB_WEB_PASSWORD"]
+        self.assertEqual(code, 1)                                    # the lamps bug fails
+        out = text.getvalue()
+        self.assertIn("Running up to 3 tests at the same time", out)
+        self.assertIn("2 of 3 tests passed.", out)
+        xml = junit.read_text(encoding="utf-8")
+        self.assertEqual(xml.count("<testcase"), 3)
+        folders = [p for p in runs.iterdir() if p.is_dir()]
+        self.assertEqual(len(folders), 3)                            # the same plan twice: two folders
+        for f in folders:
+            self.assertTrue((f / "results.json").is_file())
+
+    def test_same_plan_same_second_gets_its_own_folder(self):
+        from testbuddy.drivers.fake import FakeDriver
+        from testbuddy.runner import run_plan
+        plan = plan_from_dict({"name": "same", "app": {"package": "x"}, "steps": [{"action": "check", "target": "id=a"}]})
+        screen = {"start": "s", "screens": {"s": {"elements": [{"id": "a", "text": "A"}]}}}
+        folders = {run_plan(plan, FakeDriver(screen), out_root=self.out, timeout=1).folder for _ in range(3)}
+        self.assertEqual(len(folders), 3)
+
+    def test_parallel_is_limited(self):
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            main(["run", str(EXAMPLES / "api-demo-cart.json"), "--server", self.url, "--out", self.out,
+                  "--parallel", "50", "--no-open"])
+        self.assertIn("Running up to 8 tests", text.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

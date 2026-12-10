@@ -22,13 +22,31 @@ jobs:
       - name: Install
         run: |
           pip install -e "engine[visual,web,selenium,claude]" -e "web/backend[test]"
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chromium firefox
+      - name: Start a Selenium Grid (for the Grid tests)
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/selenium-server.jar"             https://github.com/SeleniumHQ/selenium/releases/download/selenium-4.54.0/selenium-server-4.54.0.jar
+          nohup java -jar "$RUNNER_TEMP/selenium-server.jar" standalone --port 4444 --host 127.0.0.1             > "$RUNNER_TEMP/grid.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:4444/status | grep -q '"ready": true' && break; sleep 1; done
       - name: Engine tests
         working-directory: engine
+        env:
+          TB_TEST_GRID: http://127.0.0.1:4444
         run: python -m unittest discover -s tests -v
       - name: Web app tests
         working-directory: web/backend
         run: python -m unittest discover -s tests -v
+      - name: Exported Java code compiles
+        working-directory: engine
+        run: |
+          mkdir -p tests/java-export/src/test/java
+          for f in examples/*.json; do
+            for fmt in selenium-java appium-java; do
+              python -m testbuddy export "$f" --to $fmt --out tests/java-export/src/test/java || true
+            done
+          done
+          ls tests/java-export/src/test/java
+          cd tests/java-export && mvn -q -B test-compile
 
   demo-plans:
     runs-on: ubuntu-latest
@@ -51,7 +69,7 @@ jobs:
         working-directory: engine
         env:
           TB_WEB_PASSWORD: buddy123        # the demo shop's public dummy password; use a secret for a real app
-        run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --junit results/junit.xml
+        run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --parallel 2 --junit results/junit.xml
       - name: Keep the reports
         if: always()
         uses: actions/upload-artifact@v4
