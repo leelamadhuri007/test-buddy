@@ -41,6 +41,7 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
     java = shutil.which("java")
     out.append({"name": "Java", "ok": bool(java), "detail": java or "not found (needed by Appium's Android driver)"})
     out.append(web_check())
+    out.append(selenium_check())
     key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     out.append({"name": "Claude API key", "ok": True if key else None,
                 "detail": "set" if key else "not set (only needed for the AI agent)"})
@@ -64,6 +65,32 @@ def web_check() -> dict:
         pass
     return {"name": name, "ok": None, "detail": "browser not installed (only needed for website tests): "
                                                 "python -m playwright install chromium"}
+
+
+def selenium_check() -> dict:
+    """Website testing with Selenium: the package and an installed Chrome or Edge. Optional."""
+    name = "Website testing (Selenium)"
+    try:
+        import selenium
+    except ImportError:
+        return {"name": name, "ok": None, "detail": "not installed (optional; only if you want Selenium instead of "
+                                                    "Playwright): pip install selenium"}
+    found = [b for b, paths in _BROWSER_PATHS.items() if any(os.path.isfile(os.path.expandvars(p)) for p in paths)]
+    if found:
+        return {"name": name, "ok": True, "detail": f"Selenium {selenium.__version__} with {' and '.join(found)}"}
+    return {"name": name, "ok": None, "detail": f"Selenium {selenium.__version__} is installed, but no Chrome or "
+                                                "Edge was found on this computer"}
+
+
+_BROWSER_PATHS = {
+    "Chrome": [r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+               r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+               r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+               "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+    "Edge": [r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+             r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+             "/usr/bin/microsoft-edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+}
 
 
 def ready(results: list[dict]) -> bool:

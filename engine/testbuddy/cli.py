@@ -43,7 +43,7 @@ def cmd_run(a) -> int:
         print(f"App file not found: {app_path}")
         return 3
     driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app_path, viewport=a.viewport,
-                        headless=not a.headed)
+                        headless=not a.headed, web_engine=a.engine, browser=a.browser)
     print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
 
     def show(res):
@@ -115,6 +115,10 @@ def main(argv=None) -> int:
     r.add_argument("--no-open", action="store_true", help="do not open the report in the browser")
     r.add_argument("--viewport", default="1280x800", help="websites: browser window size")
     r.add_argument("--headed", action="store_true", help="websites: show the browser window while testing")
+    r.add_argument("--engine", choices=("playwright", "selenium"), default="playwright",
+                   help="websites: Playwright (default) or Selenium")
+    r.add_argument("--browser", choices=("chrome", "edge"), default="chrome",
+                   help="websites with --engine selenium: the installed browser to use")
     c = sub.add_parser("check", help="check a plan without running it")
     c.add_argument("plan")
     d = sub.add_parser("doctor", help="check this computer is ready")

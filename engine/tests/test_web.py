@@ -6,13 +6,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from testbuddy.doctor import web_check
+from testbuddy.doctor import selenium_check, web_check
 from testbuddy.locators import LocatorError, android_strategy, parse_locator
 from testbuddy.plan import PlanError, plan_from_dict
 from testbuddy.screen import best_locator, parse
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 BROWSER = web_check()["ok"] is True
+SELENIUM = selenium_check()
+SELENIUM_BROWSERS = SELENIUM["detail"] if SELENIUM["ok"] else ""
 
 
 def web_plan(steps, url="http://127.0.0.1:1/demo-shop/"):
@@ -61,6 +63,12 @@ class WebPlanTests(unittest.TestCase):
 
 @unittest.skipUnless(BROWSER, "Playwright with Chromium is not installed")
 class WebRunTests(unittest.TestCase):
+    engine, browser = "playwright", "chrome"
+
+    def make_driver(self, plan):
+        from testbuddy.drivers import driver_for
+        return driver_for(plan, web_engine=self.engine, browser=self.browser)
+
     @classmethod
     def setUpClass(cls):
         from testbuddy.demo_site import start
@@ -77,20 +85,18 @@ class WebRunTests(unittest.TestCase):
         shutil.rmtree(self.out, ignore_errors=True)
 
     def run_steps(self, steps, timeout=3):
-        from testbuddy.drivers import driver_for
         from testbuddy.runner import run_plan
         plan = web_plan(steps, self.url)
-        return run_plan(plan, driver_for(plan), out_root=self.out, timeout=timeout, approve=lambda s, why: False)
+        return run_plan(plan, self.make_driver(plan), out_root=self.out, timeout=timeout, approve=lambda s, why: False)
 
     def test_demo_cart_plan_passes(self):
-        from testbuddy.drivers import driver_for
         from testbuddy.plan import load_plan
         from testbuddy.runner import run_plan
         plan = load_plan(EXAMPLES / "web-demo-cart.json")
         plan.url = self.url
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
         try:
-            r = run_plan(plan, driver_for(plan), out_root=self.out, timeout=5)
+            r = run_plan(plan, self.make_driver(plan), out_root=self.out, timeout=5)
         finally:
             del os.environ["TB_WEB_PASSWORD"]
         self.assertEqual(r.status, "PASSED", r.message)
@@ -124,9 +130,8 @@ class WebRunTests(unittest.TestCase):
         self.assertIn("id=add-to-cart", fixes)
 
     def test_open_press_back_and_password_never_read(self):
-        from testbuddy.drivers.web import WebDriver
         from testbuddy.locators import parse_locator as L
-        d = WebDriver(self.url)
+        d = self.make_driver(web_plan([{"action": "back"}], self.url))
         try:
             d.start()
             d.open("#/login")
@@ -143,13 +148,39 @@ class WebRunTests(unittest.TestCase):
             d.stop()
 
     def test_missing_website_is_environment_problem(self):
-        from testbuddy.drivers import driver_for
         from testbuddy.runner import run_plan
         plan = web_plan([{"action": "back"}], "http://127.0.0.1:9/nothing/")
-        r = run_plan(plan, driver_for(plan), out_root=self.out, timeout=1)
+        r = run_plan(plan, self.make_driver(plan), out_root=self.out, timeout=1)
         self.assertEqual(r.status, "ERROR")
         self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
         self.assertIn("website", r.diagnosis["title"])
+
+
+@unittest.skipUnless("Chrome" in SELENIUM_BROWSERS, "Selenium with Chrome is not available")
+class SeleniumChromeRunTests(WebRunTests):
+    engine, browser = "selenium", "chrome"
+
+
+@unittest.skipUnless("Edge" in SELENIUM_BROWSERS, "Selenium with Edge is not available")
+class SeleniumEdgeRunTests(WebRunTests):
+    engine, browser = "selenium", "edge"
+
+
+class SeleniumHelperTests(unittest.TestCase):
+    def test_xpath_text_with_quotes(self):
+        from testbuddy.drivers.selenium_web import _xpath_literal
+        self.assertEqual(_xpath_literal("Bob's"), "\"Bob's\"")
+        self.assertEqual(_xpath_literal("a'b\"c"), "concat('a', \"'\", 'b\"c')")
+
+    def test_engine_choice(self):
+        from testbuddy.drivers import driver_for
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        from testbuddy.drivers.web import WebDriver
+        plan = web_plan([{"action": "back"}])
+        self.assertIsInstance(driver_for(plan), WebDriver)
+        d = driver_for(plan, web_engine="selenium", browser="edge")
+        self.assertIsInstance(d, SeleniumWebDriver)
+        self.assertEqual(d.browser_name, "edge")
 
 
 if __name__ == "__main__":

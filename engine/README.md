@@ -76,6 +76,13 @@ back, scroll_to, wait), plus `open` (go to an address or path) and `press` (a ke
 `testid=` (data-testid) and `css=`; `desc=` finds aria-label, placeholder, title or image alt text.
 `drivers/web.py` uses Playwright with Chromium in the background (headless; `--headed` shows the window).
 
+**Selenium instead of Playwright** (for example on a work laptop where Selenium is already used, or where the
+Playwright browser cannot be downloaded): `pip install -e engine[selenium]`, then add
+`--engine selenium --browser chrome` (or `edge`) to `run`. `drivers/selenium_web.py` uses the Chrome or Edge
+installed on the computer; Selenium Manager finds or fetches the matching driver. Plans, locators, the recorder,
+website errors, healing and visual comparison work the same; screenshots match Playwright's (same 1280x800 page
+area), so a baseline taken with one engine can be compared with the other.
+
 JavaScript errors and server errors (HTTP 5xx) during a step are recorded with the step; the bug detective treats
 them like an app crash on a phone (likely app bug), and the bug report lists them.
 
@@ -103,13 +110,14 @@ python -m unittest discover -s tests -v
 
 48 tests. 36 on a fake device (no emulator needed): passing runs, wrong text, missing elements, risky steps
 blocked and approved, secrets never saved, device errors, Back, the report, the screen reader and locators, healing,
-every diagnosis category, the bug report and visual comparison. 12 for websites, 6 of them in a real headless
-browser against the demo website (skipped when Playwright is not installed): a passing plan, a JavaScript error, a
-server error, a healing suggestion, a password never read back, and an unreachable website.
+every diagnosis category, the bug report and visual comparison. 26 for websites: the same 6 real-browser checks against the
+demo website (a passing plan, a JavaScript error, a server error, a healing suggestion, a password never read back,
+an unreachable website) run three times, with Playwright, Selenium + Chrome and Selenium + Edge; each set is
+skipped when that browser setup is not installed.
 
 ## Status
 
-Tested: the 48 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
-crash, healing and visual comparison; websites in Chromium against the demo website (see web/README.md).
-Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, other browsers (Firefox,
-Safari), real-world websites beyond the demo.
+Tested: the 62 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website (see web/README.md).
+Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, Firefox and Safari, real-world
+websites beyond the demo.
