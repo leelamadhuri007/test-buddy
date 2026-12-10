@@ -62,14 +62,17 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Dashboard | Number of plans and runs, pass rate of the last 20 runs, recent runs with the reason for each result |
 | AI agent | Optional. Describe a test in words, choose website, API or Android app; the AI writes a plan that has passed the plan check, with its guesses, questions and risky steps listed. **Save and open in editor** or **Save and run** (nothing is saved or run before you click). A **GitHub Copilot Chat (copy and paste)** tab works with no setup at all: get the prompt, Copy, paste Copilot's answer back, and it is checked the same way (a wrong answer gives a ready-made fix prompt). Shows which provider is used, a loud **MOCK — NOT AI** badge for the mock, and tokens used. Without a provider it explains the setup (Ollama is free). See engine/README.md |
 | Record a test | The live phone screen, or a website, in the browser. Click to tap, type and check; every action becomes a step with a robust locator. For an **API**: send requests, see the answer, and click **Check** or **Save** next to any value. No AI, no code |
-| Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
-| Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
+| Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Tick plans and **Run selected**, or **Run all**: website and API tests run side by side (see settings), app tests wait for the device. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
+| Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving. **Export as code**: download the saved plan as a Playwright, Selenium, Appium or Python API test (viewers may export too) |
 | Run | Live progress, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. **Share**: Create Jira issue / Send to Slack, each after you confirm. Passed runs can become the **visual baseline**; later runs show which screens look different |
-| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, AI provider) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge). Whether Jira and Slack are set up, how to set them up, and a Slack test message |
+| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, AI provider) and settings: app file, device, Appium address, wait time, whether website tests run with Playwright (Chromium or Firefox) or Selenium (Chrome, Edge or Firefox), an optional Selenium Grid address, and how many website and API tests run at the same time (1 to 8, default 2). Whether Jira and Slack are set up, how to set them up, and a Slack test message |
 
 ## Rules
 
-- One device user at a time: a run or a recording. Starting another shows "The device is busy".
+- One device user at a time: a run or a recording. Starting another shows "The device is busy". **Run selected**
+  and **Run all** queue app tests for the device instead ("Waiting for the device...").
+- Website and API tests do not need the device: up to the "at the same time" setting run together, the rest show
+  "Waiting for a free place" until one finishes.
 - The recorder asks before a risky tap, only accepts `env:NAME` in password fields, never reads password text, and
   closes itself after 15 minutes without use.
 - Fixes are only suggested. A person presses **Use this**; a test is never changed silently, because a renamed
@@ -96,6 +99,12 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
 ## Status
+
+Stage 8, in the browser (Selenium on a local Selenium Grid, 3 at a time): **Run all** started 4 demo plans; both
+API plans finished while the website ones were starting; results correct (2 passed, the 2 deliberate bugs found);
+settings for engine, browser, Grid and "at the same time" saved; **Export as code** downloaded a Playwright file.
+98 web app tests now (Stage 8 added 9: the limit and queue, device runs kept apart, Run all checks every plan
+first, export and its permissions, settings checks).
 
 Tested: 67 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
 - Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the

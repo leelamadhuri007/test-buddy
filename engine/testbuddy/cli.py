@@ -8,6 +8,12 @@
     python -m testbuddy run plans/ --server https://staging.example.com --junit results.xml --summary summary.md
                                                     run every plan in a folder (or files, or plans/web-*.json)
                                                     [--slack] [--jira]   send a summary / file app bugs (only when given)
+    python -m testbuddy run plans/ --parallel 4      website and API tests 4 at a time (app tests: one at a time)
+    python -m testbuddy run plan.json --browser firefox            websites in Firefox (Playwright's own Firefox)
+    python -m testbuddy run plan.json --engine selenium --grid http://127.0.0.1:4444 --browser firefox
+                                                    the browser runs on a Selenium Grid
+    python -m testbuddy export plan.json --to playwright-python [--out test_plan.py]
+                                                    the plan as code (see export.py for the formats)
     python -m testbuddy notify runs/<run folder> --slack --jira     send an earlier run, after looking at it
     python -m testbuddy notify --status             is Slack / Jira set up? (never shows keys)
     python -m testbuddy ai status                   which AI provider is set up (optional; never shows keys)
@@ -24,7 +30,9 @@ import argparse
 import os
 import sys
 import json
+import threading
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .doctor import checks, ready
@@ -33,6 +41,7 @@ from .plan import PlanError, Step, load_plan
 from .report import write_report
 from .runner import BLOCKED, ERROR, FAILED, PASSED, run_plan
 
+MAX_PARALLEL = 8
 MARK = {PASSED: "PASS", FAILED: "FAIL", BLOCKED: "BLOCK", "SKIPPED": "skip", ERROR: "ERROR"}
 
 
@@ -80,40 +89,78 @@ def cmd_run(a) -> int:
         print("No plans found: give plan files, a folder of plans, or a pattern like plans/*.json")
         return 3
     in_ci = bool(os.environ.get("CI"))
-    entries = []
-    for path in files:
+    parallel = max(1, min(int(getattr(a, "parallel", 1) or 1), MAX_PARALLEL))
+    entries: list[dict | None] = [None] * len(files)
+    device_jobs, other_jobs = [], []
+    for i, path in enumerate(files):
         try:
             plan = load_plan(path)
         except PlanError as e:
             print(f"{path}: {e}")
-            entries.append({"file": str(path), "name": path.stem, "result": None, "error": str(e)})
+            entries[i] = {"file": str(path), "name": path.stem, "result": None, "error": str(e)}
             continue
         if a.server and plan.platform in ("web", "api"):
             plan.url = with_server(plan.url, a.server)
         app_path = a.app or plan.app_path
         if app_path and not os.path.isfile(app_path):
             print(f"{path}: app file not found: {app_path}")
-            entries.append({"file": str(path), "name": plan.name, "result": None,
-                            "error": f"App file not found: {app_path}"})
+            entries[i] = {"file": str(path), "name": plan.name, "result": None,
+                          "error": f"App file not found: {app_path}"}
             continue
+        (other_jobs if plan.platform in ("web", "api") else device_jobs).append((i, path, plan, app_path))
+
+    printing = threading.Lock()
+
+    def run_one(i, path, plan, app_path) -> None:
+        lines = []                       # in parallel, each test's lines are printed together when it ends
+        say = print if parallel == 1 else lines.append
         driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app_path, viewport=a.viewport,
-                            headless=not a.headed, web_engine=a.engine, browser=a.browser)
-        print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
+                            headless=not a.headed, web_engine=a.engine, browser=a.browser, grid=a.grid)
+        if parallel == 1:
+            print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
+        else:
+            with printing:
+                print(f"Started '{plan.name}' ({len(plan.steps)} steps)")
 
         def show(res):
-            line = f"  [{MARK.get(res.status, res.status):>5}] {res.number:>2}. {res.summary}"
+            say(f"  [{MARK.get(res.status, res.status):>5}] {res.number:>2}. {res.summary}")
             if res.status == FAILED:
-                line += f"\n          {res.message}"
-            print(line)
-        result = run_plan(plan, driver, out_root=a.out, timeout=a.timeout, approve=ask_approval, on_step=show)
+                say(f"          {res.message}")
+
+        def approve(step, reason):
+            with printing:                   # one question at a time
+                return ask_approval(step, reason)
+        result = run_plan(plan, driver, out_root=a.out, timeout=a.timeout, approve=approve, on_step=show)
         report = write_report(result)
-        print(f"Result: {result.status} - {result.message}")
+        say(f"Result: {result.status} - {result.message}")
         if result.diagnosis.get("title"):
-            print(f"Why:    {result.diagnosis.get('label')}: {result.diagnosis['title']}")
-        print(f"Report: {report.resolve()}\n")
-        entries.append({"file": str(path), "name": plan.name, "result": result})
+            say(f"Why:    {result.diagnosis.get('label')}: {result.diagnosis['title']}")
+        say(f"Report: {report.resolve()}")
+        say("")
+        if lines:
+            with printing:
+                print(f"Finished '{plan.name}':")
+                for line in lines:
+                    print(line)
+        entries[i] = {"file": str(path), "name": plan.name, "result": result}
         if len(files) == 1 and not a.no_open and not in_ci:
             webbrowser.open(report.resolve().as_uri())
+
+    def run_device_plans() -> None:      # one phone or emulator: its plans always run one after another
+        for job in device_jobs:
+            run_one(*job)
+
+    if parallel == 1:
+        for job in sorted(device_jobs + other_jobs):
+            run_one(*job)
+    else:
+        print(f"Running up to {parallel} tests at the same time (app tests still one at a time on the device).")
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            futures = ([pool.submit(run_device_plans)] if device_jobs else []) + [
+                pool.submit(run_one, *job) for job in other_jobs]
+            for f in futures:
+                f.result()
+    entries = [e for e in entries if e is not None]
     if len(entries) > 1:
         passed = sum(1 for e in entries if e.get("result") and e["result"].status == PASSED)
         print(f"{passed} of {len(entries)} tests passed.")
@@ -261,6 +308,30 @@ def cmd_ai(a) -> int:
     return 0
 
 
+def cmd_export(a) -> int:
+    from .export import FORMATS, ExportError, export_plan, formats_for
+    try:
+        plan = load_plan(a.plan)
+    except PlanError as e:
+        print(f"{a.plan}: {e}")
+        return 3
+    fmt = a.to or (formats_for(plan.platform)[0]["id"])
+    try:
+        name, code = export_plan(plan, fmt)
+    except ExportError as e:
+        print(e)
+        return 3
+    out = Path(a.out) if a.out else Path(name)
+    if out.is_dir():
+        out = out / name
+    if out.exists() and not a.force:
+        print(f"{out} already exists. Choose another --out, or add --force to replace it.")
+        return 3
+    out.write_text(code, encoding="utf-8")
+    print(f"Wrote {out} ({FORMATS[fmt]['label']}). Read the comment at the top for how to run it.")
+    return 0
+
+
 def cmd_doctor(a) -> int:
     results = checks(a.appium)
     print("Test Buddy doctor")
@@ -315,8 +386,13 @@ def main(argv=None) -> int:
     r.add_argument("--headed", action="store_true", help="websites: show the browser window while testing")
     r.add_argument("--engine", choices=("playwright", "selenium"), default="playwright",
                    help="websites: Playwright (default) or Selenium")
-    r.add_argument("--browser", choices=("chrome", "edge"), default="chrome",
-                   help="websites with --engine selenium: the installed browser to use")
+    r.add_argument("--browser", choices=("chrome", "edge", "firefox"), default="chrome",
+                   help="websites: the browser. Playwright: chrome (its Chromium) or firefox; Selenium: the "
+                        "installed chrome, edge or firefox")
+    r.add_argument("--grid", default="", help="websites with --engine selenium: run the browser on this Selenium "
+                                              "Grid, e.g. http://127.0.0.1:4444")
+    r.add_argument("--parallel", type=int, default=1, help=f"run up to this many website/API tests at the same "
+                                                           f"time (1-{MAX_PARALLEL}); app tests stay one at a time")
     c = sub.add_parser("check", help="check a plan without running it")
     c.add_argument("plan")
     d = sub.add_parser("doctor", help="check this computer is ready")
@@ -336,10 +412,16 @@ def main(argv=None) -> int:
     ai_p.add_argument("--package", default="", help="Android: the app package")
     ai_p.add_argument("--app", default="", help="Android: the app file (.apk)")
     ai_p.add_argument("--out", default="", help="save the plan here (it is never run by this command)")
+    x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium or Python API test)")
+    x.add_argument("plan")
+    x.add_argument("--to", default="", help="playwright-python, selenium-python, selenium-java, appium-java, "
+                                            "appium-python or api-python (default: the first that fits the plan)")
+    x.add_argument("--out", default="", help="file or folder to write (default: a name from the plan, here)")
+    x.add_argument("--force", action="store_true", help="replace the file if it exists")
     s = sub.add_parser("demo-site", help="serve the Buddy Shop demo website")
     s.add_argument("--port", type=int, default=8765)
     from .envfile import load_env
     load_env()
     a = p.parse_args(argv)
-    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site,
+    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site, "export": cmd_export,
             "notify": cmd_notify, "ai": cmd_ai}[a.cmd](a)

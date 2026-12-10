@@ -39,6 +39,10 @@ class Approval(BaseModel):
     approve: bool
 
 
+class RunMany(BaseModel):
+    plan_ids: list[int] = Field(..., min_length=1, max_length=200)
+
+
 class Fix(BaseModel):
     step: int
     target: str | None = None
@@ -115,7 +119,9 @@ class Settings(BaseModel):
     app_path: str | None = None
     timeout: float | None = Field(None, gt=0, le=120)
     web_engine: Literal["playwright", "selenium"] | None = None      # how website tests drive the browser
-    web_browser: Literal["chrome", "edge"] | None = None             # Selenium: the installed browser
+    web_browser: Literal["chrome", "edge", "firefox"] | None = None  # Playwright: chrome = its Chromium
+    selenium_grid: str | None = Field(None, max_length=500)          # Selenium: run browsers on this Grid
+    parallel_runs: int | None = Field(None, ge=1, le=8)              # website and API tests at the same time
 
 
 def make_driver(plan: Plan, settings: dict):
@@ -123,7 +129,8 @@ def make_driver(plan: Plan, settings: dict):
     if plan.platform == "web":
         return driver_for(plan, viewport=settings.get("viewport") or "1280x800",
                           web_engine=settings.get("web_engine") or "playwright",
-                          browser=settings.get("web_browser") or "chrome")
+                          browser=settings.get("web_browser") or "chrome",
+                          grid=settings.get("selenium_grid") or "")
     app_path = plan.app_path or settings.get("app_path", "")
     if app_path and not os.path.isfile(app_path):
         raise FileNotFoundError(f"App file not found: {app_path} (Settings > App file)")
@@ -171,7 +178,8 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/status")
     def status():
-        return {"version": "0.5.0", "busy": manager.busy(), "recording": recorder.active,
+        return {"version": "0.8.0", "busy": manager.busy(), "recording": recorder.active,
+                "running": manager.running(), "parallel_runs": manager.limit(),
                 "ai_connected": ai.status()["configured"], "ai_available": True}
 
     # ---------------------------------------------------------------- AI (optional)
@@ -232,6 +240,11 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         values = {k: v for k, v in body.model_dump().items() if v is not None}
         if values.get("app_path") and not os.path.isfile(values["app_path"]):
             raise HTTPException(422, {"errors": [f"App file not found: {values['app_path']}"]})
+        if "selenium_grid" in values:
+            values["selenium_grid"] = values["selenium_grid"].strip()
+            if values["selenium_grid"] and not values["selenium_grid"].startswith(("http://", "https://")):
+                raise HTTPException(422, {"errors": ["Selenium Grid: an address like http://127.0.0.1:4444 "
+                                                     "(or empty to use the browsers on this computer)."]})
         audit(db, "settings.change", "", ", ".join(f"{k}={v}" for k, v in values.items()))
         return db.save_settings(values)
 
@@ -316,6 +329,40 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             raise HTTPException(409, str(e)) from None
         audit(db, "run.start", f"run {run_id}", p["name"])
         return {"run_id": run_id}
+
+    @app.get("/api/export-formats")
+    def export_formats(platform: str = "web"):
+        from testbuddy.export import formats_for
+        return formats_for(platform)
+
+    @app.get("/api/plans/{plan_id}/export")
+    def export_route(plan_id: int, to: str):
+        """The plan as code, downloaded as a file (nothing is run)."""
+        from testbuddy.export import ExportError, export_plan
+        p = _plan_or_404(plan_id)
+        try:
+            name, code = export_plan(plan_from_dict(p["plan"]), to)
+        except (ExportError, PlanError) as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        audit(db, "plan.export", f"plan {plan_id}", to)
+        return PlainTextResponse(code, media_type="text/plain; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.post("/api/plans/run-many", status_code=202)
+    def run_many(body: RunMany):
+        """Start several plans: website and API plans run side by side (up to the setting), app plans one after
+        another on the device. Nothing is refused for being busy: runs wait in the queue."""
+        plans = []
+        for pid in dict.fromkeys(body.plan_ids):
+            p = _plan_or_404(pid)
+            check_plan(p["plan"])
+            plans.append(p)
+        started = []
+        for p in plans:
+            run_id = manager.start(p["plan"], p["id"], p["project_id"], me()["username"], queue=True)
+            audit(db, "run.start", f"run {run_id}", p["name"])
+            started.append({"plan_id": p["id"], "run_id": run_id})
+        return {"runs": started, "parallel_runs": manager.limit()}
 
     # ---------------------------------------------------------------- runs
 

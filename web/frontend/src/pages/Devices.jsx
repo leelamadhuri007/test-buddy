@@ -23,7 +23,7 @@ export default function Devices() {
   const save = async () => {
     setErrors([]); setError(null); setSaved(false)
     try {
-      const body = { ...settings, timeout: Number(settings.timeout) }
+      const body = { ...settings, timeout: Number(settings.timeout), parallel_runs: Number(settings.parallel_runs || 2) }
       setSettings(await api.put('/api/settings', body)); setSaved(true)
     } catch (e) { if (e.errors) setErrors(e.errors); else setError(e) }
   }
@@ -80,20 +80,33 @@ export default function Devices() {
               <select className="input mt-1" value={settings.web_engine}
                 onChange={(e) => { setSettings({ ...settings, web_engine: e.target.value }); setSaved(false) }}>
                 <option value="playwright">Playwright (its own Chromium browser)</option>
-                <option value="selenium">Selenium (the Chrome or Edge on this computer)</option>
+                <option value="selenium">Selenium (Chrome, Edge or Firefox, here or on a Grid)</option>
               </select>
               <span className="mt-1 block text-xs font-normal muted">Same plans and results either way. Choose Selenium where Playwright cannot be installed.</span>
             </label>
-            {settings.web_engine === 'selenium' && (
-            <label className="block text-sm font-medium">Browser for Selenium
-              <select className="input mt-1" value={settings.web_browser}
+            <label className="block text-sm font-medium">Browser
+              <select className="input mt-1" value={settings.web_engine === 'playwright' && settings.web_browser === 'edge' ? 'chrome' : settings.web_browser}
                 onChange={(e) => { setSettings({ ...settings, web_browser: e.target.value }); setSaved(false) }}>
-                <option value="chrome">Google Chrome</option>
-                <option value="edge">Microsoft Edge</option>
+                {settings.web_engine === 'selenium' ? <>
+                  <option value="chrome">Google Chrome</option>
+                  <option value="edge">Microsoft Edge</option>
+                  <option value="firefox">Mozilla Firefox</option>
+                </> : <>
+                  <option value="chrome">Chromium (Playwright's own)</option>
+                  <option value="firefox">Firefox (Playwright's own)</option>
+                </>}
               </select>
-              <span className="mt-1 block text-xs font-normal muted">Must be installed on this computer. The matching driver is found or downloaded by Selenium the first time.</span>
+              <span className="mt-1 block text-xs font-normal muted">{settings.web_engine === 'selenium'
+                ? (settings.selenium_grid ? 'The Grid must offer this browser.' : 'Must be installed on this computer. The matching driver is found or downloaded by Selenium the first time.')
+                : <>Firefox needs a one-time download: <span className="mono">python -m playwright install firefox</span></>}</span>
             </label>
-            )}
+            {settings.web_engine === 'selenium' &&
+              field('selenium_grid', 'Selenium Grid (optional)', 'Run the browsers on a Selenium Grid instead of this computer. Empty = this computer.', 'http://127.0.0.1:4444')}
+            <label className="block text-sm font-medium">Website and API tests at the same time
+              <input className="input mt-1" type="number" min="1" max="8" value={settings.parallel_runs ?? 2}
+                onChange={(e) => { setSettings({ ...settings, parallel_runs: e.target.value }); setSaved(false) }} />
+              <span className="mt-1 block text-xs font-normal muted">1 to 8. More tests wait their turn. App tests always run one at a time on the device.</span>
+            </label>
             <div className="md:col-span-2 flex items-center gap-3">
               {admin ? <button className="btn-primary" onClick={save}>Save settings</button>
                 : <span className="text-sm muted">Only an admin can change settings.</span>}

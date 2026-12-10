@@ -70,9 +70,10 @@ def web_check() -> dict:
                                                     "pip install playwright  then  python -m playwright install chromium"}
     try:
         with sync_playwright() as p:
-            path = p.chromium.executable_path
+            path, fox = p.chromium.executable_path, p.firefox.executable_path
         if os.path.isfile(path):
-            return {"name": name, "ok": True, "detail": "Playwright with Chromium is ready"}
+            return {"name": name, "ok": True, "detail": "Playwright with Chromium" +
+                    (" and Firefox" if os.path.isfile(fox) else "") + " is ready"}
     except Exception:
         pass
     return {"name": name, "ok": None, "detail": "browser not installed (only needed for website tests): "
@@ -80,7 +81,7 @@ def web_check() -> dict:
 
 
 def selenium_check() -> dict:
-    """Website testing with Selenium: the package and an installed Chrome or Edge. Optional."""
+    """Website testing with Selenium: the package and an installed Chrome, Edge or Firefox. Optional."""
     name = "Website testing (Selenium)"
     try:
         import selenium
@@ -90,8 +91,8 @@ def selenium_check() -> dict:
     found = [b for b, paths in _BROWSER_PATHS.items() if any(os.path.isfile(os.path.expandvars(p)) for p in paths)]
     if found:
         return {"name": name, "ok": True, "detail": f"Selenium {selenium.__version__} with {' and '.join(found)}"}
-    return {"name": name, "ok": None, "detail": f"Selenium {selenium.__version__} is installed, but no Chrome or "
-                                                "Edge was found on this computer"}
+    return {"name": name, "ok": None, "detail": f"Selenium {selenium.__version__} is installed, but no Chrome, "
+                                                "Edge or Firefox was found on this computer"}
 
 
 _BROWSER_PATHS = {
@@ -102,6 +103,9 @@ _BROWSER_PATHS = {
     "Edge": [r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
              r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
              "/usr/bin/microsoft-edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+    "Firefox": [r"%ProgramFiles%\Mozilla Firefox\firefox.exe", r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+                r"%LOCALAPPDATA%\Mozilla Firefox\firefox.exe", "/usr/bin/firefox", "/snap/bin/firefox",
+                "/Applications/Firefox.app/Contents/MacOS/firefox"],
 }
 
 

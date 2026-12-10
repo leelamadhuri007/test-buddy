@@ -2,8 +2,12 @@
 laptop). Same actions and evidence as the Playwright driver (drivers/web.py), so plans, the recorder, healing, the
 bug detective and visual comparison work the same.
 
-Uses the Chrome or Edge installed on the computer; Selenium Manager (part of Selenium 4) finds or fetches the
-matching driver. Website errors (uncaught JavaScript errors, failed server responses) come from the browser's log.
+Uses the Chrome, Edge or Firefox installed on the computer; Selenium Manager (part of Selenium 4) finds or fetches
+the matching driver. With grid="http://host:4444" the browser runs on a Selenium Grid instead (any computer the
+Grid can reach), so nothing needs to be installed here.
+Website errors (uncaught JavaScript errors, failed server responses): Chrome and Edge report them in the
+browser's log (also on a Grid). Firefox has no such log, so a small script on each page records them instead
+(errors in the very first moments of loading a page can be missed there).
 Needs: pip install selenium
 """
 from __future__ import annotations
@@ -17,7 +21,24 @@ from ..locators import Locator
 from . import DriverError, ElementNotFound
 from .web import _SCREEN_JS
 
-BROWSERS = ("chrome", "edge")
+BROWSERS = ("chrome", "edge", "firefox")
+NAMES = {"chrome": "Chrome", "edge": "Edge", "firefox": "Firefox"}
+
+# Records JavaScript errors and failed (5xx) responses on the page, for browsers without a log (see above).
+_WATCH_JS = r"""
+if (!window.__tbWatch) {
+  window.__tbWatch = true; window.__tbErrors = []; window.__tbSeen = new Set();
+  window.addEventListener('error', e => window.__tbErrors.push('JavaScript error: ' + (e.message || e)));
+  window.addEventListener('unhandledrejection', e => window.__tbErrors.push('JavaScript error: ' +
+    ((e.reason && e.reason.message) || e.reason)));
+}
+const out = window.__tbErrors.splice(0);
+for (const r of performance.getEntriesByType('navigation').concat(performance.getEntriesByType('resource'))) {
+  const s = r.responseStatus || 0, key = r.name + '@' + r.startTime;
+  if (s >= 500 && !window.__tbSeen.has(key)) { window.__tbSeen.add(key); out.push('Server error ' + s + ' for ' + r.name); }
+}
+return out;
+"""
 
 # Key names as in plans (the same names Playwright uses) -> Selenium Keys attribute names
 _KEYS = {"enter": "ENTER", "tab": "TAB", "escape": "ESCAPE", "esc": "ESCAPE", "backspace": "BACKSPACE",
@@ -40,7 +61,8 @@ def _css_string(s: str) -> str:
 
 
 class SeleniumWebDriver:
-    def __init__(self, url: str, viewport: str = "1280x800", headless: bool = True, browser: str = "chrome"):
+    def __init__(self, url: str, viewport: str = "1280x800", headless: bool = True, browser: str = "chrome",
+                 grid: str = ""):
         self.url = url
         try:
             self.width, self.height = (int(x) for x in viewport.lower().split("x"))
@@ -48,6 +70,8 @@ class SeleniumWebDriver:
             self.width, self.height = 1280, 800
         self.headless = headless
         self.browser_name = browser.lower() if browser.lower() in BROWSERS else "chrome"
+        self.grid = (grid or "").strip().rstrip("/")
+        self._log = False                       # True: errors come from the browser log (local Chrome/Edge)
         self._d = None
         self._lock = threading.RLock()            # one WebDriver command at a time
         self._errors: list[str] = []
@@ -61,19 +85,31 @@ class SeleniumWebDriver:
         except ImportError:
             raise DriverError("Selenium is not installed: pip install selenium") from None
         with self._lock:
-            edge = self.browser_name == "edge"
-            opts = webdriver.EdgeOptions() if edge else webdriver.ChromeOptions()
-            if self.headless:
-                opts.add_argument("--headless=new")
-            opts.add_argument(f"--window-size={self.width},{self.height + 120}")
-            opts.set_capability("goog:loggingPrefs", {"browser": "ALL"})
+            name = self.browser_name
+            where = f" on the Selenium Grid at {self.grid}" if self.grid else " through Selenium"
+            if name == "firefox":
+                opts = webdriver.FirefoxOptions()
+                if self.headless:
+                    opts.add_argument("-headless")
+                opts.add_argument(f"--width={self.width}")
+                opts.add_argument(f"--height={self.height}")
+            else:
+                opts = webdriver.EdgeOptions() if name == "edge" else webdriver.ChromeOptions()
+                if self.headless:
+                    opts.add_argument("--headless=new")
+                opts.add_argument(f"--window-size={self.width},{self.height + 120}")
+                opts.set_capability("goog:loggingPrefs", {"browser": "ALL"})
+
             def launch():
-                return webdriver.Edge(options=opts) if edge else webdriver.Chrome(options=opts)
+                if self.grid:
+                    return webdriver.Remote(command_executor=self.grid, options=opts)
+                return {"chrome": webdriver.Chrome, "edge": webdriver.Edge, "firefox": webdriver.Firefox}[name](
+                    options=opts)
             try:
                 try:
                     self._d = launch()
                 except WebDriverException:
-                    if not sys.platform.startswith("linux"):
+                    if not sys.platform.startswith("linux") or self.grid or name == "firefox":
                         raise
                     # Linux CI machines and containers often cannot give the browser its sandbox or enough
                     # shared memory; try once more without them (only after the normal start failed).
@@ -81,13 +117,16 @@ class SeleniumWebDriver:
                     opts.add_argument("--disable-dev-shm-usage")
                     self._d = launch()
             except WebDriverException as e:
-                raise DriverError(f"Could not open the website {self.url}: could not start "
-                                  f"{'Edge' if edge else 'Chrome'} through Selenium "
-                                  f"({str(e).splitlines()[0][:200]})") from None
+                first = (str(e).splitlines() or [type(e).__name__])[0][:200]
+                raise DriverError(f"Could not open the website {self.url}: could not start {NAMES[name]}{where} "
+                                  f"({first})") from None
+            except Exception as e:                      # e.g. the Grid address cannot be reached
+                if not self.grid:
+                    raise
+                raise DriverError(f"Could not reach the Selenium Grid at {self.grid} ({type(e).__name__}: "
+                                  f"{str(e)[:150]}). Is it running?") from None
             try:
-                # The page area gets exactly the chosen size, so screenshots match Playwright's.
-                self._d.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
-                    "width": self.width, "height": self.height, "deviceScaleFactor": 1, "mobile": False})
+                self._size_page()
                 self._d.set_page_load_timeout(60)
                 self._d.get(self.url)
                 self._wait_loaded()
@@ -105,8 +144,8 @@ class SeleniumWebDriver:
                 raise DriverError(f"Could not open the website {self.url}: the browser stopped answering "
                                   f"({detail})") from None
             caps = self._d.capabilities
-            return {"platform": "Web", "browser": f"{'Edge' if edge else 'Chrome'} {caps.get('browserVersion', '')}"
-                                                  " (Selenium)",
+            return {"platform": "Web", "browser": f"{NAMES[name]} {caps.get('browserVersion', '')} (Selenium"
+                                                  f"{' Grid' if self.grid else ''})",
                     "screen": f"{self.width}x{self.height}", "url": self.url}
 
     def stop(self) -> None:
@@ -119,6 +158,23 @@ class SeleniumWebDriver:
                 self._d = None
 
     # ------------------------------------------------------------------ helpers
+
+    def _size_page(self) -> None:
+        """Give the page area exactly the chosen size, so screenshots match Playwright's."""
+        if self.browser_name != "firefox":      # Chrome and Edge, here or on a Grid: exact size, and their log
+            self._d.execute("executeCdpCommand", {"cmd": "Emulation.setDeviceMetricsOverride", "params": {
+                "width": self.width, "height": self.height, "deviceScaleFactor": 1, "mobile": False}})
+            self._log = True
+            return
+        for _ in range(4):                      # Firefox: size the window around the page
+            try:
+                w, h = self._d.execute_script("return [window.innerWidth, window.innerHeight]")
+                if (w, h) == (self.width, self.height):
+                    return
+                size = self._d.get_window_size()
+                self._d.set_window_size(size["width"] + self.width - w, size["height"] + self.height - h)
+            except Exception:
+                return
 
     def _wait_loaded(self, max_wait: float = 10) -> None:
         end = time.monotonic() + max_wait
@@ -136,7 +192,7 @@ class SeleniumWebDriver:
             href = self._d.execute_script("return location.href") or ""
         except Exception:
             href = ""
-        if href.startswith(("chrome-error://", "edge-error://")):
+        if href.startswith(("chrome-error://", "edge-error://", "about:neterror")):
             reason = ""
             try:
                 reason = self._d.execute_script(
@@ -147,8 +203,14 @@ class SeleniumWebDriver:
                               + (f" ({reason.strip()})" if reason.strip() else "") + ".")
 
     def _collect_errors(self) -> None:
+        if not self._log:
+            try:
+                self._errors.extend(str(x)[:300] for x in self._d.execute_script(_WATCH_JS) or [])
+            except Exception:
+                pass
+            return
         try:
-            entries = self._d.get_log("browser")
+            entries = self._d.execute("getLog", {"type": "browser"})["value"] or []
         except Exception:
             return
         for e in entries:
@@ -256,6 +318,7 @@ class SeleniumWebDriver:
         with self._lock:
             self._d.back()
             self._wait_loaded()
+            self._collect_errors()
 
     def hide_keyboard(self) -> None:
         pass                                                   # no on-screen keyboard in a desktop browser
@@ -269,6 +332,7 @@ class SeleniumWebDriver:
                 raise DriverError(f"Could not open {address}: {str(e).splitlines()[0][:200]}") from None
             self._wait_loaded()
             self._check_reached(address)
+            self._collect_errors()                     # Firefox and Grid: watch the new page too
 
     def press(self, key: str) -> None:
         from selenium.webdriver.common.action_chains import ActionChains

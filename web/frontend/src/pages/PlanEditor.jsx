@@ -61,6 +61,27 @@ function clean(plan) {
   }
 }
 
+// Download the saved plan as code (Playwright, Selenium, Appium or a Python API test).
+function ExportBox({ id, platform }) {
+  const [formats, setFormats] = useState([])
+  const [fmt, setFmt] = useState('')
+  useEffect(() => {
+    api.get(`/api/export-formats?platform=${platform || 'android'}`)
+      .then((f) => { setFormats(f); setFmt(f[0]?.id || '') }).catch(() => setFormats([]))
+  }, [platform])
+  if (!formats.length) return null
+  return (
+    <div className="card mb-4 flex flex-wrap items-center gap-3 text-sm">
+      <span className="font-semibold">Export as code</span>
+      <select className="input w-auto" aria-label="Code format" value={fmt} onChange={(e) => setFmt(e.target.value)}>
+        {formats.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+      </select>
+      <a className="btn-ghost" href={`/api/plans/${id}/export?to=${fmt}`} download>Download</a>
+      <span className="muted">The last saved version. Secrets stay in environment variables; risky steps only run with TB_APPROVE_RISKY=yes.</span>
+    </div>
+  )
+}
+
 export default function PlanEditor() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -129,6 +150,7 @@ export default function PlanEditor() {
       </>}>{id ? 'Edit plan' : 'New plan'}</PageTitle>
 
       <ErrorBox error={error} />
+      {id && <ExportBox id={id} platform={plan.platform} />}
       {errors.length > 0 && (
         <div role="alert" className="mb-4 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           <b>Please fix these before saving:</b>

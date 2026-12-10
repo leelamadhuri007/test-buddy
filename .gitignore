@@ -15,3 +15,6 @@ web/frontend/dist/
 web/data/
 *.egg-info/
 engine/results/
+# Java export check (CI writes and compiles these)
+engine/tests/java-export/src/
+engine/tests/java-export/target/

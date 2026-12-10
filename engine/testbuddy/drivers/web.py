@@ -5,6 +5,7 @@ Playwright's browser objects may only be used from the thread that created them,
 driver's own worker thread. That makes the driver safe to use from web requests and background runs.
 
 Website "crash" evidence: uncaught JavaScript errors and server errors (HTTP 5xx) are collected per step.
+Chromium by default; browser="firefox" uses Playwright's Firefox (python -m playwright install firefox).
 Needs: pip install playwright  and  python -m playwright install chromium
 """
 from __future__ import annotations
@@ -129,7 +130,10 @@ class WebDriver:
         except PwError as e:
             msg = str(e).splitlines()[0]
             if "Executable doesn't exist" in str(e):
-                msg = "the browser is not installed: run  python -m playwright install chromium"
+                msg = f"the browser is not installed: run  python -m playwright install {self.browser_name}"
+            elif "spawn" in msg:                       # e.g. Windows would not start the browser program
+                msg = (f"this computer would not start Playwright's {self.browser_name.capitalize()} ({msg}). "
+                       f"Use Chromium, or Selenium with an installed browser")
             raise DriverError(f"Could not open the website {self.url}: {msg}") from None
         return {"platform": "Web", "browser": f"{self.browser_name.capitalize()} {self._browser.version}",
                 "screen": f"{self.viewport['width']}x{self.viewport['height']}", "url": self.url}
