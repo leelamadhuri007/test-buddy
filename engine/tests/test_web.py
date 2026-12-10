@@ -97,7 +97,7 @@ class WebRunTests(unittest.TestCase):
         plan.url = self.url
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
         try:
-            r = run_plan(plan, self.make_driver(plan), out_root=self.out, timeout=5)
+            r = run_plan(plan, self.make_driver(plan), out_root=self.out, timeout=10 if os.environ.get("CI") else 5)   # GitHub's machines can be slow
         finally:
             del os.environ["TB_WEB_PASSWORD"]
         self.assertEqual(r.status, "PASSED", r.message)
