@@ -46,11 +46,25 @@ def fake_doctor(url):
     return [{"name": "Appium server", "ok": True, "detail": url}]
 
 
+ADMIN = {"username": "admin", "display_name": "Admin", "password": "blue kettle 7781"}
+
+
+def logged_in(app, username: str = "admin", password: str = "blue kettle 7781") -> TestClient:
+    """A client that sends the page header and is logged in (creating the first admin when needed)."""
+    c = TestClient(app, headers={"X-TestBuddy": "1"})
+    if c.get("/api/auth/state").json()["setup_needed"]:
+        r = c.post("/api/auth/setup", json=ADMIN)
+    else:
+        r = c.post("/api/auth/login", json={"username": username, "password": password})
+    assert r.status_code == 200, r.text
+    return c
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.app = create_app(self.tmp.name, driver_factory=lambda plan, s: FakeDriver(SHOP), doctor=fake_doctor)
-        self.c = TestClient(self.app)
+        self.c = logged_in(self.app)
 
     def tearDown(self):
         for t in self.app.state.manager.threads:
@@ -136,12 +150,16 @@ class ApiTests(unittest.TestCase):
         self.assertIn("demo-cart.json", names)
 
     def test_approval_when_not_waiting(self):
-        self.assertEqual(self.c.post("/api/runs/999/approval", json={"approve": True}).status_code, 409)
+        self.assertEqual(self.c.post("/api/runs/999/approval", json={"approve": True}).status_code, 404)
+        pid = self.c.post("/api/plans", json={"plan": GOOD}).json()["id"]
+        run_id = self.c.post(f"/api/plans/{pid}/run").json()["run_id"]
+        self.wait(run_id)
+        self.assertEqual(self.c.post(f"/api/runs/{run_id}/approval", json={"approve": True}).status_code, 409)
 
     def test_driver_problem_is_error(self):
         app = create_app(self.tmp.name + "/b", driver_factory=lambda p, s: FakeDriver(SHOP, fail_start=True),
                          doctor=fake_doctor)
-        c = TestClient(app)
+        c = logged_in(app)
         pid = c.post("/api/plans", json={"plan": GOOD}).json()["id"]
         run_id = c.post(f"/api/plans/{pid}/run").json()["run_id"]
         for t in app.state.manager.threads:
@@ -324,7 +342,7 @@ class RealBrowserTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         try:
             app = create_app(tmp.name, doctor=fake_doctor)
-            c = TestClient(app)
+            c = logged_in(app)
             plan = json.loads((EXAMPLES / "web-demo-broken-mug.json").read_text(encoding="utf-8"))
             plan["app"]["url"] = url
             pid = c.post("/api/plans", json={"plan": plan}).json()["id"]
@@ -376,7 +394,7 @@ class StageFiveTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.app = create_app(self.tmp.name, doctor=fake_doctor)
-        self.c = TestClient(self.app)
+        self.c = logged_in(self.app)
         os.environ["TB_TEST_API_PW"] = "buddy123"
 
     def tearDown(self):
@@ -505,7 +523,7 @@ class StageSixTests(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.c = TestClient(create_app(self.tmp.name, doctor=fake_doctor))
+        self.c = logged_in(create_app(self.tmp.name, doctor=fake_doctor))
         self.sent.clear()
         self.keys = ("TB_SLACK_WEBHOOK", "TB_JIRA_URL", "TB_JIRA_PROJECT", "TB_JIRA_TOKEN", "TB_JIRA_EMAIL")
         for k in self.keys:
@@ -588,7 +606,7 @@ class StageSixFiveTests(unittest.TestCase):
         self.provider = None
         self.app = create_app(self.tmp.name, driver_factory=lambda plan, s: FakeDriver(SHOP), doctor=fake_doctor,
                               ai_provider=lambda: self.provider or __import__("testbuddy.ai", fromlist=["x"]).get_provider())
-        self.c = TestClient(self.app)
+        self.c = logged_in(self.app)
 
     def tearDown(self):
         for _ in range(200):

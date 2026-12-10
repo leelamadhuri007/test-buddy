@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, fileUrl } from '../api.js'
+import { can, useSession } from '../session.jsx'
 import { Badge, ErrorBox, FINISHED, PageTitle, usePoll, when } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
 import { Baseline, Diagnosis, Share, Visual } from './RunExtras.jsx'
@@ -18,10 +19,11 @@ function ApprovalCard({ run, onDone }) {
       <p className="mt-1">The next step <b>“{run.approval.summary}”</b> {run.approval.reason}.</p>
       <p className="mt-1 text-sm muted">Approve only if this is a test environment and nothing real will be paid, sent or deleted. If nobody answers in 10 minutes, it is blocked.</p>
       <ErrorBox error={error} />
+      {!can(useSession().user, 'tester') ? <p className="mt-3 text-sm font-medium">A tester or admin must answer this.</p> :
       <div className="mt-3 flex gap-2">
         <button className="btn-danger" disabled={busy} onClick={() => answer(false)}>Block this step</button>
         <button className="btn-primary" disabled={busy} onClick={() => answer(true)}>Approve and run it</button>
-      </div>
+      </div>}
     </div>
   )
 }
@@ -82,6 +84,7 @@ export default function RunView() {
   const loadPlan = () => run?.plan_id && api.get(`/api/plans/${run.plan_id}`).then(setPlan).catch(() => setPlan(null))
   useEffect(() => { if (finished) loadPlan() }, [run?.id, finished])          // eslint-disable-line
 
+  const tester = can(useSession().user, 'tester')
   if (!run) return <ErrorBox error={loadError} />
   const live = !FINISHED.includes(run.status)
   const done = run.steps.filter((s) => s.status !== 'SKIPPED').length
@@ -92,7 +95,7 @@ export default function RunView() {
       <PageTitle actions={<>
         {run.folder && !live && <a className="btn-ghost" href={fileUrl(run.id, 'report.html')} target="_blank" rel="noreferrer">Open report</a>}
         {run.plan_id && !live && <Link className="btn-ghost" to={`/plans/${run.plan_id}`}>Edit plan</Link>}
-        {run.plan_id && !live && <button className="btn-primary" onClick={() => startRun(run.plan_id, navigate, setError)}>▶ Run again</button>}
+        {run.plan_id && !live && tester && <button className="btn-primary" onClick={() => startRun(run.plan_id, navigate, setError)}>▶ Run again</button>}
       </>}>{run.plan_name}</PageTitle>
       <ErrorBox error={error || loadError} />
 

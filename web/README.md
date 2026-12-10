@@ -3,8 +3,8 @@
 A web page around the [engine](../engine): create test plans in a form, press **Run**, watch the steps tick off live
 on the Android device, approve or block risky steps, and keep a history of every run with screenshots.
 
-It runs on your own computer only (`http://127.0.0.1:8765`). There is no login yet, so it is deliberately not
-reachable from other computers.
+It runs on your own computer only (`http://127.0.0.1:8765`). Everyone logs in; work is kept in projects. It is still
+not reachable from other computers: hosting it for a team (HTTPS, a server) comes in a later stage.
 
 ## One-time setup
 
@@ -32,6 +32,29 @@ Chrome or Edge already on the computer.
 
 The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 
+## Accounts, roles and projects
+
+- **First start:** the page asks you to create the first account. It is an admin. This only works on the computer
+  that runs Test Buddy, and only while there are no accounts.
+- **Roles:** *viewer* can look at plans, runs and reports. *tester* can also write, record and run tests, use the AI
+  agent, approve or block risky steps and share to Jira or Slack. *admin* can also manage people, projects and
+  settings. The server checks the role on every request; the page also hides buttons you cannot use.
+- **Projects:** plans and runs belong to a project; pick it at the top of the menu. People see only the projects they
+  are members of (admins see all). Something in another project answers "not found". Plans and runs made before
+  version 0.7 are in the **Default project**.
+- **People & projects** (admins): add people with a first password, change role, projects or password, switch an
+  account off (its sessions end at once), add, rename or delete empty projects, and the **activity log**: logins,
+  failed logins, plan changes, runs started (and by whom), approvals and blocks, Jira/Slack shares, settings and
+  account changes. Everyone can change their own password there (**My account**).
+- **Locked out?** After 5 wrong passwords an account waits 15 minutes. On the computer that runs Test Buddy:
+  `.venv\Scripts\python -m testbuddy_web --reset-password USERNAME` (from the repository folder; asks for the new
+  password twice, unlocks the account and ends its sessions).
+- **Security details:** passwords at least 10 characters, not common, not containing the username; stored only as a
+  salted scrypt hash. The session cookie is random, HttpOnly and SameSite=Strict, and only its SHA-256 is stored;
+  a session ends after 12 hours without use and after 7 days at most. Every change must carry a header that only the
+  Test Buddy page sends, so other websites cannot act in Test Buddy through your browser. No passwords or keys are
+  written to the activity log.
+
 ## Pages
 
 | Page | What it does |
@@ -56,7 +79,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
   10 minutes means blocked.
 - Secrets are never stored: `env:NAME` values are read from the computer when the step runs and shown as hidden.
 - Run files are only served from inside their run folder.
-- Data: `web/data/testbuddy.db` (SQLite) and `web/data/runs/` (reports, screenshots). Both are ignored by git.
+- Data: `web/data/testbuddy.db` (SQLite: plans, runs, settings, accounts, projects, activity log) and
+  `web/data/runs/` (reports, screenshots). Both are ignored by git; keep them private.
 
 ## For developers
 
@@ -99,6 +123,13 @@ Tested: 67 web app tests (fake device; one in a real browser). In the browser on
   QA-101 (one duplicate search, the issue, 2 attachments) and the run page then linked to it; **Send to Slack**
   sent the summary. Neither the demo password nor the Jira token was in anything sent. The confirm dialogs were
   answered automatically in the browser check (their text was checked). Not tested: a real Jira or Slack.
+- Stage 7 (accounts, roles, projects), on a copy of the existing database: the old 14 plans and 23 runs moved into
+  the Default project; the first-account page refused a short password, then created the admin; on **People &
+  projects** a project "Shop app" and a viewer in only that project were added (both in the activity log); logged in
+  as the viewer, the menu showed only Shop app, no AI agent or Record page and no add/run buttons; a Default-project
+  plan answered 404 and creating a plan 403. 22 automated tests cover the rest (login, lockout, sessions, cookie,
+  page header, roles, project isolation, reset command, audit). Not tested: use from another computer (not
+  possible yet by design), many people at the same time.
 - Stage 6.6 (GitHub Copilot Chat, copy and paste, with AI switched off): a description gave the prompt; a
   deliberately wrong answer (action “click”) was refused and the prompt box changed to the fix prompt; a corrected
   answer (typed by hand standing in for Copilot: this checks the screens, not Copilot) passed the check, showed
@@ -110,5 +141,5 @@ Tested: 67 web app tests (fake device; one in a real browser). In the browser on
   `{{env:TB_WEB_PASSWORD}}`. Not tested: any real AI model.
 Not tested on the real device: the “app too slow” and “error message on screen” diagnoses (tested on the fake
 device only).
-Not yet: real-world APIs, non-JSON answers, an AI that looks at the app or fixes tests by itself, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
+Not yet: real-world APIs, non-JSON answers, an AI that looks at the app or fixes tests by itself, hosting for a team (HTTPS, single sign-on), several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),
 real-world websites beyond the demo. One test or recording at a time, even when one is a website.

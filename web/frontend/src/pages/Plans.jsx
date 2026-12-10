@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
+import { can, useSession } from '../session.jsx'
 import { Badge, ErrorBox, PageTitle, usePoll, when } from '../ui.jsx'
 
 export async function startRun(planId, navigate, setError) {
@@ -15,6 +16,7 @@ export default function Plans() {
   const [plans, loadError, reload] = usePoll(() => api.get('/api/plans'), 0)
   const [examples] = usePoll(() => api.get('/api/examples'), 0)
   const [error, setError] = useState(null)
+  const tester = can(useSession().user, 'tester')
 
   const addExample = async (ex) => {
     try { await api.post('/api/plans', { plan: ex.plan }); reload() } catch (e) { setError(e) }
@@ -22,7 +24,7 @@ export default function Plans() {
 
   return (
     <>
-      <PageTitle actions={<><Link className="btn-ghost" to="/plans/new">+ New plan</Link><Link className="btn-primary" to="/record">● Record a test</Link></>}>Test plans</PageTitle>
+      <PageTitle actions={tester && <><Link className="btn-ghost" to="/plans/new">+ New plan</Link><Link className="btn-primary" to="/record">● Record a test</Link></>}>Test plans</PageTitle>
       <ErrorBox error={error || loadError} />
       <div className="card">
         {plans?.length === 0 && <p className="muted text-sm">No plans yet. Record one, create one, or add an example below.</p>}
@@ -40,7 +42,7 @@ export default function Plans() {
                   Last run: {p.last_status ? <Badge status={p.last_status} /> : 'never'}
                 </div>
                 <Link className="btn-ghost" to={`/plans/${p.id}`}>Edit</Link>
-                <button className="btn-primary" onClick={() => startRun(p.id, navigate, setError)}>▶ Run</button>
+                {tester && <button className="btn-primary" onClick={() => startRun(p.id, navigate, setError)}>▶ Run</button>}
               </li>
             ))}
           </ul>
@@ -54,7 +56,7 @@ export default function Plans() {
             {examples.map((ex) => (
               <li key={ex.file} className="flex items-center justify-between gap-3 text-sm">
                 <span>{ex.plan?.platform === 'web' ? '🌐 ' : ex.plan?.platform === 'api' ? '⇄ ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span></span>
-                <button className="btn-ghost" onClick={() => addExample(ex)}>Add to my plans</button>
+                {tester && <button className="btn-ghost" onClick={() => addExample(ex)}>Add to my plans</button>}
               </li>
             ))}
           </ul>

@@ -32,13 +32,13 @@ class RunManager:
     def busy(self) -> bool:
         return self._busy.locked()
 
-    def start(self, plan_body: dict, plan_id: int | None) -> int:
+    def start(self, plan_body: dict, plan_id: int | None, project_id: int | None = None, started_by: str = "") -> int:
         plan = plan_from_dict(plan_body)                    # raises PlanError for a bad plan
         if not self._busy.acquire(blocking=False):
             raise RunBusy("The device is busy (a test run or a recording). Wait for it to finish.")
         steps = [{"number": i, "summary": s.summary(), "action": s.action, "target": s.target,
                   "value": s.shown_value(), "status": "SKIPPED"} for i, s in enumerate(plan.steps, 1)]
-        run_id = self.db.create_run(plan_id, plan.name, steps)
+        run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by)
         t = threading.Thread(target=self._run, args=(run_id, plan), daemon=True, name=f"run-{run_id}")
         self.threads.append(t)
         t.start()
