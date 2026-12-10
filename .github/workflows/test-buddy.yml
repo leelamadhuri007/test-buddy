@@ -1,0 +1,63 @@
+# Test Buddy's own checks: the automated tests, then the demo plans run the way a customer's CI would run them.
+name: Test Buddy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install -e "engine[visual,web,selenium]" -e "web/backend[test]"
+          python -m playwright install --with-deps chromium
+      - name: Engine tests
+        working-directory: engine
+        run: python -m unittest discover -s tests -v
+      - name: Web app tests
+        working-directory: web/backend
+        run: python -m unittest discover -s tests -v
+
+  demo-plans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install -e "engine[visual,web]"
+          python -m playwright install --with-deps chromium
+      - name: Start the demo shop
+        working-directory: engine
+        run: |
+          nohup python -m testbuddy demo-site --port 8765 > demo-site.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8765/demo-shop/api/products > /dev/null && break; sleep 1; done
+      - name: Run the demo plans
+        working-directory: engine
+        env:
+          TB_WEB_PASSWORD: buddy123        # the demo shop's public dummy password; use a secret for a real app
+        run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --junit results/junit.xml
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-buddy-runs
+          path: |
+            engine/runs/
+            engine/results/
+          retention-days: 14

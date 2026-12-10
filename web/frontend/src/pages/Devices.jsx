@@ -103,6 +103,52 @@ export default function Devices() {
           from an environment variable on this computer when the test runs.
         </p>
       </div>
+      <Integrations />
     </>
+  )
+}
+
+// Jira and Slack. Keys come from environment variables only, so they are never stored or shown here.
+function Integrations() {
+  const [st, setSt] = useState(null)
+  const [msg, setMsg] = useState('')
+  const [error, setError] = useState(null)
+  useEffect(() => { api.get('/api/integrations').then(setSt).catch(setError) }, [])
+  const test = async () => {
+    setMsg(''); setError(null)
+    try { await api.post('/api/integrations/slack/test'); setMsg('✓ Test message sent. Check your Slack channel.') } catch (e) { setError(e) }
+  }
+  if (!st) return <ErrorBox error={error} />
+  const row = (name, s, detail) => (
+    <li className="flex flex-wrap items-baseline gap-2">
+      <span className={`font-semibold ${s.configured ? 'text-green-700 dark:text-green-400' : ''}`}>{s.configured ? '✓' : '–'} {name}</span>
+      <span className="text-sm muted">{s.configured ? detail : `not set up (missing ${s.missing.join(', ')})`}</span>
+    </li>
+  )
+  return (
+    <div className="card mt-5">
+      <h2 className="mb-2 font-semibold">Jira and Slack</h2>
+      <p className="mb-3 text-sm">Nothing is sent on its own: on a run page you click <b>Create Jira issue</b> or <b>Send to Slack</b>, and confirm.</p>
+      <ul className="space-y-1">
+        {row('Slack', st.slack, 'messages go to the channel of your incoming webhook')}
+        {row('Jira', st.jira, `${st.jira.site}, project ${st.jira.project}, issue type ${st.jira.issue_type}, login with ${st.jira.login}`)}
+      </ul>
+      {st.slack.configured && <button className="btn-ghost mt-3" onClick={test}>Send a Slack test message</button>}
+      {msg && <p className="mt-2 text-sm text-green-700 dark:text-green-400">{msg}</p>}
+      <ErrorBox error={error} />
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer font-medium">How to set them up</summary>
+        <p className="mt-2">Set these environment variables in PowerShell, then close and restart Test Buddy. The keys stay on this
+          computer and are never shown or saved by Test Buddy.</p>
+        <pre className="mono mt-2 overflow-auto whitespace-pre rounded-md border border-neutral-200 p-2 dark:border-neutral-700">{`setx TB_SLACK_WEBHOOK "https://hooks.slack.com/services/..."
+setx TB_JIRA_URL "https://yourcompany.atlassian.net"
+setx TB_JIRA_PROJECT "QA"
+setx TB_JIRA_EMAIL "you@yourcompany.com"
+setx TB_JIRA_TOKEN "<your Jira API token>"`}</pre>
+        <p className="mt-2 muted">Slack: create an incoming webhook for your channel (Slack app settings, Incoming Webhooks). Jira Cloud: create an API
+          token in your Atlassian account settings. Jira Server or Data Center: use a personal access token and leave TB_JIRA_EMAIL unset.
+          Optional: TB_JIRA_ISSUE_TYPE (default Bug).</p>
+      </details>
+    </div>
   )
 }

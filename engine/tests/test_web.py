@@ -2,6 +2,7 @@
 The browser tests are skipped when Playwright or its Chromium browser is not installed."""
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -162,6 +163,8 @@ class SeleniumChromeRunTests(WebRunTests):
 
 
 @unittest.skipUnless("Edge" in SELENIUM_BROWSERS, "Selenium with Edge is not available")
+@unittest.skipIf(sys.platform.startswith("linux") and os.environ.get("CI"),
+                 "Edge on GitHub's Linux machines starts but then stops answering; Edge is tested on Windows")
 class SeleniumEdgeRunTests(WebRunTests):
     engine, browser = "selenium", "edge"
 

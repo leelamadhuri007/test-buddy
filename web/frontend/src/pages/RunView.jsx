@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, fileUrl } from '../api.js'
 import { Badge, ErrorBox, FINISHED, PageTitle, usePoll, when } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
-import { Baseline, Diagnosis, Visual } from './RunExtras.jsx'
+import { Baseline, Diagnosis, Share, Visual } from './RunExtras.jsx'
 
 function ApprovalCard({ run, onDone }) {
   const [busy, setBusy] = useState(false)
@@ -115,6 +115,7 @@ export default function RunView() {
       </div>
 
       {!live && <Diagnosis run={run} plan={plan} onFixed={loadPlan} />}
+      {!live && <Share run={run} onChange={reload} />}
       {!live && run.device?.platform !== 'API' && <Baseline run={run} plan={plan} onChange={loadPlan} />}
       {!live && run.device?.platform !== 'API' && <Visual run={run} plan={plan} />}
 

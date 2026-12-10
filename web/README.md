@@ -41,8 +41,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Record a test | The live phone screen, or a website, in the browser. Click to tap, type and check; every action becomes a step with a robust locator. For an **API**: send requests, see the answer, and click **Check** or **Save** next to any value. No AI, no code |
 | Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
 | Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
-| Run | Live progress, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. Passed runs can become the **visual baseline**; later runs show which screens look different |
-| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, API key) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge) |
+| Run | Live progress, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. **Share**: Create Jira issue / Send to Slack, each after you confirm. Passed runs can become the **visual baseline**; later runs show which screens look different |
+| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, API key) and settings: app file, device, Appium address, wait time, and whether website tests run with Playwright or Selenium (Chrome or Edge). Whether Jira and Slack are set up, how to set them up, and a Slack test message |
 
 ## Rules
 
@@ -73,7 +73,7 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
-Tested: 58 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
+Tested: 60 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
 - Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the
   approval card, plan checks, settings, dashboard.
 - Stage 3: a test recorded by clicking (4 steps) that then passed on its own; a real app crash found and diagnosed
@@ -94,6 +94,11 @@ Tested: 58 web app tests (fake device; one in a real browser). In the browser on
   shown on the run page with the token hidden; the two API examples passed 11/11 and found the bug.
   Not clicked in the browser: the name dialog of **Save** (the value was saved through the same button with the
   dialog answered automatically) and the DELETE approval card (covered by an automated test).
+- Stage 6 (Jira and Slack, against a fake Jira and Slack on this computer): the settings page showed both as set up
+  without showing any key; the Slack test message arrived; on the failed API run, **Create Jira issue** filed
+  QA-101 (one duplicate search, the issue, 2 attachments) and the run page then linked to it; **Send to Slack**
+  sent the summary. Neither the demo password nor the Jira token was in anything sent. The confirm dialogs were
+  answered automatically in the browser check (their text was checked). Not tested: a real Jira or Slack.
 Not tested on the real device: the “app too slow” and “error message on screen” diagnoses (tested on the fake
 device only).
 Not yet: real-world APIs, non-JSON answers, the AI agent, login and multiple users, several devices at once, iOS, real phones, Firefox/Safari (Selenium covers Chrome and Edge),

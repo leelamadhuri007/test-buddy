@@ -457,3 +457,103 @@ class StageFiveTests(unittest.TestCase):
         report = self.c.get(f"/api/runs/{run['id']}/bug-report").text
         self.assertIn("## Request and answer", report)
         self.assertIn("HTTP 500", run["diagnosis"]["explanation"])
+
+
+class StageSixTests(unittest.TestCase):
+    """Jira and Slack buttons, against fake servers on this computer."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json as _json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from testbuddy.demo_site import start
+        cls.sent = []
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):                                   # Jira search: nothing open yet
+                cls.sent.append(("GET", self.path, b""))
+                self._send(200, {"issues": []})
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                cls.sent.append(("POST", self.path, body))
+                self._send(201 if self.path == "/rest/api/2/issue" else 200,
+                           {"key": "QA-7"} if self.path == "/rest/api/2/issue" else {})
+
+            def _send(self, code, data):
+                b = _json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+        cls.fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.fake.server_port}"
+        cls.shop, addr = start()
+        cls.api_url = addr + "api/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fake.shutdown()
+        cls.shop.shutdown()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.c = TestClient(create_app(self.tmp.name, doctor=fake_doctor))
+        self.sent.clear()
+        self.keys = ("TB_SLACK_WEBHOOK", "TB_JIRA_URL", "TB_JIRA_PROJECT", "TB_JIRA_TOKEN", "TB_JIRA_EMAIL")
+        for k in self.keys:
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        for k in self.keys:
+            os.environ.pop(k, None)
+        self.tmp.cleanup()
+
+    def failed_run(self):
+        plan = {"name": "bad status", "platform": "api", "app": {"url": self.api_url}, "steps": [
+            {"action": "request", "target": "GET /fail"}, {"action": "check_status", "value": "200"}]}
+        pid = self.c.post("/api/plans", json={"plan": plan}).json()["id"]
+        run_id = self.c.post(f"/api/plans/{pid}/run").json()["run_id"]
+        for _ in range(200):
+            r = self.c.get(f"/api/runs/{run_id}").json()
+            if r["status"] in ("PASSED", "FAILED", "ERROR", "BLOCKED"):
+                return r
+            time.sleep(0.05)
+        self.fail("run did not finish")
+
+    def test_not_set_up(self):
+        st = self.c.get("/api/integrations").json()
+        self.assertFalse(st["slack"]["configured"] or st["jira"]["configured"])
+        run = self.failed_run()
+        r = self.c.post(f"/api/runs/{run['id']}/jira")
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("TB_JIRA_URL", r.json()["detail"]["errors"][0])
+        self.assertEqual(self.sent, [])
+
+    def test_jira_and_slack_buttons(self):
+        os.environ.update({"TB_SLACK_WEBHOOK": self.base + "/hook", "TB_JIRA_URL": self.base,
+                           "TB_JIRA_PROJECT": "QA", "TB_JIRA_TOKEN": "tok-secret"})
+        st = self.c.get("/api/integrations").json()
+        self.assertTrue(st["jira"]["configured"])
+        self.assertNotIn("tok-secret", str(st))
+        run = self.failed_run()
+        self.assertEqual(run["diagnosis"]["category"], "APP_BUG")
+        self.assertEqual(run["integrations"], {})
+        self.assertEqual(self.sent, [])                         # running sends nothing
+        info = self.c.post(f"/api/runs/{run['id']}/jira").json()
+        self.assertEqual((info["key"], info["url"]), ("QA-7", self.base + "/browse/QA-7"))
+        self.assertEqual(self.c.post(f"/api/runs/{run['id']}/slack").status_code, 200)
+        self.assertEqual(self.c.post("/api/integrations/slack/test").status_code, 200)
+        again = self.c.get(f"/api/runs/{run['id']}").json()["integrations"]
+        self.assertEqual(again["jira"]["key"], "QA-7")
+        self.assertIn("sent", again["slack"])
+        self.assertNotIn("tok-secret", str(again))
+        slack = [b for m, p, b in self.sent if p == "/hook"]
+        self.assertEqual(len(slack), 2)
+        self.assertIn(b"bad status", slack[0])
