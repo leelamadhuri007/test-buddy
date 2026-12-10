@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, fileUrl } from '../api.js'
 import { Badge, ErrorBox, FINISHED, PageTitle, usePoll, when } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
+import { Baseline, Diagnosis, Visual } from './RunExtras.jsx'
 
 function ApprovalCard({ run, onDone }) {
   const [busy, setBusy] = useState(false)
@@ -42,7 +43,8 @@ function StepRow({ step, runId, current, live }) {
             <div><span className="inline-block w-20 muted">Actual</span>{step.actual}</div>
           </div>
         )}
-        {step.message && <div className={`mt-1 text-sm ${step.status === 'FAILED' ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{step.message}</div>}
+        {step.message && <div className={`mt-1 text-sm wrap-any ${step.status === 'FAILED' ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{step.message}</div>}
+        {step.crash_log && <a className="mr-3 text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.crash_log)} target="_blank" rel="noreferrer">Crash log</a>}
         {step.page_source && <a className="text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.page_source)} target="_blank" rel="noreferrer">Screen source (XML)</a>}
       </div>
       {step.screenshot && (
@@ -59,6 +61,11 @@ export default function RunView() {
   const navigate = useNavigate()
   const [error, setError] = useState(null)
   const [run, loadError, reload] = usePoll(() => api.get(`/api/runs/${id}`), 1000, (r) => r && !FINISHED.includes(r.status), [id])
+
+  const [plan, setPlan] = useState(null)
+  const finished = run && FINISHED.includes(run.status)
+  const loadPlan = () => run?.plan_id && api.get(`/api/plans/${run.plan_id}`).then(setPlan).catch(() => setPlan(null))
+  useEffect(() => { if (finished) loadPlan() }, [run?.id, finished])          // eslint-disable-line
 
   if (!run) return <ErrorBox error={loadError} />
   const live = !FINISHED.includes(run.status)
@@ -79,7 +86,7 @@ export default function RunView() {
       <div className="card mb-5">
         <div className="flex flex-wrap items-center gap-3">
           <Badge status={run.status} big />
-          <span className="text-base">{run.message || (live ? `Step ${run.current_step || 1} of ${run.steps.length}…` : '')}</span>
+          <span className="min-w-0 text-base wrap-any">{run.message || (live ? `Step ${run.current_step || 1} of ${run.steps.length}…` : '')}</span>
         </div>
         {live && (
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700" role="progressbar" aria-valuemin={0} aria-valuemax={run.steps.length} aria-valuenow={done} aria-label="Steps finished">
@@ -91,6 +98,10 @@ export default function RunView() {
           {device && <div className="mt-1 break-words">Device: {device}</div>}
         </div>
       </div>
+
+      {!live && <Diagnosis run={run} plan={plan} onFixed={loadPlan} />}
+      {!live && <Baseline run={run} plan={plan} onChange={loadPlan} />}
+      {!live && <Visual run={run} plan={plan} />}
 
       <div className="card">
         <h2 className="mb-1 font-semibold">Steps</h2>

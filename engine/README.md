@@ -53,16 +53,30 @@ JSON with a name, the app package and steps. Actions: `tap`, `type`, `check` (sh
 - The device session is always closed, also after errors. A device or Appium problem is reported as ERROR, not
   as a test failure.
 
+## Bug detective, healing, visual comparison (no AI)
+
+| File | What it does |
+|---|---|
+| `screen.py` | Reads a screen (page source) into elements; builds the most robust locator for an element |
+| `diagnose.py` | Why did a run fail? App crash (with the phone's crash log), app bug, test needs updating, app too slow, setup problem, or needs a person. Says how sure it is and what to do |
+| `heal.py` | An element was not found: suggests the most similar element on the screen. Never changes a test by itself |
+| `visual.py` | Compares a screenshot with a baseline (needs Pillow); ignores the clock and navigation bars; boxes changes in red |
+| `bugreport.py` | Bug report text (Markdown) with steps to reproduce, expected/actual, device and crash log. Nothing is sent |
+
+After each step the runner waits until the screen stops changing, then takes the screenshot, and checks the phone's
+crash log: a crash fails the step. Failed runs get a "What went wrong" section in the report and `bug-report.md`.
+
 ## Tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-18 tests on a fake device (no emulator needed): passing runs, wrong text, missing elements, risky steps blocked
-and approved, secrets never saved, device errors, Back, and the report.
+36 tests on a fake device (no emulator needed): passing runs, wrong text, missing elements, risky steps blocked
+and approved, secrets never saved, device errors, Back, the report, the screen reader and locators, healing, every
+diagnosis category, the bug report and visual comparison.
 
 ## Status
 
-Tested: the 18 automated tests, and both demo plans on an Android 11 emulator (pass and deliberate failure).
-Not yet: the AI planner (next), real phones, iOS, other apps.
+Tested: the 36 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app crash, healing and visual comparison (see web/README.md).
+Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, other apps.

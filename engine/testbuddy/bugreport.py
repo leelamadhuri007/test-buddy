@@ -1,0 +1,45 @@
+"""Bug report text (Markdown) for a failed run, ready to paste into Jira, GitHub or an email. Nothing is sent
+anywhere: a person reads it, attaches the screenshots and files it."""
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def bug_report(result, diagnosis: dict | None = None) -> str:
+    d = diagnosis or getattr(result, "diagnosis", None) or {}
+    steps = result.steps
+    failed = next((s for s in steps if s.status in ("FAILED", "BLOCKED")), None)
+    n = failed.number if failed else len(steps)
+    title = d.get("title") or result.message
+    lines = [f"# {title}: {result.name}", ""]
+    if d:
+        lines += [f"**Type:** {d.get('label', '')} ({d.get('sure', 'likely')})", "", d.get("explanation", ""), ""]
+    device = result.device or {}
+    lines += ["## Environment", "",
+              f"- App: {device.get('app') or getattr(result, 'app_package', '') or 'unknown'}",
+              f"- Device: {device.get('model') or device.get('device') or 'unknown'}"
+              f" ({device.get('platform', 'Android')} {device.get('os_version', '')})".rstrip(),
+              f"- Screen: {device.get('screen', 'unknown')}",
+              f"- Run: {result.started} (Test Buddy)", "",
+              "## Steps to reproduce", ""]
+    for s in steps[:n]:
+        detail = f" (`{s.action} {s.target}" + (f" = {s.value}" if s.value else "") + "`)"
+        mark = "  ← fails here" if failed and s.number == n else ""
+        lines.append(f"{s.number}. {s.summary}{detail}{mark}")
+    lines.append("")
+    if failed:
+        lines += ["## Expected", "", failed.expected or f"Step {n} works: {failed.summary}.", "",
+                  "## Actual", "", failed.actual and f"{failed.actual}. {failed.message}" or failed.message, ""]
+    if failed and failed.crash_log:
+        try:
+            log = (Path(result.folder) / failed.crash_log).read_text(encoding="utf-8", errors="replace")
+            lines += ["## Crash log", "", "```", "\n".join(log.splitlines()[:40]), "```", ""]
+        except OSError:
+            pass
+    files = [f for f in ([failed.screenshot, failed.page_source, failed.crash_log] if failed else []) if f]
+    if n > 1 and steps[n - 2].screenshot:
+        files.insert(0, steps[n - 2].screenshot)
+    lines += ["## Attachments", "", "From the run folder " + f"`{Path(result.folder).name}`:", ""]
+    lines += [f"- {f}" for f in files] + ["- report.html (all steps with screenshots)", ""]
+    lines += ["Values typed from secrets are not included."]
+    return "\n".join(lines) + "\n"

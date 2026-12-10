@@ -40,6 +40,8 @@ class StepResult:
     seconds: float = 0.0
     screenshot: str = ""            # file name inside the run folder
     page_source: str = ""           # saved for failed steps
+    crash_log: str = ""             # saved when the app crashed
+    foreground: str = ""            # app in front when the step failed
 
 
 @dataclass
@@ -54,6 +56,8 @@ class RunResult:
     steps: list[StepResult] = field(default_factory=list)
     message: str = ""
     folder: str = ""
+    app_package: str = ""
+    diagnosis: dict = field(default_factory=dict)   # filled for failed / error runs (see diagnose.py)
 
     def counts(self) -> dict:
         out = {s: 0 for s in (PASSED, FAILED, BLOCKED, SKIPPED)}
@@ -119,6 +123,20 @@ def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
         time.sleep(float(step.value))
 
 
+SETTLE_AFTER = ("tap", "type", "back", "hide_keyboard", "scroll_to")
+
+
+def _optional(driver, name: str, *args, default=None):
+    """Call a driver extra (settle, foreground_app, crash_log) if the driver has it."""
+    fn = getattr(driver, name, None)
+    if not fn:
+        return default
+    try:
+        return fn(*args)
+    except Exception:
+        return default
+
+
 def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float = 10.0,
              approve: Callable[[Step, str], bool] = lambda step, reason: False,
              on_step: Callable[[StepResult], None] | None = None,
@@ -140,7 +158,7 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     folder = Path(out_root) / f"{now:%Y%m%d-%H%M%S}-{safe_name}"
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     result = RunResult(name=plan.name, instruction=plan.instruction, status=PASSED,
-                       started=now.isoformat(timespec="seconds"), folder=str(folder))
+                       started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package)
     result.steps = [StepResult(number=i, action=s.action, target=s.target, value=s.shown_value(), summary=s.summary())
                     for i, s in enumerate(plan.steps, 1)]
 
@@ -154,6 +172,7 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     try:
         result.device = driver.start()
         snap("00-start.png")
+        _optional(driver, "crash_log")                      # start the crash log from here
         event("started")
         for step, res in zip(plan.steps, result.steps):
             t0 = time.monotonic()
@@ -170,9 +189,20 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                     res.message = f"approved by a person ({reason})"
             except (_StepFailed, ElementNotFound) as e:
                 res.status, res.message = FAILED, str(e)
+            if step.action in SETTLE_AFTER:
+                _optional(driver, "settle")
+            crash = _optional(driver, "crash_log", default=[]) or []
+            if any("FATAL EXCEPTION" in line for line in crash):
+                (folder / "screens" / f"{res.number:02d}-crash.txt").write_text("\n".join(crash), encoding="utf-8")
+                res.crash_log = f"screens/{res.number:02d}-crash.txt"
+                res.status = FAILED
+                cause = next((l for l in crash if "Exception" in l and "FATAL" not in l), crash[0])
+                cause = cause.split("AndroidRuntime:", 1)[-1].strip()[:200]       # drop the log's date/process prefix
+                res.message = "The app crashed" + (f" ({res.message})" if res.message else "") + ": " + cause
             res.seconds = round(time.monotonic() - t0, 2)
             res.screenshot = snap(f"{res.number:02d}.png")
             if res.status == FAILED:
+                res.foreground = _optional(driver, "foreground_app", default="") or ""
                 try:
                     (folder / "screens" / f"{res.number:02d}.xml").write_text(driver.page_source(), encoding="utf-8")
                     res.page_source = f"screens/{res.number:02d}.xml"
@@ -188,6 +218,13 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     except DriverError as e:
         result.status, result.message = ERROR, f"Device problem: {e}"
     finally:
+        if result.status in (FAILED, ERROR):
+            try:
+                from .diagnose import diagnose
+                result.diagnosis = diagnose(result, plan)
+            except Exception as e:                          # never lose the result because of the diagnosis
+                result.diagnosis = {"category": "UNKNOWN", "title": "Could not analyse this failure",
+                                    "explanation": str(e), "suggestions": [], "evidence": []}
         driver.stop()
         result.seconds = round(time.monotonic() - start, 1)
         result.finished = dt.datetime.now().isoformat(timespec="seconds")

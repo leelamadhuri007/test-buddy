@@ -22,10 +22,10 @@ export default function Plans() {
 
   return (
     <>
-      <PageTitle actions={<Link className="btn-primary" to="/plans/new">+ New plan</Link>}>Test plans</PageTitle>
+      <PageTitle actions={<><Link className="btn-ghost" to="/plans/new">+ New plan</Link><Link className="btn-primary" to="/record">● Record a test</Link></>}>Test plans</PageTitle>
       <ErrorBox error={error || loadError} />
       <div className="card">
-        {plans?.length === 0 && <p className="muted text-sm">No plans yet. Create one, or add an example below.</p>}
+        {plans?.length === 0 && <p className="muted text-sm">No plans yet. Record one, create one, or add an example below.</p>}
         {plans?.length > 0 && (
           <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
             {plans.map((p) => (
@@ -35,6 +35,8 @@ export default function Plans() {
                   <div className="text-xs muted">{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>
                 </div>
                 <div className="flex items-center gap-2 text-xs muted">
+                  {p.flaky && <span className="rounded-md border border-amber-500 px-2 py-0.5 font-semibold text-amber-800 dark:text-amber-300" title="Passed and failed since its last edit">! Possibly flaky</span>}
+                  {p.baseline_run_id && <span title="Has a visual baseline">◫ baseline</span>}
                   Last run: {p.last_status ? <Badge status={p.last_status} /> : 'never'}
                 </div>
                 <Link className="btn-ghost" to={`/plans/${p.id}`}>Edit</Link>

@@ -1,0 +1,263 @@
+"""Screen recorder: the live device screen in the browser. Each click is done on the device and becomes a test
+step with a robust locator. No AI.
+
+Safety:
+- Risky taps (pay, buy, checkout, delete, confirm...) are only done after the person confirms in the page.
+- Password fields only accept env:NAME (the value is read from this computer, never stored).
+- One device user at a time: recording and test runs share the device lock.
+- A recording nobody touches for 15 minutes is closed.
+"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+from typing import Callable
+
+from testbuddy.drivers import DriverError, ElementNotFound
+from testbuddy.locators import parse_locator
+from testbuddy.plan import Plan, Step
+from testbuddy.safety import needs_approval
+from testbuddy.screen import Element, best_locator, element_at, locator_matches, parse
+
+IDLE_LIMIT = 15 * 60
+
+
+class RecorderError(Exception):
+    pass
+
+
+class Recorder:
+    def __init__(self, lock: threading.Lock, driver_factory: Callable[[Plan, dict], object]):
+        self._device_lock = lock                 # shared with RunManager
+        self._lock = threading.RLock()           # one recorder action at a time
+        self.driver_factory = driver_factory
+        self._reset()
+        threading.Thread(target=self._watchdog, daemon=True, name="recorder-watchdog").start()
+
+    def _reset(self) -> None:
+        self.active = False
+        self.driver = None
+        self.package = ""
+        self.app_path = ""
+        self.steps: list[dict] = []
+        self.elements: list[Element] = []
+        self.png = b""
+        self.version = 0
+        self.size = (0, 0)
+        self.scrolled = False
+        self.message = ""
+        self.last_used = time.monotonic()
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def start(self, package: str, app_path: str, settings: dict) -> dict:
+        with self._lock:
+            if self.active:
+                raise RecorderError("A recording is already open. Finish or cancel it first.")
+            if not package.strip():
+                raise RecorderError("Enter the app package (for example com.saucelabs.mydemoapp.android).")
+            if app_path and not os.path.isfile(app_path):
+                raise RecorderError(f"App file not found: {app_path}")
+            if not self._device_lock.acquire(blocking=False):
+                raise RecorderError("The device is busy with a test run. Wait for it to finish.")
+            try:
+                plan = Plan(name="Recording", steps=[], app_package=package.strip(), app_path=app_path)
+                self.driver = self.driver_factory(plan, {**settings, "app_path": app_path or settings.get("app_path")})
+                self.device = self.driver.start()
+            except Exception as e:
+                self.driver = None
+                self._device_lock.release()
+                raise RecorderError(f"Could not open the app on the device: {e}") from None
+            self.active, self.package, self.app_path, self.steps = True, package.strip(), app_path, []
+            self._snapshot(settle=True)
+            return self.state()
+
+    def stop(self) -> None:
+        with self._lock:
+            if not self.active:
+                return
+            try:
+                self.driver.stop()
+            finally:
+                self._reset()
+                self._device_lock.release()
+
+    def _watchdog(self) -> None:
+        while True:
+            time.sleep(30)
+            if self.active and time.monotonic() - self.last_used > IDLE_LIMIT:
+                self.stop()
+
+    # ------------------------------------------------------------------ screen
+
+    def _snapshot(self, settle: bool = False) -> None:
+        if settle and hasattr(self.driver, "settle"):
+            self.driver.settle()
+        self.png = self.driver.screenshot()
+        self.elements = parse(self.driver.page_source())
+        self.size = _png_size(self.png)
+        self.version += 1
+
+    def state(self) -> dict:
+        return {"active": self.active, "package": self.package, "steps": self.steps, "version": self.version,
+                "width": self.size[0], "height": self.size[1], "message": self.message,
+                "elements": [self._describe(e) for e in self.elements if e.identifiable() and e.area > 0]}
+
+    def _describe(self, e: Element) -> dict:
+        try:
+            loc = best_locator(e, self.elements, self.package)
+        except ValueError:
+            loc = ""
+        return {"locator": loc, "label": e.label(), "text": e.text, "editable": e.editable, "password": e.password,
+                "box": [e.x1, e.y1, e.x2, e.y2]}
+
+    # ------------------------------------------------------------------ actions
+
+    def act(self, kind: str, x: float | None = None, y: float | None = None, value: str = "",
+            confirm: bool = False) -> dict:
+        """Do one action on the device and record it. Returns the new state, or {needs_confirm} for risky taps."""
+        with self._lock:
+            if not self.active:
+                raise RecorderError("No recording is open.")
+            self.last_used = time.monotonic()
+            self.message = ""
+            try:
+                return self._act(kind, x, y, value, confirm)
+            except ElementNotFound:
+                self._snapshot()
+                raise RecorderError("That element is gone from the screen. The screen was refreshed: try again.")
+            except DriverError as e:
+                raise RecorderError(f"Device problem: {e}") from None
+
+    def _element(self, x, y) -> tuple[Element, str]:
+        if x is None or y is None:
+            raise RecorderError("Click on the screen to choose an element.")
+        el = element_at(self.elements, float(x), float(y))
+        if not el:
+            raise RecorderError("There is nothing with a name, text or label at that spot. Try clicking closer "
+                                "to a button or text.")
+        loc = best_locator(el, self.elements, self.package)
+        if not locator_matches(loc, self.elements, self.package):
+            raise RecorderError(f"Could not build a reliable locator for that element ({loc}).")
+        return el, loc
+
+    def _add(self, step: dict, el: Element | None = None) -> None:
+        if self.scrolled and el is not None and el.text and step["action"] != "scroll_to":
+            self.steps.append({"action": "scroll_to", "target": el.text,
+                               "description": f"Scroll to “{el.label()}”"})
+        self.scrolled = False
+        self.steps.append(step)
+
+    def _act(self, kind, x, y, value, confirm) -> dict:
+        d = self.driver
+        if kind == "tap":
+            el, loc = self._element(x, y)
+            step = {"action": "tap", "target": loc, "description": f"Tap “{el.label()}”"}
+            reason = needs_approval(Step("tap", loc, description=step["description"]))
+            if reason and not confirm:
+                return {**self.state(), "needs_confirm": {"reason": reason, "summary": step["description"],
+                                                          "x": x, "y": y}}
+            d.tap(parse_locator(loc), 5)
+            self._add(step, el)
+        elif kind == "type":
+            el, loc = self._element(x, y)
+            if value == "":
+                raise RecorderError("Enter the text to type.")
+            secret = value.startswith("env:")
+            if el.password and not secret:
+                raise RecorderError("This is a password field. Enter env:NAME instead of the password: the value "
+                                    "is then read from the environment variable NAME on this computer and never "
+                                    "stored.")
+            text = value
+            if secret:
+                text = os.environ.get(value[4:], "")
+                if not text:
+                    raise RecorderError(f"The environment variable {value[4:]} is not set on this computer. Set it "
+                                        "in the terminal before starting Test Buddy.")
+            d.type(parse_locator(loc), text, 5)
+            shown = f"(hidden, from {value[4:]})" if secret else f"“{value}”"
+            self._add({"action": "type", "target": loc, "value": value,
+                       "description": f"Type {shown} into “{el.label()}”"}, el)
+        elif kind in ("check_text", "check_shown"):
+            el, loc = self._element(x, y)
+            if kind == "check_text":
+                if not el.text:
+                    raise RecorderError("That element shows no text. Use “Check it is shown” instead.")
+                if loc.startswith("text="):
+                    description = f"Check “{el.text}” is shown"
+                else:
+                    name = re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", el.short_id or el.desc).strip()
+                    description = f"Check {name} shows “{el.text}”"
+                self._add({"action": "check", "target": loc, "value": el.text, "description": description}, el)
+            else:
+                self._add({"action": "check", "target": loc, "description": f"Check “{el.label()}” is shown"}, el)
+            return self.state()                                    # checks do not change the screen
+        elif kind == "check_not_shown":
+            text = value.strip()
+            if not text:
+                raise RecorderError("Enter the text that must NOT be on the screen.")
+            loc = f"text={text}"
+            if locator_matches(loc, self.elements, self.package):
+                raise RecorderError(f"“{text}” is on the screen right now, so this check would fail.")
+            self._add({"action": "check_not_shown", "target": loc, "description": f"Check “{text}” is not shown"})
+            return self.state()
+        elif kind == "back":
+            d.back()
+            self._add({"action": "back", "description": "Press Back"})
+        elif kind == "hide_keyboard":
+            d.hide_keyboard()
+            self._add({"action": "hide_keyboard", "description": "Hide the keyboard"})
+        elif kind in ("scroll_down", "scroll_up"):
+            d.swipe("up" if kind == "scroll_down" else "down")
+            self.scrolled = True                                   # the next element step gets a scroll_to first
+        elif kind == "wait":
+            try:
+                seconds = float(value or 2)
+            except ValueError:
+                raise RecorderError("Wait needs a number of seconds.") from None
+            if not 0 < seconds <= 30:
+                raise RecorderError("Wait between 1 and 30 seconds.")
+            time.sleep(seconds)
+            self._add({"action": "wait", "value": f"{seconds:g}", "description": f"Wait {seconds:g} seconds"})
+        elif kind == "refresh":
+            pass
+        else:
+            raise RecorderError(f"Unknown action: {kind}")
+        self._snapshot(settle=True)
+        return self.state()
+
+    def set_steps(self, steps: list[dict]) -> dict:
+        """The page edited descriptions or removed steps. Only those two changes are accepted."""
+        with self._lock:
+            if not self.active:
+                raise RecorderError("No recording is open.")
+            known = {(s["action"], s.get("target", ""), s.get("value", "")) for s in self.steps}
+            for s in steps:
+                if (s.get("action"), s.get("target", ""), s.get("value", "")) not in known:
+                    raise RecorderError("Only descriptions can be edited here; change steps in the plan editor.")
+            self.steps = [{k: v for k, v in s.items() if k in ("action", "target", "value", "description")}
+                          for s in steps]
+            return self.state()
+
+    def undo(self) -> dict:
+        with self._lock:
+            if self.steps:
+                self.steps.pop()
+                self.message = "Removed the last step. The phone was not changed back: if needed, go back on the " \
+                               "screen yourself (the Back button records a step)."
+            return self.state()
+
+    def plan(self, name: str, instruction: str = "", steps: list[dict] | None = None) -> dict:
+        body = {"name": name.strip(), "instruction": instruction.strip(), "app": {"package": self.package},
+                "steps": steps if steps is not None else self.steps}
+        if self.app_path:
+            body["app"]["path"] = self.app_path
+        return body
+
+
+def _png_size(png: bytes) -> tuple[int, int]:
+    if png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) >= 24:
+        return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+    return (0, 0)
