@@ -15,7 +15,9 @@ def bug_report(result, diagnosis: dict | None = None) -> str:
     if d:
         lines += [f"**Type:** {d.get('label', '')} ({d.get('sure', 'likely')})", "", d.get("explanation", ""), ""]
     device = result.device or {}
-    if device.get("platform") == "Web":
+    if device.get("platform") == "API":
+        env = [f"- API: {device.get('url', 'unknown')}"]
+    elif device.get("platform") == "Web":
         env = [f"- Website: {device.get('url', 'unknown')}", f"- Browser: {device.get('browser', 'unknown')}",
                f"- Window: {device.get('screen', 'unknown')}"]
     else:
@@ -39,10 +41,23 @@ def bug_report(result, diagnosis: dict | None = None) -> str:
             lines += ["## Crash log", "", "```", "\n".join(log.splitlines()[:40]), "```", ""]
         except OSError:
             pass
+    evidence = failed and (failed.response or (failed.page_source if failed.page_source.endswith(".txt") else ""))
+    if not evidence and failed:
+        req = next((s for s in reversed(steps[:n]) if s.action == "request" and s.response), None)
+        evidence = req.response if req else ""
+    if evidence:
+        try:
+            text = (Path(result.folder) / evidence).read_text(encoding="utf-8", errors="replace")
+            lines += ["## Request and answer", "", "Secrets are masked (•••).", "", "```",
+                      "\n".join(text.splitlines()[:80]), "```", ""]
+        except OSError:
+            pass
     web_errors = [f"- Step {s.number}: {e}" for s in steps[:n] for e in (getattr(s, "page_errors", None) or [])]
     if web_errors:
         lines += ["## Website errors", "", *web_errors[:20], ""]
-    files = [f for f in ([failed.screenshot, failed.page_source, failed.crash_log] if failed else []) if f]
+    files = [f for f in ([failed.screenshot, failed.page_source, failed.crash_log, failed.response] if failed else [])
+             if f]
+    files = list(dict.fromkeys(files))
     if n > 1 and steps[n - 2].screenshot:
         files.insert(0, steps[n - 2].screenshot)
     lines += ["## Attachments", "", "From the run folder " + f"`{Path(result.folder).name}`:", ""]

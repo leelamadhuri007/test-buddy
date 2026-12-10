@@ -102,6 +102,38 @@ $env:TB_WEB_PASSWORD = "buddy123"; python -m testbuddy run examples/web-demo-car
 python -m testbuddy run examples/web-demo-broken-mug.json
 ```
 
+## API testing
+
+A plan with `"platform": "api"` tests a JSON API over HTTP. No device or browser needed.
+
+```json
+{"name": "Log in and add to the cart", "platform": "api",
+ "app": {"url": "https://api.staging.example.com/"},
+ "steps": [
+  {"action": "request", "target": "POST /login", "body": {"email": "demo@example.com", "password": "{{env:API_PASSWORD}}"}},
+  {"action": "check_status", "value": "200"},
+  {"action": "save", "target": "json=token", "value": "token"},
+  {"action": "request", "target": "POST /cart", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"product_id": 1}},
+  {"action": "check_status", "value": "2xx"},
+  {"action": "check", "target": "json=items[0].name", "value": "Trail Backpack"},
+  {"action": "check", "target": "header=Content-Type", "value": "application/json"},
+  {"action": "check_time", "value": "2000"}]}
+```
+
+- `request`: `METHOD /path`, an optional JSON `body` and `headers`. `app.headers` are sent with every request.
+- `check` / `check_not_shown`: `json=` a path in the answer (`items[0].name`, `items.length`) or `header=` a name.
+- `save` keeps a value for later steps as `{{name}}`; `{{env:NAME}}` reads a secret from the environment.
+- `check_time`: the last answer came within that many milliseconds.
+- Safety: DELETE requests always need approval; POST/PUT/PATCH that pay, order or send need approval; GET never.
+- Secrets are masked (`•••`) everywhere they are saved: environment values, saved tokens, password/token/key
+  fields, and the Authorization and Cookie headers. Each request and answer is saved as `screens/NN.http.txt`.
+- The bug detective reads the status and the answer: a 5xx or a wrong value is a likely app bug, a refused login is
+  a setup problem, a missing token, a wrong path or a field that was probably renamed is a test problem (with a
+  suggested fix), and a slow answer is flagged as slow.
+
+The demo website also has an API (`examples/api-demo-*.json`, run with `python -m testbuddy demo-site` running
+and `$env:TB_WEB_PASSWORD = "buddy123"`); adding two of the same product shows its deliberate total bug.
+
 ## Tests
 
 ```powershell
@@ -113,11 +145,13 @@ blocked and approved, secrets never saved, device errors, Back, the report, the 
 every diagnosis category, the bug report and visual comparison. 26 for websites: the same 6 real-browser checks against the
 demo website (a passing plan, a JavaScript error, a server error, a healing suggestion, a password never read back,
 an unreachable website) run three times, with Playwright, Selenium + Chrome and Selenium + Edge; each set is
-skipped when that browser setup is not installed.
+skipped when that browser setup is not installed. 16 for APIs, against the demo API over real HTTP: the path reader,
+masking, plan checks, a passing plan with no secret in the run folder, and every API diagnosis.
 
 ## Status
 
-Tested: the 62 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
-crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website (see web/README.md).
+Tested: the 78 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website; APIs against the demo
+API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads.
 Not yet: the AI planner (optional; Test Buddy works without it), real phones, iOS, Firefox and Safari, real-world
 websites beyond the demo.

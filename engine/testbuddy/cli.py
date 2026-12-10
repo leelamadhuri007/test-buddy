@@ -66,7 +66,7 @@ def cmd_check(a) -> int:
     except PlanError as e:
         print(e)
         return 3
-    where = plan.url if plan.platform == "web" else f"app {plan.app_package or '(not set)'}"
+    where = plan.url if plan.platform in ("web", "api") else f"app {plan.app_package or '(not set)'}"
     print(f"OK: '{plan.name}', {len(plan.steps)} steps, {where}")
     for i, s in enumerate(plan.steps, 1):
         print(f"  {i:>2}. {s.summary()}")

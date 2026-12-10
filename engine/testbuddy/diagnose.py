@@ -42,7 +42,11 @@ def _out(category, title, explanation, suggestions=(), evidence=(), step=None, s
 
 def _environment(message: str) -> dict:
     m = message.lower()
-    if "playwright is not installed" in m or "browser is not installed" in m:
+    if "could not reach the api" in m:
+        tips = ["Check the API address in the plan, and that the server is running and reachable from this "
+                "computer (VPN, firewall)."]
+        title = "The API could not be reached"
+    elif "playwright is not installed" in m or "browser is not installed" in m:
         tips = ["In the Test Buddy folder run:  .venv\\Scripts\\python -m playwright install chromium"]
         title = "The test browser is not installed"
     elif "could not open the website" in m:
@@ -94,10 +98,14 @@ def diagnose(result, plan=None) -> dict:
         name = re.search(r"variable (\w+)", failed.message)
         var = name.group(1) if name else "it"
         return _out("ENVIRONMENT", f"The secret {var} is not set on this computer",
-                    f"Step {n} types a value read from the environment variable {var}, which is not set. "
+                    f"Step {n} uses a value read from the environment variable {var}, which is not set. "
                     "This is not an app failure.",
                     [{"text": f"In the terminal that starts Test Buddy:  $env:{var} = \"...\"  then start it again."}],
                     [shot], n, "certain")
+
+    is_api = (result.device or {}).get("platform") == "API" or (plan is not None and plan.platform == "api")
+    if is_api:
+        return _diagnose_api(result, failed, plan)
 
     upto = [s for s in result.steps if s.number <= n]
     page_errors = [(s, e) for s in upto for e in (getattr(s, "page_errors", None) or [])]
@@ -180,3 +188,132 @@ def diagnose(result, plan=None) -> dict:
                     [shot], n)
 
     return _out("NEEDS_LOOK", f"Step {n} failed", failed.message, [], [shot, failed.page_source], n)
+
+
+# ---------------------------------------------------------------------------------------------------------- APIs
+
+def _answer(evidence: str) -> tuple[int | None, str, object]:
+    """(status, error text, parsed JSON body) of the answer in a step's evidence file (see drivers/api.py)."""
+    import json
+    m = re.search(r"--- answer: (\d{3}) in \d+ ms ---\n(.*)", evidence, re.S)
+    if not m:
+        return None, "", None
+    status, rest = int(m.group(1)), m.group(2)
+    body = rest.split("\n\n", 1)[1].strip() if "\n\n" in rest else ""
+    try:
+        parsed = json.loads(body) if body else None
+    except ValueError:
+        parsed = None
+    error = ""
+    if isinstance(parsed, dict):
+        for key in ("error", "message", "detail", "title", "errors"):
+            if parsed.get(key):
+                error = parsed[key] if isinstance(parsed[key], str) else json.dumps(parsed[key])[:200]
+                break
+    elif body and not body.startswith("{"):
+        error = body[:200]
+    return status, error, parsed
+
+
+def _last_request(result, n: int):
+    return next((s for s in reversed(result.steps) if s.number <= n and s.action == "request"), None)
+
+
+def _diagnose_api(result, failed, plan) -> dict:
+    from .drivers.api import keys_of
+    from .heal import similarity
+    n, msg = failed.number, failed.message
+    req = _last_request(result, n)
+    evidence_file = failed.response or failed.page_source or (req.response if req else "")
+    status, error, body = _answer(_read(result.folder, evidence_file))
+    said = f" The server said: “{error}”." if error else ""
+    what = f"“{req.target}” (step {req.number})" if req else "the request"
+    ev = [evidence_file]
+
+    if "no answer from" in msg or failed.action == "check_time":
+        sure = "certain" if failed.action == "check_time" else "likely"
+        return _out("SLOW", f"The API was too slow at step {n}",
+                    f"{msg[0].upper() + msg[1:]}. The server is overloaded, or this request is slow." ,
+                    [{"text": "Run it again to see whether it is always slow; if so, tell the developers which "
+                              "request and how long it took."},
+                     {"text": "If this speed is acceptable, raise the limit in the check (or the plan's timeout)."}],
+                    ev, n, sure)
+    if "has no value yet" in msg:
+        return _out("TEST_PROBLEM", f"Step {n} uses a value that was never saved",
+                    f"{msg[0].upper() + msg[1:]}. Add a save step after the request that returns it.", [], ev, n,
+                    "certain")
+    if status is not None and status >= 500:
+        return _out("APP_BUG", f"The server failed at {what}",
+                    f"The API answered HTTP {status} (a server error) to {what}.{said} A server error is a bug in "
+                    "the server, not in the test.",
+                    [{"text": "Download the bug report below; it includes the request and the answer."}], ev, n,
+                    "likely")
+    if status in (401, 403):
+        login = req is not None and re.search(r"log ?in|sign ?in|auth|token|session", req.target, re.I)
+        if login:
+            return _out("ENVIRONMENT", f"The login was refused at step {req.number}",
+                        f"The API answered {status} to the login request.{said} The test user's details are probably "
+                        "wrong or the account is locked: this is a setup problem, not an app failure.",
+                        [{"text": "Check the user name, and the password in the environment variable the plan reads "
+                                  "({{env:...}})."}], ev, n, "likely")
+        return _out("TEST_PROBLEM", f"Not allowed at {what}",
+                    f"The API answered {status} ({'not logged in' if status == 401 else 'not allowed'}) to {what}.{said} "
+                    "The request probably lacks a valid login token, or the token expired.",
+                    [{"text": "Check that the request sends the token from the login step, e.g. the header "
+                              "Authorization: Bearer {{token}}."},
+                     {"text": "If this user should be allowed, it is an app bug."}], ev, n, "likely")
+    if status == 404 and failed.action == "check_status":
+        return _out("TEST_PROBLEM", f"Address not found at {what}",
+                    f"The API answered 404 (not found) to {what}.{said} The path in the plan may be wrong or out of "
+                    "date, or the item it asks for does not exist (any more).",
+                    [{"text": "Check the path and any id in it against the API documentation."},
+                     {"text": "If the item should exist, it is an app bug."}], ev, n, "likely")
+    if status in (400, 405, 409, 415, 422) and failed.action == "check_status":
+        return _out("TEST_PROBLEM", f"The server rejected {what}",
+                    f"The API answered {status} to {what}.{said} The request (its body, fields or method) probably "
+                    "does not match what the API expects.",
+                    [{"text": "Compare the request body with the API documentation."}], ev, n, "likely")
+    if failed.action == "check_status":
+        return _out("APP_BUG", f"Unexpected status at step {n}",
+                    f"Expected status {failed.expected}, but the API answered {failed.actual} to {what}.{said} "
+                    "Unless the expectation is wrong, this is an app bug.",
+                    [{"text": "If the API is right and the test is wrong, change the expected status.",
+                      "fix": {"step": n, "value": failed.actual}}], ev, n, "likely")
+    if "the answer has no" in msg and failed.target.startswith("json="):
+        wanted = failed.target[5:]
+        keys = keys_of(body) if body is not None else []
+        scored = []
+        from .heal import _words
+        for k in keys:
+            s = max(similarity(wanted, k), similarity(wanted.split(".")[-1], k.split(".")[-1]) * 0.95)
+            a, b = set(_words(wanted.split(".")[-1]).split()), set(_words(k.split(".")[-1]).split())
+            if a and b and (a < b or b < a) and wanted.rsplit(".", 1)[0:-1] == k.rsplit(".", 1)[0:-1]:
+                s = max(s, 0.8)                     # product_name -> name, total -> total_price (same place)
+            if s >= 0.6:
+                scored.append((round(s * 100), k))
+        scored.sort(key=lambda x: -x[0])
+        fixes = [{"text": f"Use json={k} ({score}% similar)", "fix": {"step": n, "target": f"json={k}"},
+                  "score": score} for score, k in scored[:3]]
+        if fixes and scored[0][0] >= 75:
+            return _out("TEST_PROBLEM", f"The field “{wanted}” was probably renamed",
+                        f"The answer has no field {wanted}, but a very similar one: {scored[0][1]}. The API probably "
+                        "renamed it. If the rename was not intended, it is an app bug.", fixes, ev, n, "likely")
+        listed = ", ".join(keys[:12]) or "no fields (empty or not JSON)"
+        return _out("NEEDS_LOOK", f"The field “{wanted}” is not in the answer",
+                    f"The answer to {what} has no field {wanted}. It has: {listed}.", fixes, ev, n, "unsure")
+    if failed.action == "check" and failed.expected and failed.actual and failed.actual != "(not in the answer)":
+        if _norm(failed.expected) == _norm(failed.actual):
+            return _out("TEST_PROBLEM", f"Only spaces or capitals differ at step {n}",
+                        f"Expected “{failed.expected}”, the API answers “{failed.actual}”.",
+                        [{"text": "Use the exact value.", "fix": {"step": n, "value": failed.actual}}], ev, n, "likely")
+        return _out("APP_BUG", f"Wrong value in the answer at step {n}",
+                    f"“{failed.summary}”: expected “{failed.expected}” but the API answers “{failed.actual}”. Unless "
+                    "the expectation is wrong, this is an app bug.",
+                    [{"text": "If the API is right and the test is wrong, change the expected value.",
+                      "fix": {"step": n, "value": failed.actual}}], ev, n, "likely")
+    return _out("NEEDS_LOOK", f"Step {n} failed", f"{msg}. Look at the request and answer of this step.", [], ev, n,
+                "unsure")
+
+
+def _norm(s: str) -> str:
+    return " ".join(s.split()).lower()

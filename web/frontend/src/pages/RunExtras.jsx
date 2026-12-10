@@ -29,7 +29,7 @@ export function Diagnosis({ run, plan, onFixed }) {
       <h2 className="mt-1 text-lg font-bold">{d.title}</h2>
       <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
         <span className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${c.cls}`}><span aria-hidden>{c.icon}</span> {d.label}</span>
-        <span className="muted">{d.sure === 'certain' ? 'certain' : 'most likely, check the screenshot'}</span>
+        <span className="muted">{d.sure === 'certain' ? 'certain' : run.device?.platform === 'API' ? 'most likely, check the request and answer' : 'most likely, check the screenshot'}</span>
       </div>
       <p className="mt-2 wrap-any">{d.explanation}</p>
       {d.suggestions?.length > 0 && (

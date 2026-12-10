@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .drivers import DriverError, ElementNotFound
+from .drivers import DriverError, ElementNotFound, StepFailed
 from .locators import parse_locator
 from .plan import Plan, Step
 from .safety import needs_approval
@@ -42,6 +42,7 @@ class StepResult:
     page_source: str = ""           # saved for failed steps
     crash_log: str = ""             # saved when the app crashed
     page_errors: list = field(default_factory=list)   # websites: JavaScript errors and server errors during the step
+    response: str = ""              # APIs: the request and answer (secrets masked), file inside the run folder
     foreground: str = ""            # app in front when the step failed
 
 
@@ -80,40 +81,82 @@ def _resolve(step: Step) -> str:
     return val
 
 
-class _StepFailed(Exception):
-    pass
+_StepFailed = StepFailed
+
+
+def _status_matches(expected: str, actual: int) -> bool:
+    expected = expected.strip().lower()
+    return str(actual) == expected or (expected.endswith("xx") and str(actual)[0] == expected[0])
+
+
+def shown_value(step: Step) -> str:
+    """The step's value as results and reports may show it: secrets hidden, request bodies with secret fields
+    masked."""
+    if step.action == "request" and step.value:
+        try:
+            from .drivers.api import mask_json
+            return json.dumps(mask_json(json.loads(step.value)), ensure_ascii=False)
+        except ValueError:
+            return step.value
+    return step.shown_value()
 
 
 def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
-    if step.action in ("tap", "type", "check", "check_not_shown"):
+    if step.action in ("tap", "type", "check", "check_not_shown", "save"):
         loc = parse_locator(step.target)
+    api = loc.kind in ("json", "header") if step.action in ("check", "check_not_shown", "save") else False
+    if step.action == "request":
+        driver.request(step.method, step.path, step.value, step.headers)
+        return
+    if step.action == "check_status":
+        res.expected, actual = step.value, driver.status()
+        res.actual = str(actual)
+        if not _status_matches(step.value, actual):
+            raise _StepFailed(f"the answer status is {actual}, expected {step.value}")
+        return
+    if step.action == "check_time":
+        ms = driver.elapsed_ms()
+        res.expected, res.actual = f"at most {step.value} ms", f"{ms} ms"
+        if ms > int(step.value):
+            raise _StepFailed(f"the answer took {ms} ms, more than {step.value} ms")
+        return
+    if step.action == "save":
+        driver.save(loc, step.value)
+        res.message = f"saved as {{{{{step.value}}}}}"
+        return
     if step.action == "tap":
         driver.tap(loc, timeout)
     elif step.action == "type":
         driver.type(loc, _resolve(step), timeout)
     elif step.action == "check":
         if not step.value:
-            res.expected = "shown"
+            res.expected = "in the answer" if api else "shown"
             if not driver.is_shown(loc, timeout):
-                res.actual = "not on the screen"
-                raise _StepFailed(f"{loc} is not on the screen")
-            res.actual = "shown"
+                res.actual = "not in the answer" if api else "not on the screen"
+                raise _StepFailed(f"the answer has no {loc.value}" if api else f"{loc} is not on the screen")
+            res.actual = res.expected
         else:
-            res.expected = step.value
+            expected = driver.fill(step.value) if api else step.value
+            res.expected = driver.mask(expected) if api else expected
             try:
                 actual = driver.text_of(loc, timeout)
-            except ElementNotFound:
-                res.actual = "(element not on the screen)"
+            except ElementNotFound as e:
+                res.actual = "(not in the answer)" if api else "(element not on the screen)"
+                if api:
+                    raise _StepFailed(f"{e}, expected \"{res.expected}\"") from None
                 raise _StepFailed(f"{loc} is not on the screen, expected it to show \"{step.value}\"") from None
-            res.actual = actual
-            if actual.strip() != step.value.strip():
+            res.actual = driver.mask(actual) if api else actual
+            if actual.strip() != expected.strip():
+                if api:
+                    raise _StepFailed(f"{loc} is \"{res.actual}\", expected \"{res.expected}\"")
                 raise _StepFailed(f"{loc} shows \"{actual}\", expected \"{step.value}\"")
     elif step.action == "check_not_shown":
-        res.expected = "not shown"
+        res.expected = "not in the answer" if api else "not shown"
         if driver.is_shown(loc, min(timeout, 3)):
-            res.actual = "shown"
-            raise _StepFailed(f"{loc} is on the screen, but it should not be")
-        res.actual = "not shown"
+            res.actual = "in the answer" if api else "shown"
+            raise _StepFailed(f"the answer has {loc.value}, but it should not" if api
+                              else f"{loc} is on the screen, but it should not be")
+        res.actual = res.expected
     elif step.action == "scroll_to":
         driver.scroll_to(step.target, timeout)
     elif step.action == "back":
@@ -164,10 +207,13 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     result = RunResult(name=plan.name, instruction=plan.instruction, status=PASSED,
                        started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package)
-    result.steps = [StepResult(number=i, action=s.action, target=s.target, value=s.shown_value(), summary=s.summary())
+    result.steps = [StepResult(number=i, action=s.action, target=s.target, value=shown_value(s), summary=s.summary())
                     for i, s in enumerate(plan.steps, 1)]
+    screen = getattr(driver, "has_screen", True)
 
     def snap(name: str) -> str:
+        if not screen:
+            return ""
         try:
             (folder / "screens" / name).write_bytes(driver.screenshot())
             return f"screens/{name}"
@@ -207,11 +253,18 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                 res.message = "The app crashed" + (f" ({res.message})" if res.message else "") + ": " + cause
             res.seconds = round(time.monotonic() - t0, 2)
             res.screenshot = snap(f"{res.number:02d}.png")
+            if not screen and (step.action == "request" or res.status == FAILED):
+                text = _optional(driver, "evidence", default="") or ""
+                if text:
+                    (folder / "screens" / f"{res.number:02d}.http.txt").write_text(text, encoding="utf-8")
+                    res.response = f"screens/{res.number:02d}.http.txt"
             if res.status == FAILED:
                 res.foreground = _optional(driver, "foreground_app", default="") or ""
                 try:
-                    (folder / "screens" / f"{res.number:02d}.xml").write_text(driver.page_source(), encoding="utf-8")
-                    res.page_source = f"screens/{res.number:02d}.xml"
+                    if screen:                              # APIs: the request and answer are already saved
+                        (folder / "screens" / f"{res.number:02d}.xml").write_text(driver.page_source(),
+                                                                                  encoding="utf-8")
+                        res.page_source = f"screens/{res.number:02d}.xml"
                 except Exception:
                     pass
                 result.status = FAILED

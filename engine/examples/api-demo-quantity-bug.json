@@ -1,0 +1,15 @@
+{
+  "name": "API: two lamps cost twice as much (finds a deliberate bug)",
+  "platform": "api",
+  "instruction": "Add 2 Desk Lamps (24.50 each) to the cart; the total should be 49. The demo API has a bug here.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/api/"},
+  "steps": [
+    {"action": "request", "target": "POST /login", "body": {"email": "demo@example.com", "password": "{{env:TB_WEB_PASSWORD}}"}, "description": "Log in as the demo user"},
+    {"action": "check_status", "value": "200", "description": "Login works"},
+    {"action": "save", "target": "json=token", "value": "token", "description": "Keep the login token"},
+    {"action": "request", "target": "POST /cart", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"product_id": 3, "quantity": 2}, "description": "Add 2 Desk Lamps"},
+    {"action": "check_status", "value": "201", "description": "They were added"},
+    {"action": "check", "target": "json=count", "value": "2", "description": "The cart counts 2 items"},
+    {"action": "check", "target": "json=total", "value": "49", "description": "The total is 2 x 24.50 = 49"}
+  ]
+}

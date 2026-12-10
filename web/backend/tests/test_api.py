@@ -357,3 +357,103 @@ class SeleniumSettingTests(ApiTests):
         d = make_driver(plan, self.app.state.db.settings())
         self.assertIsInstance(d, SeleniumWebDriver)
         self.assertEqual(d.browser_name, "edge")
+
+
+class StageFiveTests(unittest.TestCase):
+    """API testing in the web app: the demo API, the API recorder, and running API plans (real HTTP)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from testbuddy.demo_site import start
+        cls.server, shop = start()
+        cls.api_url = shop + "api/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.app = create_app(self.tmp.name, doctor=fake_doctor)
+        self.c = TestClient(self.app)
+        os.environ["TB_TEST_API_PW"] = "buddy123"
+
+    def tearDown(self):
+        os.environ.pop("TB_TEST_API_PW", None)
+        self.app.state.api_recorder.stop()
+        self.tmp.cleanup()
+
+    def wait(self, run_id):
+        for _ in range(200):
+            r = self.c.get(f"/api/runs/{run_id}").json()
+            if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):
+                return r
+            time.sleep(0.05)
+        self.fail("run did not finish")
+
+    def test_demo_api_is_served_by_the_app(self):
+        self.assertEqual(self.c.get("/demo-shop/api/products").json()["products"][0]["name"], "Trail Backpack")
+        r = self.c.post("/demo-shop/api/login", json={"email": "demo@example.com", "password": "x"})
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.c.get("/demo-shop/api/fail").status_code, 500)
+        ex = {e["file"]: e for e in self.c.get("/api/examples").json()}
+        self.assertEqual(ex["api-demo-cart.json"]["plan"]["app"]["url"], "http://testserver/demo-shop/api/")
+
+    def test_api_recorder_flow_and_run(self):
+        a = "/api/api-recorder"
+        self.assertEqual(self.c.post(a + "/start", json={"url": "not-a-url"}).status_code, 422)
+        s = self.c.post(a + "/start", json={"url": self.api_url}).json()
+        self.assertTrue(s["active"])
+        bad = self.c.post(a + "/send", json={"method": "POST", "path": "/login",
+                                             "body": '{"email": "demo@example.com", "password": "buddy123"}'})
+        self.assertEqual(bad.status_code, 422)                          # plain password refused
+        self.assertIn("env:NAME", bad.json()["detail"]["errors"][0])
+        s = self.c.post(a + "/send", json={"method": "POST", "path": "/login",
+                                           "body": '{"email": "demo@example.com", "password": "{{env:TB_TEST_API_PW}}"}'}).json()
+        self.assertEqual(s["answer"]["status"], 200)
+        self.assertEqual(s["answer"]["json"]["token"], "•••")            # masked in the page
+        self.c.post(a + "/check", json={"kind": "status"})
+        self.assertEqual(self.c.post(a + "/check", json={"kind": "field", "path": "token"}).status_code, 422)
+        s = self.c.post(a + "/save-value", json={"path": "token", "name": "token"}).json()
+        self.assertEqual(s["saved"], ["token"])
+        bad = self.c.post(a + "/send", json={"method": "GET", "path": "/cart",
+                                             "headers": {"Authorization": "Bearer abc123"}})
+        self.assertEqual(bad.status_code, 422)                          # literal token refused
+        s = self.c.post(a + "/send", json={"method": "POST", "path": "/cart", "body": '{"product_id": 2}',
+                                           "headers": {"Authorization": "Bearer {{token}}"}}).json()
+        self.assertEqual(s["answer"]["status"], 201)
+        self.c.post(a + "/check", json={"kind": "field", "path": "items[0].name"})
+        s = self.c.post(a + "/send", json={"method": "DELETE", "path": "/cart",
+                                           "headers": {"Authorization": "Bearer {{token}}"}}).json()
+        self.assertIn("deletes", s["needs_confirm"]["reason"])           # asks first, not sent
+        self.assertEqual(len(s["steps"]), 5)
+        r = self.c.post(a + "/save", json={"name": "Recorded API test"})
+        self.assertEqual(r.status_code, 201, r.text)
+        plan = r.json()["plan"]
+        self.assertEqual(plan["platform"], "api")
+        self.assertEqual([st["action"] for st in plan["steps"]],
+                         ["request", "check_status", "save", "request", "check"])
+        self.assertEqual(plan["steps"][4], {"action": "check", "target": "json=items[0].name", "value": "Bike Light",
+                                            "description": "Check items[0].name"})
+        run_id = self.c.post(f"/api/plans/{r.json()['id']}/run").json()["run_id"]
+        run = self.wait(run_id)
+        self.assertEqual(run["status"], "PASSED", run["message"])
+        self.assertEqual(run["device"]["platform"], "API")
+        text = self.c.get(f"/api/runs/{run_id}/files/{run['steps'][0]['response']}").text
+        self.assertIn("•••", text)
+        self.assertNotIn("buddy123", text)
+
+    def test_failed_api_run_has_diagnosis_and_bug_report(self):
+        plan = {"name": "mug", "platform": "api", "app": {"url": self.api_url}, "steps": [
+            {"action": "request", "target": "POST /login",
+             "body": {"email": "demo@example.com", "password": "{{env:TB_TEST_API_PW}}"}},
+            {"action": "save", "target": "json=token", "value": "token"},
+            {"action": "request", "target": "POST /cart", "headers": {"Authorization": "Bearer {{token}}"},
+             "body": {"product_id": 4}},
+            {"action": "check_status", "value": "201"}]}
+        pid = self.c.post("/api/plans", json={"plan": plan}).json()["id"]
+        run = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
+        self.assertEqual(run["diagnosis"]["category"], "APP_BUG")
+        report = self.c.get(f"/api/runs/{run['id']}/bug-report").text
+        self.assertIn("## Request and answer", report)
+        self.assertIn("HTTP 500", run["diagnosis"]["explanation"])
