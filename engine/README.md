@@ -182,7 +182,7 @@ python -m testbuddy run plan.json
 
 | Variable | |
 |---|---|
-| `TB_AI_PROVIDER` | `claude`, `openai`, `gemini`, `ollama`, or `mock`. Unset: AI is off |
+| `TB_AI_PROVIDER` | `claude`, `openai`, `gemini`, `ollama`, `copilot`, or `mock`. Unset: AI is off |
 | `TB_AI_MODEL` | Claude defaults to `claude-opus-5-5`; the others need it, e.g. `llama3.1` for Ollama |
 | `ANTHROPIC_API_KEY` | Claude. Or sign in once with `ant auth login` instead (needs `pip install anthropic`) |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY` | OpenAI, Google Gemini (`TB_OPENAI_URL` for another OpenAI-compatible server) |
@@ -190,6 +190,25 @@ python -m testbuddy run plan.json
 | `TB_AI_TIMEOUT` | seconds to wait for an answer, default 180 |
 
 `mock` uses no AI: fixed rules, every plan named “MOCK” and labelled “not by AI”. It is for trying the screens.
+
+**GitHub Copilot.** GitHub has no Copilot API key for apps (its “GitHub Models” API was retired on 30 July 2026),
+so Test Buddy offers the two official routes:
+
+- *Copy and paste with Copilot Chat* (no setup, works on any computer, also with any other AI chat):
+  ```powershell
+  python -m testbuddy ai prompt "log in and check the welcome text" --url http://127.0.0.1:8765/demo-shop/ --out prompt.txt
+  # paste prompt.txt into Copilot Chat, save its answer as answer.txt, then:
+  python -m testbuddy ai plan "log in and check the welcome text" --url http://127.0.0.1:8765/demo-shop/ --answer-file answer.txt --out plan.json
+  ```
+  The answer gets the same plan check. If it fails, Test Buddy prints a prompt to paste back so Copilot corrects it.
+  The web app's AI agent page has the same flow (tab “GitHub Copilot Chat”), with a Copy button.
+- *Automatic, with GitHub's Copilot CLI*: `npm install -g @github/copilot`, run `copilot login` once, then set
+  `TB_AI_PROVIDER=copilot` (optional `TB_AI_MODEL`). Test Buddy runs `copilot` locked down: the prompt goes in on
+  standard input, never on the command line; it runs in a new empty folder; its shell, file-writing and web tools
+  are denied; it may not stop to ask questions; “allow all” settings are not passed on. It can only answer.
+  Token counts and cost are not known (they come out of your Copilot subscription).
+
+At work, follow your company's rules for what may be sent to Copilot.
 
 Rules, whatever the provider: the AI only writes a plan (data); it never runs code. Every plan goes through the
 same plan check as a hand-written one; if it fails, the AI gets one correction round with the problems, then the
@@ -215,15 +234,16 @@ and Slack against fake servers on this computer: JUnit and summaries, exit codes
 without a flag, Jira Cloud and Server styles, no duplicates, attachments, clear errors without keys. 19 for the
 AI plan writer against fake provider servers that answer in each service's format (Claude, OpenAI, Gemini,
 Ollama): the request each one gets, keys only in their header and never in errors, the correction round, risky
-steps, the labelled mock, setup errors, the `.env` reader and the `ai` command.
+steps, the labelled mock, setup errors, the `.env` reader and the `ai` command. 5 for GitHub Copilot: the Copilot
+CLI against a stand-in `copilot` program (the flags, the empty folder, the prompt only on standard input, sign-in
+errors, not installed) and copy and paste (from the module, the command line, a wrong answer and its fix prompt).
 
 ## Status
 
-Tested: the 108 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 113 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge) against the demo website; APIs against the demo
 API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
-(only fake ones on this computer); the GitHub Actions workflow outside this repository; any real AI model (no
-key and no Ollama on the test computer: only fake provider servers and the mock), so the quality of AI-written plans
+(only fake ones on this computer); the GitHub Actions workflow outside this repository; any real AI model and the real Copilot CLI or Copilot Chat (no key, no Ollama and no Copilot CLI on the test computer: only fake provider servers and the mock), so the quality of AI-written plans
 is unknown.
 Not yet: AI that looks at the app while writing or fixing a test, real phones, iOS, Firefox and Safari, real-world
 websites beyond the demo.

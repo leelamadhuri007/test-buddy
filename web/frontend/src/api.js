@@ -12,6 +12,7 @@ async function call(method, url, body) {
     const d = data?.detail
     const err = new Error(typeof d === 'string' ? d : d?.errors ? d.errors.join('\n') : `Request failed (${res.status})`)
     err.errors = d?.errors
+    err.detail = d
     err.status = res.status
     throw err
   }

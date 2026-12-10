@@ -16,6 +16,29 @@ export default function Agent() {
   const [draft, setDraft] = useState(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState(null)
+  const [chosenMode, setMode] = useState(null)        // 'auto' (AI provider) or 'paste' (Copilot Chat)
+  const [prompt, setPrompt] = useState('')
+  const [answer, setAnswer] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  const form = { request, platform, url, package: pkg }
+  const getPrompt = async () => {
+    setBusy('prompt'); setError(null); setDraft(null); setCopied(false)
+    try { setPrompt((await api.post('/api/ai/prompt', form)).prompt) } catch (e) { setError(e) }
+    setBusy('')
+  }
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(prompt); setCopied(true) } catch { setCopied(false) }
+  }
+  const checkAnswer = async () => {
+    setBusy('check'); setError(null); setDraft(null)
+    try { setDraft(await api.post('/api/ai/answer', { ...form, answer })) }
+    catch (e) {
+      setError(e)
+      if (e.detail?.fix_prompt) { setPrompt(e.detail.fix_prompt); setAnswer(''); setCopied(false) }
+    }
+    setBusy('')
+  }
 
   const write = async () => {
     setBusy('write'); setError(null); setDraft(null)
@@ -36,11 +59,27 @@ export default function Agent() {
   }
 
   if (!status) return <><PageTitle>AI agent</PageTitle><ErrorBox error={statusError} /></>
+  const mode = chosenMode || (status.configured ? 'auto' : 'paste')
   return (
     <>
       <PageTitle>AI agent</PageTitle>
-      <ProviderCard status={status} />
-      {status.configured && (
+      <div className="mb-4 flex flex-wrap gap-2" role="tablist">
+        {[['auto', status.configured ? `Automatic: ${status.mock ? 'Mock' : status.label}` : 'Automatic (not set up)'],
+          ['paste', 'GitHub Copilot Chat (copy and paste)']].map(([k, label]) => (
+          <button key={k} role="tab" aria-selected={mode === k} className={mode === k ? 'btn-primary' : 'btn-ghost'}
+            onClick={() => { setMode(k); setDraft(null); setError(null) }}>{label}</button>
+        ))}
+      </div>
+      {mode === 'auto' && <ProviderCard status={status} />}
+      {mode === 'paste' && (
+        <div className="card max-w-3xl">
+          <p className="font-semibold">Use GitHub Copilot Chat: no key, no setup</p>
+          <p className="mt-1 text-sm">Describe the test, copy the prompt into Copilot Chat (VS Code, Visual Studio or github.com; any AI chat works),
+            then paste Copilot's answer back here. Test Buddy checks it exactly like any AI plan. Test Buddy sends nothing itself.</p>
+          <p className="mt-1 text-xs muted">At work, follow your company's rules for what may be pasted into Copilot.</p>
+        </div>
+      )}
+      {(mode === 'paste' || status.configured) && (
         <div className="card mt-4 max-w-3xl">
           <label className="font-semibold" htmlFor="ai-request">What should the test check?</label>
           <textarea id="ai-request" className="input mt-1 min-h-24" maxLength={4000} value={request}
@@ -63,13 +102,35 @@ export default function Agent() {
           )}
           <p className="mt-2 text-xs muted">
             Never write passwords here: the plan will read them from this computer (env:NAME).
-            {!status.mock && ` Your description is sent to ${status.label}.`}
+            {mode === 'auto' && !status.mock && ` Your description is sent to ${status.label}.`}
           </p>
           <div className="mt-3 flex gap-2">
-            <button className="btn-primary" disabled={!request.trim() || !!busy} onClick={write}>
-              {busy === 'write' ? 'Writing the plan…' : '✦ Write the plan'}
+            {mode === 'auto' ? (
+              <button className="btn-primary" disabled={!request.trim() || !!busy} onClick={write}>
+                {busy === 'write' ? 'Writing the plan…' : '✦ Write the plan'}
+              </button>
+            ) : (
+              <button className="btn-primary" disabled={!request.trim() || !!busy} onClick={getPrompt}>1. Get the prompt</button>
+            )}
+          </div>
+        </div>
+      )}
+      {mode === 'paste' && prompt && (
+        <div className="card mt-4 max-w-3xl">
+          <div className="flex items-center justify-between gap-2">
+            <label className="font-semibold" htmlFor="ai-prompt">2. Paste this into Copilot Chat</label>
+            <button className="btn-ghost" onClick={copy}>{copied ? '✓ Copied' : 'Copy'}</button>
+          </div>
+          <textarea id="ai-prompt" className="input mono mt-1 h-40" readOnly value={prompt} />
+          <label className="mt-3 block font-semibold" htmlFor="ai-answer">3. Paste Copilot's answer here</label>
+          <textarea id="ai-answer" className="input mono mt-1 h-40" value={answer} onChange={(e) => setAnswer(e.target.value)}
+            placeholder='{"name": "...", "steps": [...]}  (a ```json block is fine too)' />
+          <div className="mt-3">
+            <button className="btn-primary" disabled={!answer.trim() || !!busy} onClick={checkAnswer}>
+              {busy === 'check' ? 'Checking…' : '4. Check the answer'}
             </button>
           </div>
+          {error?.detail?.fix_prompt && <p className="mt-2 text-sm">The prompt above now asks Copilot to fix the problems: copy it into the same chat.</p>}
         </div>
       )}
       <div className="mt-4 max-w-3xl"><ErrorBox error={error} /></div>
@@ -89,6 +150,7 @@ function ProviderCard({ status }) {
         <ul className="mt-2 list-disc pl-5 text-sm">
           <li><b>Free, on this computer:</b> install Ollama, run <span className="mono">ollama pull llama3.1</span>, then <span className="mono">TB_AI_PROVIDER=ollama</span> and <span className="mono">TB_AI_MODEL=llama3.1</span></li>
           <li><b>Claude:</b> <span className="mono">TB_AI_PROVIDER=claude</span> and sign in with <span className="mono">ant auth login</span> (or set <span className="mono">ANTHROPIC_API_KEY</span>)</li>
+          <li><b>GitHub Copilot (automatic):</b> install GitHub's Copilot CLI (<span className="mono">npm install -g @github/copilot</span>), run <span className="mono">copilot login</span> once, then <span className="mono">TB_AI_PROVIDER=copilot</span>. Or use the <b>Copilot Chat</b> tab above with no setup</li>
           <li><b>OpenAI / Gemini:</b> <span className="mono">TB_AI_PROVIDER=openai</span> or <span className="mono">gemini</span>, <span className="mono">TB_AI_MODEL</span>, and the key</li>
           <li><b>Try without AI:</b> <span className="mono">TB_AI_PROVIDER=mock</span> (fixed rules, clearly labelled, no AI)</li>
         </ul>
@@ -133,9 +195,9 @@ function DraftView({ draft, busy, onSave, onRun }) {
       <p className="text-lg font-semibold">{draft.plan.name}</p>
       {draft.plan.instruction && <p className="mt-1 text-sm">{draft.plan.instruction}</p>}
       <p className="mt-1 text-xs muted">
-        Written by {draft.provider}{draft.mock ? '' : ` ${draft.model}`}
+        {draft.usage.length === 0 ? 'Pasted from a chat' : `Written by ${draft.provider}${draft.mock ? '' : ` ${draft.model}`}`}
         {draft.attempts > 1 && ' (corrected once after the plan check)'}
-        {!draft.mock && ` · ${tokens.toLocaleString()} tokens${cost === 0 ? ' · no cost' : cost !== null ? ` · about $${cost.toFixed(4)}` : ' · cost not known'}`}
+        {!draft.mock && draft.usage.length > 0 && ` · ${tokens.toLocaleString()} tokens${cost === 0 ? ' · no cost' : cost !== null ? ` · about $${cost.toFixed(4)}` : ' · cost not known'}`}
         {' '}· The plan passed Test Buddy's plan check.
       </p>
       <ol className="mt-3 space-y-1.5">

@@ -37,7 +37,7 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Page | What it does |
 |---|---|
 | Dashboard | Number of plans and runs, pass rate of the last 20 runs, recent runs with the reason for each result |
-| AI agent | Optional. Describe a test in words, choose website, API or Android app; the AI writes a plan that has passed the plan check, with its guesses, questions and risky steps listed. **Save and open in editor** or **Save and run** (nothing is saved or run before you click). Shows which provider is used, a loud **MOCK — NOT AI** badge for the mock, and tokens used. Without a provider it explains the setup (Ollama is free). See engine/README.md |
+| AI agent | Optional. Describe a test in words, choose website, API or Android app; the AI writes a plan that has passed the plan check, with its guesses, questions and risky steps listed. **Save and open in editor** or **Save and run** (nothing is saved or run before you click). A **GitHub Copilot Chat (copy and paste)** tab works with no setup at all: get the prompt, Copy, paste Copilot's answer back, and it is checked the same way (a wrong answer gives a ready-made fix prompt). Shows which provider is used, a loud **MOCK — NOT AI** badge for the mock, and tokens used. Without a provider it explains the setup (Ollama is free). See engine/README.md |
 | Record a test | The live phone screen, or a website, in the browser. Click to tap, type and check; every action becomes a step with a robust locator. For an **API**: send requests, see the answer, and click **Check** or **Save** next to any value. No AI, no code |
 | Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
 | Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
@@ -73,7 +73,7 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
-Tested: 66 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
+Tested: 67 web app tests (fake device; one in a real browser). In the browser on the Android 11 emulator with My Demo App:
 - Stage 2: a passing run (14/14), the deliberately wrong plan (fails at step 11), a checkout step blocked from the
   approval card, plan checks, settings, dashboard.
 - Stage 3: a test recorded by clicking (4 steps) that then passed on its own; a real app crash found and diagnosed
@@ -99,6 +99,10 @@ Tested: 66 web app tests (fake device; one in a real browser). In the browser on
   QA-101 (one duplicate search, the issue, 2 attachments) and the run page then linked to it; **Send to Slack**
   sent the summary. Neither the demo password nor the Jira token was in anything sent. The confirm dialogs were
   answered automatically in the browser check (their text was checked). Not tested: a real Jira or Slack.
+- Stage 6.6 (GitHub Copilot Chat, copy and paste, with AI switched off): a description gave the prompt; a
+  deliberately wrong answer (action “click”) was refused and the prompt box changed to the fix prompt; a corrected
+  answer (typed by hand standing in for Copilot: this checks the screens, not Copilot) passed the check, showed
+  6 steps with guesses and questions, and **Save and run** passed 6/6 in Chromium on the demo shop.
 - Stage 6.5 (AI agent page): with the mock provider, a description became a 2-step MOCK plan (clearly labelled),
   **Save and run** passed 2/2 in Chromium on the demo shop. With a stand-in for Ollama on this computer (it answers
   one fixed plan in Ollama's format: this checks the screens, not an AI), an API plan showed with its steps,
