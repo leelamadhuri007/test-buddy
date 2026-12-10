@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+@theme {
+  --color-pass: #0aac23;
+  --color-fail: #dc3c3d;
+  --color-block: #fbb315;
+  --color-err: #f18a59;
+  --font-sans: system-ui, "Segoe UI", sans-serif;
+}
+
+body { @apply bg-neutral-100 text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100; }
+@utility card { @apply rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-800/60; }
+@utility btn { @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed; }
+@utility btn-primary { @apply btn bg-indigo-600 text-white hover:bg-indigo-700; }
+@utility btn-ghost { @apply btn border border-neutral-300 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800; }
+@utility btn-danger { @apply btn border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950; }
+@utility input { @apply w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900; }
+@utility muted { @apply text-neutral-500 dark:text-neutral-400; }
+@utility mono { @apply font-mono text-xs; }

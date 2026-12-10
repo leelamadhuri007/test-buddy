@@ -121,8 +121,19 @@ def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
 
 def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float = 10.0,
              approve: Callable[[Step, str], bool] = lambda step, reason: False,
-             on_step: Callable[[StepResult], None] | None = None) -> RunResult:
-    """Run the plan and write results.json + screenshots into a new folder under out_root."""
+             on_step: Callable[[StepResult], None] | None = None,
+             on_event: Callable[[str, RunResult, int], None] | None = None) -> RunResult:
+    """Run the plan and write results.json + screenshots into a new folder under out_root.
+
+    on_step(step_result) is called after every finished step; on_event(kind, result, step_number) is called with
+    kind "started" (device ready) and "step" (a step is about to run), for live progress displays."""
+
+    def event(kind: str, number: int = 0) -> None:
+        if on_event:
+            try:
+                on_event(kind, result, number)
+            except Exception:                               # a display problem must never break a run
+                pass
     start = time.monotonic()
     now = dt.datetime.now()
     safe_name = "".join(c if c.isalnum() else "-" for c in plan.name.lower()).strip("-")[:40] or "run"
@@ -143,8 +154,10 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     try:
         result.device = driver.start()
         snap("00-start.png")
+        event("started")
         for step, res in zip(plan.steps, result.steps):
             t0 = time.monotonic()
+            event("step", res.number)
             reason = needs_approval(step)
             if reason and not approve(step, reason):
                 res.status, res.message = BLOCKED, f"needs approval: this step {reason}; it was not approved"

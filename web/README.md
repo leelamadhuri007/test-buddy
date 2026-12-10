@@ -1,0 +1,68 @@
+# Test Buddy web app
+
+A web page around the [engine](../engine): create test plans in a form, press **Run**, watch the steps tick off live
+on the Android device, approve or block risky steps, and keep a history of every run with screenshots.
+
+It runs on your own computer only (`http://127.0.0.1:8765`). There is no login yet, so it is deliberately not
+reachable from other computers.
+
+## One-time setup
+
+Needs Python 3.10+ and Node.js 20+. From the repository folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File web\setup.ps1
+```
+
+This creates `.venv` (Python packages) and builds the web interface. Nothing is installed system-wide.
+
+## Start it
+
+1. Start the Android emulator (or connect a phone) and run `appium` in a terminal.
+2. If a plan types a secret (`env:NAME`), set it in the same terminal first, for the demo:
+   `$env:TB_DEMO_PASSWORD = "10203040"` (My Demo App's published demo password).
+3. Start Test Buddy:
+
+```powershell
+.venv\Scripts\python -m testbuddy_web
+```
+
+The page opens in your browser. Press Ctrl+C in the terminal to stop it.
+
+## Pages
+
+| Page | What it does |
+|---|---|
+| Dashboard | Number of plans and runs, pass rate of the last 20 runs, recent runs with the reason for each result |
+| AI agent | Says plainly that the AI is not connected yet (needs a Claude API key; next stage) |
+| Test plans | Your plans, last result, Run. Examples for the free demo app can be added with one click |
+| Plan editor | Name, app, and steps in a form (or as JSON). Mistakes are listed in plain English before saving |
+| Run | Live progress, screenshot after every step, expected vs actual, the approval card for risky steps, link to the full report |
+| Devices & settings | Readiness check (adb, device, Appium, Java, API key) and settings: app file, device, Appium address, wait time |
+
+## Rules
+
+- One test at a time (one device). Starting a second shows "A test is already running".
+- Risky steps (pay, transfer, buy, checkout, delete, confirm...) pause the run and show **Block / Approve**. No answer in
+  10 minutes means blocked.
+- Secrets are never stored: `env:NAME` values are read from the computer when the step runs and shown as hidden.
+- Run files are only served from inside their run folder.
+- Data: `web/data/testbuddy.db` (SQLite) and `web/data/runs/` (reports, screenshots). Both are ignored by git.
+
+## For developers
+
+- Backend: `web/backend/testbuddy_web` (FastAPI). `app.py` API, `runs.py` background runs and approvals, `db.py` SQLite.
+- Frontend: `web/frontend` (React 19, Vite, Tailwind 4). `npm run dev` serves it on :5173 with API calls sent to
+  :8765; `npm run build` makes `dist/`, which the backend serves.
+- Tests (fake device, no emulator needed):
+
+```powershell
+cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
+```
+
+## Status
+
+Tested: 11 API tests; in the browser on the Android 11 emulator, a passing run (14/14), the deliberately wrong plan
+(fails at step 11), a plan created in the form whose checkout step was blocked from the approval card, the plan
+checks, settings and the dashboard.
+Not yet: the AI agent, login and multiple users, several devices at once, iOS, real phones.

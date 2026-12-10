@@ -1,0 +1,63 @@
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { api } from '../api.js'
+import { Badge, ErrorBox, PageTitle, usePoll, when } from '../ui.jsx'
+
+export async function startRun(planId, navigate, setError) {
+  try {
+    const { run_id } = await api.post(`/api/plans/${planId}/run`)
+    navigate(`/runs/${run_id}`)
+  } catch (e) { setError(e) }
+}
+
+export default function Plans() {
+  const navigate = useNavigate()
+  const [plans, loadError, reload] = usePoll(() => api.get('/api/plans'), 0)
+  const [examples] = usePoll(() => api.get('/api/examples'), 0)
+  const [error, setError] = useState(null)
+
+  const addExample = async (ex) => {
+    try { await api.post('/api/plans', { plan: ex.plan }); reload() } catch (e) { setError(e) }
+  }
+
+  return (
+    <>
+      <PageTitle actions={<Link className="btn-primary" to="/plans/new">+ New plan</Link>}>Test plans</PageTitle>
+      <ErrorBox error={error || loadError} />
+      <div className="card">
+        {plans?.length === 0 && <p className="muted text-sm">No plans yet. Create one, or add an example below.</p>}
+        {plans?.length > 0 && (
+          <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
+            {plans.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <Link to={`/plans/${p.id}`} className="font-semibold hover:underline">{p.name}</Link>
+                  <div className="text-xs muted">{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>
+                </div>
+                <div className="flex items-center gap-2 text-xs muted">
+                  Last run: {p.last_status ? <Badge status={p.last_status} /> : 'never'}
+                </div>
+                <Link className="btn-ghost" to={`/plans/${p.id}`}>Edit</Link>
+                <button className="btn-primary" onClick={() => startRun(p.id, navigate, setError)}>▶ Run</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {examples?.length > 0 && (
+        <div className="card mt-5">
+          <h2 className="mb-1 font-semibold">Examples</h2>
+          <p className="mb-3 text-sm muted">Ready-made plans for the free Sauce Labs demo app. Set the app file in Devices &amp; settings first.</p>
+          <ul className="space-y-2">
+            {examples.map((ex) => (
+              <li key={ex.file} className="flex items-center justify-between gap-3 text-sm">
+                <span>{ex.name} <span className="muted">({ex.steps} steps)</span></span>
+                <button className="btn-ghost" onClick={() => addExample(ex)}>Add to my plans</button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  )
+}

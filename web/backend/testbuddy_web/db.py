@@ -1,0 +1,164 @@
+"""SQLite storage: test plans, runs (with their steps) and settings. One file, no server to install."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import closing, contextmanager
+from datetime import datetime
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS plans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,              -- the plan JSON (same format as engine/examples)
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id INTEGER,
+    plan_name TEXT NOT NULL,
+    status TEXT NOT NULL,            -- QUEUED STARTING RUNNING WAITING_APPROVAL PASSED FAILED BLOCKED ERROR
+    message TEXT NOT NULL DEFAULT '',
+    created TEXT NOT NULL,
+    started TEXT,
+    finished TEXT,
+    seconds REAL,
+    folder TEXT,
+    device TEXT NOT NULL DEFAULT '{}',
+    steps TEXT NOT NULL DEFAULT '[]',
+    current_step INTEGER,
+    approval TEXT                    -- JSON {step, summary, reason} while waiting for a person
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+DEFAULT_SETTINGS = {"appium_url": "http://127.0.0.1:4723", "udid": "", "app_path": "", "timeout": "10"}
+
+
+def now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        with self._conn() as c:
+            c.executescript(SCHEMA)
+            # a run that was in progress when the server stopped can never finish: say so
+            c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
+                      "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
+
+    @contextmanager
+    def _conn(self):
+        """A connection that commits on success and is always closed (Windows keeps open files locked)."""
+        with closing(sqlite3.connect(self.path, timeout=10)) as c:
+            c.row_factory = sqlite3.Row
+            with c:
+                yield c
+
+    def _exec(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock, self._conn() as c:
+            cur = c.execute(sql, args)
+            return cur.fetchall()
+
+    def _insert(self, sql: str, args: tuple) -> int:
+        with self._lock, self._conn() as c:
+            return c.execute(sql, args).lastrowid
+
+    # ---------------------------------------------------------------- plans
+
+    def list_plans(self) -> list[dict]:
+        rows = self._exec("""SELECT p.id, p.name, p.updated, p.body,
+                             (SELECT status FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_status,
+                             (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run
+                             FROM plans p ORDER BY p.updated DESC""")
+        out = []
+        for r in rows:
+            body = json.loads(r["body"])
+            out.append({"id": r["id"], "name": r["name"], "updated": r["updated"], "steps": len(body.get("steps", [])),
+                        "app": (body.get("app") or {}).get("package", ""), "last_status": r["last_status"],
+                        "last_run": r["last_run"]})
+        return out
+
+    def get_plan(self, plan_id: int) -> dict | None:
+        rows = self._exec("SELECT * FROM plans WHERE id=?", (plan_id,))
+        if not rows:
+            return None
+        r = rows[0]
+        return {"id": r["id"], "name": r["name"], "created": r["created"], "updated": r["updated"],
+                "plan": json.loads(r["body"])}
+
+    def create_plan(self, body: dict) -> int:
+        t = now()
+        return self._insert("INSERT INTO plans (name, body, created, updated) VALUES (?,?,?,?)",
+                            (body["name"], json.dumps(body), t, t))
+
+    def update_plan(self, plan_id: int, body: dict) -> bool:
+        self._exec("UPDATE plans SET name=?, body=?, updated=? WHERE id=?", (body["name"], json.dumps(body), now(),
+                                                                              plan_id))
+        return self.get_plan(plan_id) is not None
+
+    def delete_plan(self, plan_id: int) -> None:
+        self._exec("DELETE FROM plans WHERE id=?", (plan_id,))
+
+    # ---------------------------------------------------------------- runs
+
+    def create_run(self, plan_id: int | None, plan_name: str, steps: list[dict]) -> int:
+        return self._insert("INSERT INTO runs (plan_id, plan_name, status, created, steps) VALUES (?,?,?,?,?)",
+                            (plan_id, plan_name, "QUEUED", now(), json.dumps(steps)))
+
+    def update_run(self, run_id: int, **fields) -> None:
+        if not fields:
+            return
+        for k in ("device", "steps", "approval"):
+            if k in fields and fields[k] is not None and not isinstance(fields[k], str):
+                fields[k] = json.dumps(fields[k])
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self._exec(f"UPDATE runs SET {cols} WHERE id=?", (*fields.values(), run_id))
+
+    def _run_dict(self, r: sqlite3.Row) -> dict:
+        d = dict(r)
+        d["device"] = json.loads(d["device"] or "{}")
+        d["steps"] = json.loads(d["steps"] or "[]")
+        d["approval"] = json.loads(d["approval"]) if d["approval"] else None
+        return d
+
+    def get_run(self, run_id: int) -> dict | None:
+        rows = self._exec("SELECT * FROM runs WHERE id=?", (run_id,))
+        return self._run_dict(rows[0]) if rows else None
+
+    def list_runs(self, limit: int = 100, plan_id: int | None = None) -> list[dict]:
+        if plan_id is None:
+            rows = self._exec("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))
+        else:
+            rows = self._exec("SELECT * FROM runs WHERE plan_id=? ORDER BY id DESC LIMIT ?", (plan_id, limit))
+        out = []
+        for r in rows:
+            d = self._run_dict(r)
+            d["counts"] = {s: sum(1 for st in d["steps"] if st.get("status") == s)
+                           for s in ("PASSED", "FAILED", "BLOCKED", "SKIPPED")}
+            del d["steps"]
+            out.append(d)
+        return out
+
+    # ---------------------------------------------------------------- settings
+
+    def settings(self) -> dict:
+        out = dict(DEFAULT_SETTINGS)
+        out.update({r["key"]: r["value"] for r in self._exec("SELECT key, value FROM settings")})
+        return out
+
+    def save_settings(self, values: dict) -> dict:
+        for k, v in values.items():
+            if k in DEFAULT_SETTINGS:
+                self._exec("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=?",
+                           (k, str(v), str(v)))
+        return self.settings()
