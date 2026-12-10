@@ -28,7 +28,7 @@ import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
 /**
- * Test Buddy live mode: drive an Android app on a real device, one action at a time, and record
+ * Test Buddy live mode: drive an Android or iOS app on a real device, one action at a time, and record
  * every action with the locator that worked. An AI assistant (GitHub Copilot, Claude) runs these
  * commands, looks at each screen, and at the end turns the recording into test code.
  *
@@ -55,6 +55,8 @@ import org.xml.sax.InputSource;
  *   java LiveDevice.java code           write the code again (code --no-open: don't open Notepad)
  *
  * Locators: id=..., text=..., textcontains=..., desc=... (content-desc), xpath=...
+ * iOS (platform=ios in live.properties): id = accessibility identifier (name), text = label, desc = accessibility id.
+ *   java LiveDevice.java parse <screen.xml>  list the elements of a saved screen (no device needed)
  * Add |2 to pick the 2nd match, e.g. id=titleTV|2.
  *
  * Settings come from live.properties (see live.properties.example). The Perfecto security token
@@ -78,8 +80,8 @@ public class LiveDevice {
             return;
         }
         try {
-            loadConfig();
             String command = args[0];
+            if (!command.equals("parse")) loadConfig();   // parse reads a saved screen: no settings needed
             String[] rest = Arrays.copyOfRange(args, 1, args.length);
             switch (command) {
                 case "start" -> start();
@@ -94,6 +96,7 @@ public class LiveDevice {
                 case "log" -> printLog();
                 case "stop" -> stop();
                 case "code" -> code(rest);
+                case "parse" -> parseFile(rest);
                 default -> throw new LiveError("Unknown command '" + command + "'. Run: java LiveDevice.java help");
             }
         } catch (LiveError e) {
@@ -114,16 +117,23 @@ public class LiveDevice {
         String target = conf("target", "local").toLowerCase();
         String server;
         Map<String, Object> caps = new LinkedHashMap<>();
-        caps.put("platformName", "Android");
-        caps.put("appium:automationName", "UiAutomator2");
         caps.put("appium:newCommandTimeout", Integer.parseInt(conf("idleTimeoutSeconds", "900")));
-        if (!conf("appPackage", "").isEmpty()) caps.put("appium:appPackage", conf("appPackage", ""));
-        if (!conf("appActivity", "").isEmpty()) caps.put("appium:appActivity", conf("appActivity", ""));
-        // Accept whatever screen the app opens on: many apps show a splash activity that hands over to another one,
-        // and Appium would otherwise fail with "activity never started".
-        caps.put("appium:appWaitActivity", conf("appWaitActivity", "*"));
-        caps.put("appium:appWaitDuration", 60_000);
-        caps.put("appium:autoGrantPermissions", true);
+        if (ios()) {
+            caps.put("platformName", "iOS");
+            caps.put("appium:automationName", "XCUITest");
+            if (!conf("bundleId", "").isEmpty()) caps.put("appium:bundleId", conf("bundleId", ""));
+            caps.put("appium:autoAcceptAlerts", conf("autoAcceptAlerts", "false").equalsIgnoreCase("true"));
+        } else {
+            caps.put("platformName", "Android");
+            caps.put("appium:automationName", "UiAutomator2");
+            if (!conf("appPackage", "").isEmpty()) caps.put("appium:appPackage", conf("appPackage", ""));
+            if (!conf("appActivity", "").isEmpty()) caps.put("appium:appActivity", conf("appActivity", ""));
+            // Accept whatever screen the app opens on: many apps show a splash activity that hands over to another one,
+            // and Appium would otherwise fail with "activity never started".
+            caps.put("appium:appWaitActivity", conf("appWaitActivity", "*"));
+            caps.put("appium:appWaitDuration", 60_000);
+            caps.put("appium:autoGrantPermissions", true);
+        }
 
         if (target.equals("perfecto")) {
             String cloud = required("cloudName");
@@ -134,13 +144,14 @@ public class LiveDevice {
             perfecto.put("scriptName", "Test Buddy live session");
             perfecto.put("autoInstrument", true);
             putIfSet(perfecto, "app", conf("app", ""));
-            putIfSet(perfecto, "appPackage", conf("appPackage", ""));
+            if (ios()) putIfSet(perfecto, "bundleId", conf("bundleId", ""));
+            else putIfSet(perfecto, "appPackage", conf("appPackage", ""));
             putIfSet(perfecto, "model", conf("model", ""));
             putIfSet(perfecto, "deviceName", conf("deviceName", ""));
             putIfSet(perfecto, "platformVersion", conf("platformVersion", ""));
             if (!perfecto.containsKey("model") && !perfecto.containsKey("deviceName")
                     && !perfecto.containsKey("platformVersion")) {
-                // nothing chosen: any Android version, so Perfecto takes whichever Android device is free
+                // nothing chosen: any version, so Perfecto takes whichever device of this platform is free
                 // (left empty, Perfecto only looks for devices on the newest Android version)
                 perfecto.put("platformVersion", ".*");
             }
@@ -156,7 +167,7 @@ public class LiveDevice {
                 if (!Files.isRegularFile(apk)) throw new LiveError("localApp not found: " + app);
                 caps.put("appium:app", apk.toAbsolutePath().toString());
             }
-            caps.put("appium:uiautomator2ServerLaunchTimeout", 120_000);
+            if (!ios()) caps.put("appium:uiautomator2ServerLaunchTimeout", 120_000);
             putIfSet(caps, "appium:udid", conf("localDevice", ""));
         }
 
@@ -201,7 +212,8 @@ public class LiveDevice {
         String header = "# Test Buddy live session\n\n"
                 + "- Started: " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")) + "\n"
                 + "- Target: " + target + "\n"
-                + "- App package: " + conf("appPackage", "(not set)") + "\n\n"
+                + (ios() ? "- Platform: iOS\n- Bundle id: " + conf("bundleId", "(not set)")
+                         : "- App package: " + conf("appPackage", "(not set)")) + "\n\n"
                 + "| # | Action | Locator | Value | Element | Result |\n"
                 + "|---|---|---|---|---|---|\n";
         Files.writeString(log, header, StandardCharsets.UTF_8);
@@ -326,6 +338,19 @@ public class LiveDevice {
         needSession();
         if (args.length < 1) throw new LiveError("Usage: scroll <visible text to scroll to>");
         String text = String.join(" ", args);
+        if (ios()) {
+            String predicate = "label == " + javaString(text);
+            try {
+                session("POST", "/execute/sync", Map.of("script", "mobile: scroll",
+                        "args", List.of(Map.of("predicateString", predicate))));
+            } catch (LiveError e) {
+                // some apps/screens do not scroll this way: fall through to the visibility check below
+            }
+            findWith("-ios predicate string", predicate, 1);
+            record("scroll", "text=" + text, "", "", "ok");
+            System.out.println("Scrolled to \"" + text + "\"");
+            return;
+        }
         String selector = "new UiScrollable(new UiSelector().scrollable(true))"
                 + ".scrollIntoView(new UiSelector().text(" + javaString(text) + "))";
         findWith("-android uiautomator", selector, 1);
@@ -378,7 +403,9 @@ public class LiveDevice {
         }
         Files.deleteIfExists(workDir.resolve("session.properties"));
         System.out.println("Session closed. Recording: " + workDir.resolve("actions.md").toAbsolutePath());
-        if (Files.exists(workDir.resolve("actions.tsv"))) {
+        if (ios()) {
+            System.out.println("(iOS: no generic code package is written; write the steps from the recording.)");
+        } else if (Files.exists(workDir.resolve("actions.tsv"))) {
             generateCode(conf("openCodeInNotepad", "true").equalsIgnoreCase("true"));
         }
     }
@@ -1630,7 +1657,84 @@ public class LiveDevice {
         }
     }
 
+    private static boolean ios() {
+        return conf("platform", "android").trim().equalsIgnoreCase("ios");
+    }
+
+    /** parse <file.xml>: the element list of a saved screen (screens/NN.xml), without a device. */
+    private static void parseFile(String[] args) throws Exception {
+        if (args.length != 1) throw new LiveError("Usage: parse <screens/NN.xml>");
+        String xml = Files.readString(Path.of(args[0]), StandardCharsets.UTF_8);
+        boolean iosXml = xml.contains("XCUIElementType");
+        List<Item> items = iosXml ? parseIosScreen(xml) : parseScreen(xml);
+        System.out.println((iosXml ? "iOS" : "Android") + " screen " + args[0] + ": " + items.size() + " elements");
+        for (int i = 0; i < items.size(); i++) {
+            System.out.println("[" + (i + 1) + "] " + items.get(i).describe() + "   -> " + items.get(i).locator);
+        }
+    }
+
+    private static final java.util.Set<String> IOS_CONTAINERS = java.util.Set.of("Application", "Window", "Other",
+            "ScrollView", "Table", "CollectionView", "StatusBar", "NavigationBar", "TabBar", "Toolbar", "Keyboard",
+            "WebView", "Group");
+    private static final java.util.Set<String> IOS_TAPPABLE = java.util.Set.of("Button", "Cell", "Link", "Switch",
+            "TextField", "SecureTextField", "SearchField", "TextView", "SegmentedControl", "Slider", "Stepper",
+            "PickerWheel", "Tab", "MenuItem", "Icon");
+
+    /** iOS page source (XCUITest): elements have type, name (accessibility identifier), label, value, visible. */
+    private static List<Item> parseIosScreen(String xml) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        Document doc = factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
+        NodeList all = doc.getElementsByTagName("*");
+        Map<String, Integer> nameTotals = new HashMap<>();
+        Map<String, Integer> labelTotals = new HashMap<>();
+        for (int i = 0; i < all.getLength(); i++) {
+            Element e = (Element) all.item(i);
+            if (!e.getAttribute("name").isEmpty()) nameTotals.merge(e.getAttribute("name"), 1, Integer::sum);
+            if (!e.getAttribute("label").isEmpty()) labelTotals.merge(e.getAttribute("label"), 1, Integer::sum);
+        }
+        Map<String, Integer> nameSeen = new HashMap<>();
+        Map<String, Integer> labelSeen = new HashMap<>();
+        List<Item> items = new ArrayList<>();
+        for (int i = 0; i < all.getLength(); i++) {
+            Element e = (Element) all.item(i);
+            String type = e.getAttribute("type").isEmpty() ? e.getTagName() : e.getAttribute("type");
+            String cls = type.replace("XCUIElementType", "");
+            String name = e.getAttribute("name");
+            String label = e.getAttribute("label");
+            String value = e.getAttribute("value");
+            int nameIndex = name.isEmpty() ? 0 : nameSeen.merge(name, 1, Integer::sum);
+            int labelIndex = label.isEmpty() ? 0 : labelSeen.merge(label, 1, Integer::sum);
+            if (e.getAttribute("visible").equals("false")) continue;
+            if (name.isEmpty() && label.isEmpty() && value.isEmpty()) continue;
+            boolean tappable = IOS_TAPPABLE.contains(cls);
+            if (IOS_CONTAINERS.contains(cls) && !tappable && !showAll) continue;
+            Item it = new Item();
+            it.cls = cls;
+            it.id = name.equals(label) ? "" : name;          // XCUITest copies the label into name when no id is set
+            it.text = label.isEmpty() ? (cls.equals("SecureTextField") ? "" : value) : label;
+            it.desc = "";
+            it.clickable = tappable;
+            it.password = cls.equals("SecureTextField");
+            it.checked = "1".equals(value) && cls.equals("Switch");
+            if (!name.isEmpty() && nameTotals.get(name) == 1) {
+                it.locator = "id=" + name;
+            } else if (!label.isEmpty() && !it.password && labelTotals.get(label) == 1) {
+                it.locator = "text=" + label;
+            } else if (!name.isEmpty()) {
+                it.locator = "id=" + name + "|" + nameIndex;
+            } else if (!label.isEmpty() && !it.password) {
+                it.locator = "text=" + label + "|" + labelIndex;
+            } else {
+                continue;
+            }
+            items.add(it);
+        }
+        return items;
+    }
+
     private static List<Item> parseScreen(String xml) throws Exception {
+        if (xml.contains("XCUIElementType")) return parseIosScreen(xml);
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         Document doc = factory.newDocumentBuilder().parse(new InputSource(new StringReader(xml)));
@@ -1732,6 +1836,16 @@ public class LiveDevice {
         if (eq < 0) throw new LiveError("Locator must look like id=..., text=..., desc=..., xpath=... (or a number from 'screen').");
         String kind = loc.substring(0, eq).trim().toLowerCase();
         String value = loc.substring(eq + 1);
+        if (ios()) {
+            String quoted = javaString(value);
+            return switch (kind) {
+                case "id", "desc" -> findWith("accessibility id", value, occurrence);
+                case "text" -> findWith("-ios predicate string", "label == " + quoted, occurrence);
+                case "textcontains" -> findWith("-ios predicate string", "label CONTAINS " + quoted, occurrence);
+                case "xpath" -> findWith("xpath", value, occurrence);
+                default -> throw new LiveError("Unknown locator type '" + kind + "'. Use id, text, textcontains, desc or xpath.");
+            };
+        }
         return switch (kind) {
             case "id" -> findWith("id", value.contains(":id/") ? value : conf("appPackage", "") + ":id/" + value, occurrence);
             case "text" -> findWith("-android uiautomator", "new UiSelector().text(" + javaString(value) + ")", occurrence);
@@ -1946,7 +2060,10 @@ public class LiveDevice {
                   java LiveDevice.java code [--no-open]         write the code from the recording again
                                                                 (PASTE-ME.txt, opened in Notepad)
 
+                  java LiveDevice.java parse <screens/NN.xml>   list the elements of a saved screen (no device)
+
                 Locators: id=..., text=..., textcontains=..., desc=..., xpath=...  (add |2 for the 2nd match)
+                iOS (platform=ios): id = accessibility identifier, text = label (predicate), desc = accessibility id
                 """);
     }
 
