@@ -7,6 +7,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -154,7 +155,7 @@ class ApiTests(unittest.TestCase):
         d = self.c.get("/api/doctor").json()
         self.assertTrue(d["ready"])
         st = self.c.get("/api/status").json()
-        self.assertFalse(st["ai_available"])
+        self.assertTrue(st["ai_available"])            # the AI agent exists (it needs a provider to work)
 
 
 class StageThreeTests(ApiTests):
@@ -557,3 +558,115 @@ class StageSixTests(unittest.TestCase):
         slack = [b for m, p, b in self.sent if p == "/hook"]
         self.assertEqual(len(slack), 2)
         self.assertIn(b"bad status", slack[0])
+
+
+class StageSixFiveTests(unittest.TestCase):
+    """The AI agent page's API, with a scripted provider (no AI service is called)."""
+
+    class Scripted:
+        name, model, mock = "scripted", "test-model", False
+
+        def __init__(self, answers):
+            self.answers, self.calls = list(answers), 0
+
+        def ask_json(self, system, prompt, schema, mock_answer=None):
+            from testbuddy.ai import AIAnswer
+            self.calls += 1
+            return AIAnswer(self.answers.pop(0), self.name, self.model, False, 120, 80, 0.1, 0.002)
+
+    def plan_answer(self, steps):
+        return {"name": "AI: add backpack", "instruction": "Adds the backpack", "assumptions": ["ids guessed"],
+                "questions": [], "steps": [{"target": "", "value": "", "body_json": "", "headers": [],
+                                            "description": "", **s} for s in steps]}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("TB_AI", "ANTHROPIC", "OPENAI", "GEMINI"))}
+        p = mock.patch.dict(os.environ, clean, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.provider = None
+        self.app = create_app(self.tmp.name, driver_factory=lambda plan, s: FakeDriver(SHOP), doctor=fake_doctor,
+                              ai_provider=lambda: self.provider or __import__("testbuddy.ai", fromlist=["x"]).get_provider())
+        self.c = TestClient(self.app)
+
+    def tearDown(self):
+        for _ in range(200):
+            if not self.app.state.manager.busy():
+                break
+            time.sleep(0.05)
+        self.tmp.cleanup()
+
+    def wait(self, run_id, until=("PASSED", "FAILED", "BLOCKED", "ERROR")):
+        for _ in range(200):
+            r = self.c.get(f"/api/runs/{run_id}").json()
+            if r["status"] in until:
+                return r
+            time.sleep(0.05)
+        self.fail(f"run stayed {r['status']}")
+
+    def test_off_says_so(self):
+        s = self.c.get("/api/ai/status").json()
+        self.assertFalse(s["configured"])
+        self.assertEqual(s["usage"]["requests"], 0)
+        r = self.c.post("/api/ai/draft", json={"request": "check it", "platform": "android"})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("TB_AI_PROVIDER", r.json()["detail"]["errors"][0])
+
+    def test_draft_save_and_run(self):
+        self.provider = self.Scripted([self.plan_answer([
+            {"action": "tap", "target": "id=productIV", "description": "Open the product"},
+            {"action": "tap", "target": "id=cartBt"},
+            {"action": "check", "target": "id=cartTV", "value": "1"}])])
+        r = self.c.post("/api/ai/draft", json={"request": "add the backpack to the cart", "platform": "android",
+                                               "package": "com.example.shop"})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        self.assertEqual((d["provider"], d["mock"], d["attempts"]), ("scripted", False, 1))
+        self.assertEqual(d["plan"]["app"], {"package": "com.example.shop"})
+        self.assertEqual(self.c.get("/api/plans").json(), [])          # drafting saves nothing
+        u = self.c.get("/api/ai/status").json()["usage"]
+        self.assertEqual((u["requests"], u["input_tokens"], u["output_tokens"]), (1, 120, 80))
+        plan_id = self.c.post("/api/plans", json={"plan": d["plan"]}).json()["id"]
+        run_id = self.c.post(f"/api/plans/{plan_id}/run").json()["run_id"]
+        self.assertEqual(self.wait(run_id)["status"], "PASSED")
+
+    def test_bad_plan_is_corrected_once_then_reported(self):
+        bad = self.plan_answer([{"action": "fly", "target": "id=x"}])
+        good = self.plan_answer([{"action": "check", "target": "text=Products"}])
+        self.provider = self.Scripted([bad, good])
+        d = self.c.post("/api/ai/draft", json={"request": "check", "platform": "android"}).json()
+        self.assertEqual(d["attempts"], 2)
+        self.provider = self.Scripted([bad, bad])
+        r = self.c.post("/api/ai/draft", json={"request": "check", "platform": "android"})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("fly", r.json()["detail"]["errors"][0])
+        u = self.c.get("/api/ai/status").json()["usage"]
+        self.assertEqual((u["requests"], u["failed"]), (3, 1))
+
+    def test_risky_steps_are_flagged_and_still_need_approval(self):
+        self.provider = self.Scripted([self.plan_answer([
+            {"action": "tap", "target": "id=cartRL"}, {"action": "tap", "target": "id=placeOrderBtn"}])])
+        d = self.c.post("/api/ai/draft", json={"request": "order", "platform": "android"}).json()
+        self.assertEqual(d["risky"][0]["step"], 2)
+        plan_id = self.c.post("/api/plans", json={"plan": d["plan"]}).json()["id"]
+        run_id = self.c.post(f"/api/plans/{plan_id}/run").json()["run_id"]
+        self.assertEqual(self.wait(run_id, ("WAITING_APPROVAL",))["approval"]["reason"], "buys or orders something")
+        self.c.post(f"/api/runs/{run_id}/approval", json={"approve": False})
+        self.assertEqual(self.wait(run_id)["status"], "BLOCKED")
+
+    def test_mock_is_labelled(self):
+        os.environ["TB_AI_PROVIDER"] = "mock"
+        s = self.c.get("/api/ai/status").json()
+        self.assertTrue(s["mock"] and s["configured"])
+        d = self.c.post("/api/ai/draft", json={"request": 'is "Products" shown', "platform": "android"}).json()
+        self.assertTrue(d["mock"])
+        self.assertTrue(d["plan"]["name"].startswith("MOCK"))
+        self.assertEqual(self.c.get("/api/ai/status").json()["usage"]["requests"], 0)   # mock is not AI usage
+
+    def test_input_limits(self):
+        os.environ["TB_AI_PROVIDER"] = "mock"
+        for body in ({"request": ""}, {"request": "x" * 4001}, {"request": "x", "platform": "ios"}):
+            self.assertEqual(self.c.post("/api/ai/draft", json=body).status_code, 422)
+        r = self.c.post("/api/ai/draft", json={"request": "check", "platform": "web", "url": "ftp://x"})
+        self.assertEqual(r.status_code, 422)

@@ -21,7 +21,7 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: |
-          pip install -e "engine[visual,web,selenium]" -e "web/backend[test]"
+          pip install -e "engine[visual,web,selenium,claude]" -e "web/backend[test]"
           python -m playwright install --with-deps chromium
       - name: Engine tests
         working-directory: engine

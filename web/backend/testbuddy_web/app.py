@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from testbuddy.doctor import checks, ready
 from testbuddy.drivers import driver_for
-from testbuddy import notify
+from testbuddy import ai, notify
 from testbuddy.plan import Plan, PlanError, plan_from_dict
 
 from .api_recorder import ApiRecorder, ApiRecorderError
@@ -96,6 +96,13 @@ class RecSave(BaseModel):
     steps: list[dict[str, Any]] | None = None
 
 
+class AIDraftBody(BaseModel):
+    request: str = Field(..., min_length=1, max_length=4000, description="what to test, in words")
+    platform: Literal["android", "web", "api"] = "web"
+    url: str = Field("", max_length=2000)
+    package: str = Field("", max_length=300)
+
+
 class Settings(BaseModel):
     appium_url: str | None = None
     udid: str | None = None
@@ -138,7 +145,8 @@ def now_text() -> str:
 
 
 def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict], Any] = make_driver,
-               doctor: Callable[[str], list] = checks) -> FastAPI:
+               doctor: Callable[[str], list] = checks,
+               ai_provider: Callable[[], Any] = ai.get_provider) -> FastAPI:
     data_dir = Path(data_dir or Path(__file__).resolve().parents[2] / "data")
     db = Database(data_dir / "testbuddy.db")
     runs_dir = (data_dir / "runs").resolve()
@@ -154,7 +162,30 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.get("/api/status")
     def status():
         return {"version": "0.5.0", "busy": manager.busy(), "recording": recorder.active,
-                "ai_connected": bool(os.environ.get("ANTHROPIC_API_KEY")), "ai_available": False}
+                "ai_connected": ai.status()["configured"], "ai_available": True}
+
+    # ---------------------------------------------------------------- AI (optional)
+
+    @app.get("/api/ai/status")
+    def ai_status():
+        return {**ai.status(), "usage": db.ai_usage_totals()}
+
+    @app.post("/api/ai/draft")
+    def ai_draft(body: AIDraftBody):
+        """The AI writes a plan for a person to review. Nothing is saved or run here."""
+        app_info = {"url": body.url.strip()} if body.platform in ("web", "api") else {"package": body.package.strip()}
+        try:
+            provider = ai_provider()
+        except ai.AIError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        try:
+            d = ai.draft_plan(body.request, body.platform, app_info, provider)
+        except ai.AIError as e:
+            db.add_ai_usage("plan", False, [{"provider": getattr(provider, "name", ""), "mock": getattr(provider, "mock", False),
+                                             "model": getattr(provider, "model", "")}])
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        db.add_ai_usage("plan", True, d.usage)
+        return d.to_dict()
 
     @app.get("/api/doctor")
     def doctor_route():
