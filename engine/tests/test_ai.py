@@ -230,7 +230,7 @@ class ProviderTests(Base):
     def test_input_is_checked_before_anything_is_sent(self):
         self.use("ollama", "llama3.1")
         for request, platform, app in (("", "web", {"url": URL}), ("x" * 5000, "web", {"url": URL}),
-                                       ("check", "ios", {}), ("check", "web", {"url": "file:///etc/passwd"})):
+                                       ("check", "windows", {}), ("check", "web", {"url": "file:///etc/passwd"})):
             with self.assertRaises(ai.AIError):
                 ai.draft_plan(request, platform, app)
         self.assertEqual(FakeAI.log, [])

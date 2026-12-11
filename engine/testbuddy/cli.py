@@ -10,6 +10,10 @@
                                                     [--slack] [--jira]   send a summary / file app bugs (only when given)
     python -m testbuddy run plans/ --parallel 4      website and API tests 4 at a time (app tests: one at a time)
     python -m testbuddy run plan.json --browser firefox            websites in Firefox (Playwright's own Firefox)
+    python -m testbuddy run plan.json --cloud perfecto --cloud-name mycompany --cloud-model "Galaxy S.*" --app PRIVATE:app.apk
+                                                    on Perfecto's phones (token from TB_PERFECTO_TOKEN)
+    python -m testbuddy run plan.json --browser iphone             websites as an iPhone shows them (WebKit, Safari's
+                                                    engine, with an iPhone's screen and touch; not a real iPhone)
     python -m testbuddy run plan.json --engine selenium --grid http://127.0.0.1:4444 --browser firefox
                                                     the browser runs on a Selenium Grid
     python -m testbuddy export plan.json --to playwright-python [--out test_plan.py]
@@ -40,7 +44,7 @@ from pathlib import Path
 
 from .doctor import checks, ready
 from .drivers import driver_for
-from .plan import PlanError, Step, load_plan, load_plans
+from .plan import PlanError, Step, app_file_exists, load_plan, load_plans
 from .report import write_report
 from .runner import BLOCKED, ERROR, FAILED, PASSED, run_plan
 
@@ -107,6 +111,15 @@ def cmd_run(a) -> int:
             work.append((path, e))
     entries: list[dict | None] = [None] * len(work)
     device_jobs, other_jobs = [], []
+    from .cloud import CloudError, cloud_from, is_repository_key
+    try:
+        cloud = cloud_from({"cloud": a.cloud, "cloud_name": a.cloud_name, "cloud_device": a.cloud_device,
+                            "cloud_model": a.cloud_model, "cloud_os_version": a.cloud_os_version})
+    except CloudError as e:
+        print(e)
+        return 3
+    if cloud and any(not isinstance(p, PlanError) and p.platform in ("android", "ios") for _, p in work):
+        print(f"Device cloud: {cloud.describe()}")
     for i, (path, plan) in enumerate(work):
         if isinstance(plan, PlanError):
             print(f"{path}: {plan}")
@@ -115,7 +128,7 @@ def cmd_run(a) -> int:
         if a.server and plan.platform in ("web", "api"):
             plan.url = with_server(plan.url, a.server)
         app_path = a.app or plan.app_path
-        if app_path and not os.path.isfile(app_path):
+        if app_path and not app_file_exists(app_path) and not (cloud and is_repository_key(app_path)):
             print(f"{path}: app file not found: {app_path}")
             entries[i] = {"file": str(path), "name": plan.name, "result": None,
                           "error": f"App file not found: {app_path}"}
@@ -128,7 +141,7 @@ def cmd_run(a) -> int:
         lines = []                       # in parallel, each test's lines are printed together when it ends
         say = print if parallel == 1 else lines.append
         driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app_path, viewport=a.viewport,
-                            headless=not a.headed, web_engine=a.engine, browser=a.browser, grid=a.grid)
+                            headless=not a.headed, web_engine=a.engine, browser=a.browser, grid=a.grid, cloud=cloud)
         if parallel == 1:
             print(f"Running '{plan.name}' ({len(plan.steps)} steps) ...")
         else:
@@ -280,8 +293,8 @@ def cmd_ai(a) -> int:
     if not a.request:
         print('Describe the test, for example:  testbuddy ai plan "log in and check the welcome text" --platform web --url https://...')
         return 3
-    app = {"url": a.url} if a.platform in ("web", "api") else {"package": a.package}
-    if a.platform == "android" and a.app:
+    app = {"url": a.url} if a.platform in ("web", "api") else         {"bundle_id": a.package} if a.platform == "ios" else {"package": a.package}
+    if a.platform in ("android", "ios") and a.app:
         app["path"] = a.app
     request = " ".join(a.request)
     if a.what == "explore":
@@ -351,13 +364,14 @@ def _usage_line(usage: list[dict]) -> str:
 def _ai_explore(a, ai, goal: str, app: dict) -> int:
     from .ai.agents import explore
     if a.platform == "api":
-        print("The explorer works on Android apps and websites. For APIs use: testbuddy ai plan ... --platform api")
+        print("The explorer works on Android and iPhone apps and websites. For APIs use: testbuddy ai plan ... "
+              "--platform api")
         return 3
     if a.platform == "web" and not a.url.startswith(("http://", "https://")):
         print("Give the website address with --url https://...")
         return 3
-    if a.platform == "android" and not a.package:
-        print("Give the app package with --package (and --app for the .apk if it is not installed).")
+    if a.platform in ("android", "ios") and not a.package and not a.app:
+        print("Give the app package (iPhone: the bundle id) with --package, or the app file with --app.")
         return 3
     try:
         provider = ai.get_provider()
@@ -366,7 +380,8 @@ def _ai_explore(a, ai, goal: str, app: dict) -> int:
         return 2
     from .plan import Plan
     plan = (Plan(name="Explore", steps=[], platform="web", url=a.url) if a.platform == "web"
-            else Plan(name="Explore", steps=[], app_package=a.package, app_path=app.get("path", "")))
+            else Plan(name="Explore", steps=[], app_package=a.package, app_path=app.get("path", ""),
+                      platform=a.platform))
     driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app.get("path", ""), headless=not a.headed)
     if provider.mock:
         print("MOCK: the mock provider is not AI and cannot explore an app; it only shows the screens work.")
@@ -642,6 +657,13 @@ def cmd_demo_site(a) -> int:
     return 0
 
 
+def _browser_choice(value: str) -> str:
+    v = value.strip()
+    if v.lower() in ("chrome", "edge", "firefox", "webkit", "safari", "iphone") or v.lower().startswith("iphone:"):
+        return v if v.lower().startswith("iphone:") else v.lower()
+    raise argparse.ArgumentTypeError("use chrome, edge, firefox, webkit or iphone (or iphone:'iPhone 13')")
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):        # CI logs and redirected output: never crash on • or “”
         if not stream.isatty() and hasattr(stream, "reconfigure"):
@@ -660,7 +682,15 @@ def main(argv=None) -> int:
     r.add_argument("--title", default="", help="title of the Slack / Teams message, e.g. Nightly tests")
     r.add_argument("--appium", default="http://127.0.0.1:4723")
     r.add_argument("--udid", default="")
-    r.add_argument("--app", default="", help="app file (.apk) to install; default: the plan's app.path")
+    r.add_argument("--cloud", default="", help="apps: run on a device cloud: perfecto (or TB_CLOUD); the token only "
+                                               "from TB_PERFECTO_TOKEN")
+    r.add_argument("--cloud-name", default="", help="Perfecto: the cloud name, <name>.perfectomobile.com "
+                                                    "(or TB_PERFECTO_CLOUD)")
+    r.add_argument("--cloud-device", default="", help="cloud: one device id (or TB_CLOUD_DEVICE)")
+    r.add_argument("--cloud-model", default="", help="cloud: any device of this model, e.g. 'Galaxy S.*' "
+                                                     "(or TB_CLOUD_MODEL)")
+    r.add_argument("--cloud-os-version", default="", help="cloud: the Android or iOS version (or TB_CLOUD_OS_VERSION)")
+    r.add_argument("--app", default="", help="app file to install (.apk; iPhone: .app or .ipa); default: the plan's app.path")
     r.add_argument("--out", default="runs")
     r.add_argument("--timeout", type=float, default=10.0, help="seconds to wait for an element")
     r.add_argument("--no-open", action="store_true", help="do not open the report in the browser")
@@ -668,9 +698,11 @@ def main(argv=None) -> int:
     r.add_argument("--headed", action="store_true", help="websites: show the browser window while testing")
     r.add_argument("--engine", choices=("playwright", "selenium"), default="playwright",
                    help="websites: Playwright (default) or Selenium")
-    r.add_argument("--browser", choices=("chrome", "edge", "firefox"), default="chrome",
-                   help="websites: the browser. Playwright: chrome (its Chromium) or firefox; Selenium: the "
-                        "installed chrome, edge or firefox")
+    r.add_argument("--browser", type=_browser_choice, default="chrome",
+                   help="websites: the browser. Playwright: chrome (its Chromium), firefox, webkit (Safari's "
+                        "engine) or iphone (WebKit as an iPhone 15: its screen, touch and Safari's user agent; "
+                        "iphone:'iPhone 13' for another model; not a real iPhone); Selenium: the installed chrome, "
+                        "edge or firefox")
     r.add_argument("--grid", default="", help="websites with --engine selenium: run the browser on this Selenium "
                                               "Grid, e.g. http://127.0.0.1:4444")
     r.add_argument("--parallel", type=int, default=1, help=f"run up to this many website/API tests at the same "
@@ -692,10 +724,10 @@ def main(argv=None) -> int:
     ai_p.add_argument("what", choices=("status", "plan", "prompt", "explore", "explain", "fix"))
     ai_p.add_argument("--answer-file", default="", help="plan: check an answer pasted from Copilot Chat (or any AI chat)")
     ai_p.add_argument("request", nargs="*", help="what to test, in words")
-    ai_p.add_argument("--platform", choices=("android", "web", "api"), default="web")
+    ai_p.add_argument("--platform", choices=("android", "ios", "web", "api"), default="web")
     ai_p.add_argument("--url", default="", help="websites and APIs: the start address")
-    ai_p.add_argument("--package", default="", help="Android: the app package")
-    ai_p.add_argument("--app", default="", help="Android: the app file (.apk)")
+    ai_p.add_argument("--package", default="", help="Android: the app package; iPhone: the bundle id")
+    ai_p.add_argument("--app", default="", help="Android: the app file (.apk); iPhone: .app (simulator) or .ipa")
     ai_p.add_argument("--out", default="", help="save the plan here (plan, explore: it is never run by them)")
     ai_p.add_argument("--plan", default="", help="explain, fix: the plan file the failed run used")
     ai_p.add_argument("--max-steps", type=int, default=20, help="explore: stop after this many actions")

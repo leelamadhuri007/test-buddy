@@ -19,9 +19,9 @@ from ..plan import API_ACTIONS, PlanError, plan_from_dict
 from ..safety import needs_approval
 from .providers import AIAnswer, AIError, Provider, extract_json, get_provider
 
-PLATFORMS = ("android", "web", "api")
+PLATFORMS = ("android", "ios", "web", "api")
 SCREEN_ACTIONS = ["tap", "type", "check", "check_not_shown", "scroll_to", "back", "wait"]
-ACTIONS_FOR = {"android": SCREEN_ACTIONS + ["hide_keyboard"], "web": SCREEN_ACTIONS + ["open", "press"],
+ACTIONS_FOR = {"android": SCREEN_ACTIONS + ["hide_keyboard"], "ios": SCREEN_ACTIONS + ["hide_keyboard"], "web": SCREEN_ACTIONS + ["open", "press"],
                "api": sorted(API_ACTIONS)}
 MAX_REQUEST = 4000
 
@@ -66,6 +66,9 @@ Rules:
 
 PLATFORM_RULES = {
     "android": "- Android app: the app is already open at its first screen. wait value is seconds (at most 30).",
+    "ios": "- iPhone app: the app is already open at its first screen. Locators: id= is the accessibility "
+           "identifier, text= the visible label, desc= the accessibility label. back taps the navigation bar's back "
+           "button. wait value is seconds (at most 30).",
     "web": "- Website: the browser opens the start address first. open value is a path like /cart or a full "
            "address. press value is a key: Enter, Tab, Escape.",
     "api": "- JSON API: request target is \"METHOD /path\" relative to the base address (GET, POST, PUT, PATCH, "
@@ -143,7 +146,7 @@ def _mock(request: str, platform: str) -> dict:
 
 
 def _prompt(request: str, platform: str, app: dict, problems: list[str] | None = None, previous: dict | None = None) -> str:
-    where = app.get("url") or app.get("package") or "(not given)"
+    where = app.get("url") or app.get("package") or app.get("bundle_id") or "(not given)"
     text = (f"Platform: {platform}\nApp: {where}\n\nWhat to test (from the person):\n{request}\n")
     if problems:
         text += ("\nYour previous plan had these problems. Return a corrected plan:\n- " + "\n- ".join(problems) +
@@ -158,7 +161,7 @@ def _check_input(request: str, platform: str, app: dict) -> str:
     if len(request) > MAX_REQUEST:
         raise AIError(f"The description is too long (at most {MAX_REQUEST} characters).")
     if platform not in PLATFORMS:
-        raise AIError(f"Choose android, web or api, not '{platform}'.")
+        raise AIError(f"Choose android, ios, web or api, not '{platform}'.")
     if platform in ("web", "api") and not str(app.get("url", "")).startswith(("http://", "https://")):
         raise AIError("Give the website or API address, starting with http:// or https://")
     return request

@@ -54,15 +54,16 @@ export function Explore({ status }) {
         <textarea id="ex-goal" className="input mt-1 min-h-20" maxLength={2000} value={goal} onChange={(e) => setGoal(e.target.value)}
           disabled={s.active} placeholder="Add the Trail Backpack to the cart and check the cart shows 1 item" />
         <div className="mt-3 flex flex-wrap gap-4 text-sm">
-          {[['web', 'Website'], ['android', 'Android app']].map(([k, label]) => (
+          {[['web', 'Website'], ['android', 'Android app'], ['ios', 'iPhone app']].map(([k, label]) => (
             <label key={k} className="flex items-center gap-1.5">
               <input type="radio" name="ex-platform" checked={platform === k} onChange={() => setPlatform(k)} disabled={s.active} /> {label}
             </label>
           ))}
         </div>
-        {platform === 'android'
+        {platform === 'android' || platform === 'ios'
           ? <input className="input mono mt-2" value={pkg} onChange={(e) => setPkg(e.target.value)} disabled={s.active}
-              placeholder="App package, e.g. com.saucelabs.mydemoapp.android" aria-label="App package" />
+              placeholder={platform === 'ios' ? 'Bundle id, e.g. com.saucelabs.mydemo.app.ios' : 'App package, e.g. com.saucelabs.mydemoapp.android'}
+              aria-label={platform === 'ios' ? 'Bundle id' : 'App package'} />
           : <input className="input mono mt-2" value={url} onChange={(e) => setUrl(e.target.value)} disabled={s.active}
               placeholder="Start address, e.g. http://127.0.0.1:8765/demo-shop/" aria-label="Start address" />}
         <div className="mt-3 flex gap-2">

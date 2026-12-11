@@ -96,6 +96,7 @@ def _fill_fakes(value: str, faker: Faker) -> str:
 # ---------------------------------------------------------------- Explorer
 
 SCREEN_ACTIONS = {"android": ["tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait"],
+                  "ios": ["tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait"],
                   "web": ["tap", "type", "check", "check_not_shown", "scroll_to", "back", "open", "press", "wait"]}
 
 EXPLORE_STEP = {"type": "object", "additionalProperties": False,
@@ -129,6 +130,7 @@ Answer with one JSON object {thought, status, step, checks, name, message}:
 
 EXPLORE_PLATFORM_RULES = {
     "android": "back is the Android back button; wait value is seconds (at most 5).",
+    "ios": "back taps the iPhone navigation bar's back button; wait value is seconds (at most 5).",
     "web": "open value is a path like /cart; press value is a key like Enter; wait value is seconds (at most 5).",
 }
 
@@ -216,10 +218,10 @@ def explore(goal: str, platform: str, app: dict, driver, provider: Provider | No
     if len(goal) > 2000:
         raise AIError("The goal is too long (at most 2000 characters).")
     if platform not in SCREEN_ACTIONS:
-        raise AIError("The explorer works on Android apps and websites. For APIs, use the AI plan writer.")
+        raise AIError("The explorer works on Android and iPhone apps and websites. For APIs, use the AI plan writer.")
     provider = provider or get_provider()
     ex = Exploration(goal, platform, provider=provider.name, model=provider.model, mock=provider.mock)
-    package = app.get("package", "")
+    package = app.get("package", "") or app.get("bundle_id", "")
     system = EXPLORE_SYSTEM.replace("{actions}", ", ".join(SCREEN_ACTIONS[platform])).replace(
         "{platform_rules}", EXPLORE_PLATFORM_RULES[platform])
     faker = Faker()

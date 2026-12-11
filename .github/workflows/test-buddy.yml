@@ -22,7 +22,7 @@ jobs:
       - name: Install
         run: |
           pip install -e "engine[visual,web,selenium,claude,maestro]" -e "web/backend[test]"
-          python -m playwright install --with-deps chromium firefox
+          python -m playwright install --with-deps chromium firefox webkit
       - name: Start a Selenium Grid (for the Grid tests)
         run: |
           curl -sSL -o "$RUNNER_TEMP/selenium-server.jar"             https://github.com/SeleniumHQ/selenium/releases/download/selenium-4.54.0/selenium-server-4.54.0.jar
@@ -41,7 +41,7 @@ jobs:
         run: |
           mkdir -p tests/java-export/src/test/java
           for f in examples/*.json; do
-            for fmt in selenium-java appium-java; do
+            for fmt in selenium-java appium-java appium-java-ios; do
               python -m testbuddy export "$f" --to $fmt --out tests/java-export/src/test/java || true
             done
           done

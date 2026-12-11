@@ -1,0 +1,16 @@
+{
+  "name": "iPhone: add the backpack to the cart",
+  "platform": "ios",
+  "instruction": "In the Sauce Labs My Demo App for iPhone, open the first product, check its name and price, add it to the cart and check the cart shows it.",
+  "app": {"bundle_id": "com.saucelabs.mydemo.app.ios"},
+  "steps": [
+    {"action": "check", "target": "id=Catalog-tab-item", "description": "The app opens on the catalog"},
+    {"action": "tap", "target": "id=Product Name", "description": "Open the first product"},
+    {"action": "check", "target": "textcontains=Sauce Labs Backpack", "description": "The backpack's page is open"},
+    {"action": "check", "target": "text=$ 29.99", "description": "The price is $ 29.99"},
+    {"action": "tap", "target": "id=Add To Cart", "description": "Add it to the cart"},
+    {"action": "tap", "target": "id=Cart-tab-item", "description": "Open the cart"},
+    {"action": "check", "target": "textcontains=Sauce Labs Backpack", "description": "The backpack is in the cart"},
+    {"action": "check_not_shown", "target": "text=No Items", "description": "The cart is not empty"}
+  ]
+}

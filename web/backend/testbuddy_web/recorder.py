@@ -9,6 +9,7 @@ Safety:
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import threading
@@ -17,7 +18,7 @@ from typing import Callable
 
 from testbuddy.drivers import DriverError, ElementNotFound
 from testbuddy.locators import parse_locator
-from testbuddy.plan import Plan, Step
+from testbuddy.plan import Plan, Step, app_file_exists
 from testbuddy.safety import needs_approval
 from testbuddy.screen import Element, best_locator, element_at, locator_matches, parse
 
@@ -53,16 +54,18 @@ class Recorder:
 
     # ------------------------------------------------------------------ lifecycle
 
-    def start(self, package: str, app_path: str, settings: dict, url: str = "") -> dict:
+    def start(self, package: str, app_path: str, settings: dict, url: str = "", platform: str = "android") -> dict:
         with self._lock:
             url = (url or "").strip()
             if self.active:
                 raise RecorderError("A recording is already open. Finish or cancel it first.")
             if url and not re.match(r"^https?://", url):
                 raise RecorderError("Enter the full website address, starting with http:// or https://")
-            if not url and not package.strip():
-                raise RecorderError("Enter the app package (for example com.saucelabs.mydemoapp.android).")
-            if not url and app_path and not os.path.isfile(app_path):
+            ios = platform == "ios" and not url
+            if not url and not package.strip() and not (ios and app_path):
+                raise RecorderError("Enter the app's bundle id (for example com.saucelabs.mydemo.app.ios)." if ios
+                                    else "Enter the app package (for example com.saucelabs.mydemoapp.android).")
+            if not url and app_path and not app_file_exists(app_path):
                 raise RecorderError(f"App file not found: {app_path}")
             if not self._device_lock.acquire(blocking=False):
                 raise RecorderError("The device is busy with a test run. Wait for it to finish.")
@@ -70,16 +73,19 @@ class Recorder:
                 if url:
                     plan = Plan(name="Recording", steps=[], platform="web", url=url)
                 else:
-                    plan = Plan(name="Recording", steps=[], app_package=package.strip(), app_path=app_path)
+                    plan = Plan(name="Recording", steps=[], app_package=package.strip(), app_path=app_path,
+                                platform="ios" if ios else "android")
                 self.driver = self.driver_factory(plan, {**settings, "app_path": app_path or settings.get("app_path")})
                 self.device = self.driver.start()
             except Exception as e:
                 self.driver = None
                 self._device_lock.release()
                 where = "the website" if url else "the app on the device"
-                raise RecorderError(f"Could not open {where}: {e}") from None
+                text = str(e)
+                raise RecorderError(text if text.startswith("Could not open") else f"Could not open {where}: {text}")                     from None
             self.active, self.steps = True, []
             self.package, self.app_path, self.url = ("", "", url) if url else (package.strip(), app_path, "")
+            self.ios = ios
             self._snapshot(settle=True)
             return self.state()
 
@@ -105,8 +111,15 @@ class Recorder:
         if settle and hasattr(self.driver, "settle"):
             self.driver.settle()
         self.png = self.driver.screenshot()
-        self.elements = parse(self.driver.page_source())
+        source = self.driver.page_source()
+        self.elements = parse(source)
         self.size = _png_size(self.png)
+        m = re.search(r'<XCUIElementTypeApplication\b[^>]*?\swidth="(\d+(?:\.\d+)?)"', source)
+        if m and float(m.group(1)) > 0 and self.size[0]:        # iPhone: points -> screenshot pixels (2x, 3x)
+            k = self.size[0] / float(m.group(1))
+            if abs(k - 1) > 0.01:
+                self.elements = [dataclasses.replace(e, x1=round(e.x1 * k), y1=round(e.y1 * k), x2=round(e.x2 * k),
+                                                     y2=round(e.y2 * k)) for e in self.elements]
         self.version += 1
 
     def state(self) -> dict:
@@ -117,7 +130,8 @@ class Recorder:
             except Exception:
                 page = ""
         return {"active": self.active, "package": self.package, "steps": self.steps, "version": self.version,
-                "platform": "web" if self.url else "android", "url": self.url, "page": page,
+                "platform": "web" if self.url else "ios" if getattr(self, "ios", False) else "android",
+                "url": self.url, "page": page,
                 "width": self.size[0], "height": self.size[1], "message": self.message,
                 "elements": [self._describe(e) for e in self.elements if e.identifiable() and e.area > 0]}
 
@@ -309,8 +323,12 @@ class Recorder:
         if self.url:
             return {"name": name.strip(), "instruction": instruction.strip(), "platform": "web",
                     "app": {"url": self.url}, "steps": steps}
-        body = {"name": name.strip(), "instruction": instruction.strip(), "app": {"package": self.package},
-                "steps": steps}
+        if getattr(self, "ios", False):
+            body = {"name": name.strip(), "instruction": instruction.strip(), "platform": "ios",
+                    "app": {"bundle_id": self.package} if self.package else {}, "steps": steps}
+        else:
+            body = {"name": name.strip(), "instruction": instruction.strip(), "app": {"package": self.package},
+                    "steps": steps}
         if self.app_path:
             body["app"]["path"] = self.app_path
         return body

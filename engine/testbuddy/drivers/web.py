@@ -5,7 +5,11 @@ Playwright's browser objects may only be used from the thread that created them,
 driver's own worker thread. That makes the driver safe to use from web requests and background runs.
 
 Website "crash" evidence: uncaught JavaScript errors and server errors (HTTP 5xx) are collected per step.
-Chromium by default; browser="firefox" uses Playwright's Firefox (python -m playwright install firefox).
+Chromium by default; browser="firefox" uses Playwright's Firefox (python -m playwright install firefox) and
+browser="webkit" Playwright's WebKit, the engine inside Safari (python -m playwright install webkit). With
+device="iPhone 15" (any Playwright device name) the page gets that phone's screen size, pixel density, touch and
+Safari's user agent, so a website shows its iPhone layout. That is an emulation on this computer: it is NOT Safari
+on a real iPhone (no iOS, no real touch screen, no iOS keyboard), and reports say so.
 Needs: pip install playwright  and  python -m playwright install chromium
 """
 from __future__ import annotations
@@ -60,13 +64,18 @@ _SCREEN_JS = r"""
 """
 
 
+_NAMES = {"chromium": "Chromium", "firefox": "Firefox", "webkit": "WebKit"}
+
+
 def _css_string(value: str) -> str:
     return json.dumps(value)          # valid as a CSS string literal for attribute selectors
 
 
 class WebDriver:
-    def __init__(self, url: str, viewport: str = "1280x800", headless: bool = True, browser: str = "chromium"):
+    def __init__(self, url: str, viewport: str = "1280x800", headless: bool = True, browser: str = "chromium",
+                 device: str = ""):
         self.url = url
+        self.device = device
         try:
             w, h = (int(x) for x in viewport.lower().split("x"))
         except ValueError:
@@ -119,9 +128,15 @@ class WebDriver:
                               "python -m playwright install chromium") from None
         try:
             self._pw = sync_playwright().start()
+            if self.device and self.device not in self._pw.devices:
+                raise DriverError(f"'{self.device}' is not a device Playwright knows, e.g. iPhone 15 or iPhone 13.")
+            profile = dict(self._pw.devices[self.device]) if self.device else {}
+            if profile:
+                self.browser_name = profile.pop("default_browser_type", self.browser_name)
+                self.viewport = profile["viewport"]
             launcher = getattr(self._pw, self.browser_name)
             self._browser = launcher.launch(headless=self.headless)
-            ctx = self._browser.new_context(viewport=self.viewport, device_scale_factor=1)
+            ctx = self._browser.new_context(**profile) if profile else                 self._browser.new_context(viewport=self.viewport, device_scale_factor=1)
             self._page = ctx.new_page()
             self._page.on("pageerror", lambda e: self._errors.append(f"JavaScript error: {e}"[:300]))
             self._page.on("response", lambda r: r.status >= 500 and self._errors.append(
@@ -135,8 +150,12 @@ class WebDriver:
                 msg = (f"this computer would not start Playwright's {self.browser_name.capitalize()} ({msg}). "
                        f"Use Chromium, or Selenium with an installed browser")
             raise DriverError(f"Could not open the website {self.url}: {msg}") from None
-        return {"platform": "Web", "browser": f"{self.browser_name.capitalize()} {self._browser.version}",
+        info = {"platform": "Web", "browser": f"{_NAMES.get(self.browser_name, self.browser_name)} {self._browser.version}",
                 "screen": f"{self.viewport['width']}x{self.viewport['height']}", "url": self.url}
+        if self.device:
+            info["device"] = self.device
+            info["kind"] = f"{self.device} emulation in {_NAMES.get(self.browser_name, self.browser_name)} (not a real phone)"
+        return info
 
     def stop(self) -> None:
         if self._thread is None:
@@ -191,7 +210,10 @@ class WebDriver:
         return el
 
     def tap(self, loc: Locator, timeout: float) -> None:
-        self._run(lambda: self._find(loc, timeout).click(timeout=max(timeout, 1) * 1000))
+        if self.device:                                        # a phone: a finger tap, not a mouse click
+            self._run(lambda: self._find(loc, timeout).tap(timeout=max(timeout, 1) * 1000))
+        else:
+            self._run(lambda: self._find(loc, timeout).click(timeout=max(timeout, 1) * 1000))
 
     def type(self, loc: Locator, text: str, timeout: float) -> None:
         self._run(lambda: self._find(loc, timeout).fill(text, timeout=max(timeout, 1) * 1000))
@@ -280,4 +302,7 @@ class WebDriver:
 
     def swipe(self, direction: str = "up") -> None:
         dy = 600 if direction == "up" else -600
-        self._run(lambda: (self._page.mouse.wheel(0, dy), self._page.wait_for_timeout(300)))
+        if self.device:                                        # phones have no mouse wheel: scroll the page
+            self._run(lambda: (self._page.evaluate(f"window.scrollBy(0, {dy})"), self._page.wait_for_timeout(300)))
+        else:
+            self._run(lambda: (self._page.mouse.wheel(0, dy), self._page.wait_for_timeout(300)))

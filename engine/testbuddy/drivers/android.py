@@ -2,7 +2,8 @@
 
 Works with an emulator or a real phone (USB or Wi-Fi) on this computer, through a local Appium server. Before the
 session it checks the device with adb (devices.py), so an unplugged, locked or not-yet-allowed phone gives a clear
-message instead of an Appium error. Device clouds come later."""
+message instead of an Appium error. With a device cloud (cloud.py, e.g. Perfecto) it talks to the cloud's Appium
+address instead and skips the local adb check."""
 from __future__ import annotations
 
 import base64
@@ -16,14 +17,18 @@ from ..devices import choose, explain_install_error, list_devices
 from ..locators import Locator, android_strategy
 from . import DriverError, ElementNotFound
 
-W3C_ELEMENT = "element-6066-11e4-a07c-4ab3-9cdc-6f5d0c9c87c7"
+W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"      # the W3C WebDriver element key
 POLL = 0.5
 
 
 class AndroidDriver:
     def __init__(self, server: str = "http://127.0.0.1:4723", app_package: str = "", app_path: str = "",
                  udid: str = "", app_activity: str = "", idle_timeout: int = 300, reset: bool = True,
-                 check_device: bool = True):
+                 check_device: bool = True, cloud=None, script_name: str = ""):
+        self.cloud = cloud
+        self.script_name = script_name
+        if cloud:
+            server, check_device = cloud.url, False
         self.server = server.rstrip("/")
         self.app_package = app_package
         self.app_path = app_path
@@ -45,16 +50,41 @@ class AndroidDriver:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 payload = json.loads(r.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as e:
+            if self.cloud and e.code in (401, 403):
+                raise DriverError(f"{self.cloud.label} refused the security token (HTTP {e.code}). Check that "
+                                  f"{self.cloud.token_env} holds a current token for {self.server}.") from None
             try:
                 payload = json.loads(e.read().decode("utf-8") or "{}")
             except json.JSONDecodeError:
                 raise DriverError(f"Appium answered HTTP {e.code} for {method} {path}") from None
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):  # incl. RemoteDisconnected: hung up
+            slow_start = getattr(self, "platform", "") == "ios" and path == "/session"
+            raise DriverError("Appium closed the connection before answering" + (
+                " while opening the app. The first iPhone test on a simulator builds Appium's helper app "
+                "(WebDriverAgent), which can take over 10 minutes, and Appium hangs up after 10 minutes by default: "
+                "start Appium with  appium --keep-alive-timeout 1800  and allow the same time with "
+                "TB_IOS_START_TIMEOUT=1500, or run it again (the next start is much faster)." if slow_start else
+                f" ({method} {path}). Appium may have stopped or restarted: check its window, then try again.")) \
+                from None
+        except TimeoutError:
+            what = "open the app" if path == "/session" else f"answer {method} {path}"
+            raise DriverError(f"Appium did not {what} within {int(timeout)} seconds." + (
+                " The first iPhone test on a simulator builds Appium's helper app (WebDriverAgent), which can take "
+                "10 to 20 minutes on a slow Mac: allow more time with TB_IOS_START_TIMEOUT (seconds), or run it "
+                "again (the next start is much faster)." if getattr(self, "platform", "") == "ios" and path == "/session" else
+                " The device or Appium may be stuck: restart Appium and try again.")) from None
         except urllib.error.URLError as e:
+            if isinstance(e.reason, TimeoutError):
+                raise DriverError(f"Appium at {self.server} did not answer within {int(timeout)} seconds.") from None
+            if self.cloud:
+                raise DriverError(f"Cannot reach {self.cloud.label} at {self.server} ({e.reason}). Check the cloud "
+                                  "name and this computer's internet or proxy.") from None
             raise DriverError(f"Cannot reach the Appium server at {self.server} ({e.reason}). Is `appium` running?") \
                 from None
         value = payload.get("value") if isinstance(payload, dict) else None
         if isinstance(value, dict) and "error" in value:
-            raise _W3CError(value.get("error", ""), str(value.get("message", "")).splitlines()[0][:300])
+            message = str(value.get("message", "")).splitlines()[0][:300] if value.get("message") else ""
+            raise _W3CError(value.get("error", ""), self.cloud.redact(message) if self.cloud else message)
         return value
 
     def _s(self, path: str) -> str:
@@ -81,9 +111,11 @@ class AndroidDriver:
             caps["appium:appActivity"] = self.app_activity
         if self.udid:
             caps["appium:udid"] = self.udid
+        if self.cloud:
+            caps = self.cloud.capabilities(caps, self.script_name)
         try:
             value = self._call("POST", "/session", {"capabilities": {"alwaysMatch": caps, "firstMatch": [{}]}},
-                               timeout=300)
+                               timeout=600 if self.cloud else 300)
         except _W3CError as e:
             hint = explain_install_error(e.message)
             raise DriverError(f"Could not open the app on the device: {e.message}"
@@ -96,6 +128,9 @@ class AndroidDriver:
                 "udid": c.get("deviceUDID") or c.get("udid", ""), "screen": c.get("deviceScreenSize", ""),
                 "app": self.app_package,
                 "kind": ("emulator" if self.device.kind == "emulator" else "real phone") if self.device else ""}
+        if self.cloud:
+            info["kind"] = f"{self.cloud.label} cloud device"
+            info["cloud"] = self.cloud.label
         return {k: v for k, v in info.items() if v}
 
     def stop(self) -> None:

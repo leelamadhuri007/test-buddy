@@ -43,10 +43,38 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
                     "detail": f"not reachable at {appium_url}: open a terminal and run  appium"})
     java = shutil.which("java")
     out.append({"name": "Java", "ok": bool(java), "detail": java or "not found (needed by Appium's Android driver)"})
+    out.append(ios_check(appium_url))
+    from .cloud import status as cloud_status
+    out.append(cloud_status())
     out.append(web_check())
     out.append(selenium_check())
     out.append(ai_check())
     return out
+
+
+def ios_check(appium_url: str = "http://127.0.0.1:4723") -> dict:
+    """iPhone apps: optional. Apple's XCUITest runs only on a Mac with Xcode; from Windows, an Appium server on a Mac
+    or a device cloud can run them."""
+    name = "iPhone apps"
+    if sys.platform != "darwin":
+        if "127.0.0.1" not in appium_url and "localhost" not in appium_url:
+            return {"name": name, "ok": None, "detail": f"Appium at {appium_url} is used; it must have the "
+                                                        "XCUITest driver on a Mac (or be a device cloud)"}
+        return {"name": name, "ok": None, "detail": "optional: iPhone tests need a Mac with Xcode (Apple's rule). "
+                                                    "Set the Appium address (--appium, or Devices & settings) to a "
+                                                    "Mac or a device cloud, or use the GitHub iPhone simulator job. "
+                                                    "iPhone-sized websites work here (browser: iphone)"}
+    if not shutil.which("xcrun"):
+        return {"name": name, "ok": None, "detail": "optional: install Xcode from the App Store for iPhone tests"}
+    try:
+        drivers = subprocess.run(["appium", "driver", "list", "--installed", "--json"], capture_output=True,
+                                 text=True, timeout=60, shell=False).stdout
+        has = "xcuitest" in drivers
+    except (OSError, subprocess.TimeoutExpired):
+        has = False
+    return {"name": name, "ok": None if not has else True,
+            "detail": "Xcode and Appium's XCUITest driver are ready" if has else
+            "Xcode found; add Appium's iPhone driver: appium driver install xcuitest"}
 
 
 def ai_check() -> dict:
@@ -73,10 +101,11 @@ def web_check() -> dict:
                                                     "pip install playwright  then  python -m playwright install chromium"}
     try:
         with sync_playwright() as p:
-            path, fox = p.chromium.executable_path, p.firefox.executable_path
+            path, fox, kit = p.chromium.executable_path, p.firefox.executable_path, p.webkit.executable_path
         if os.path.isfile(path):
+            extra = [b for b, f in (("Firefox", fox), ("WebKit (iPhone-sized websites)", kit)) if os.path.isfile(f)]
             return {"name": name, "ok": True, "detail": "Playwright with Chromium" +
-                    (" and Firefox" if os.path.isfile(fox) else "") + " is ready"}
+                    "".join(f" and {b}" for b in extra) + " is ready"}
     except Exception:
         pass
     return {"name": name, "ok": None, "detail": "browser not installed (only needed for website tests): "

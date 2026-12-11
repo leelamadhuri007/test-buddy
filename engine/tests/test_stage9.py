@@ -75,7 +75,7 @@ class GesturePlanTests(unittest.TestCase):
         with self.assertRaises(PlanError) as e:
             plan_from_dict({"name": "w", "platform": "web", "app": {"url": "http://x/"},
                             "steps": [{"action": "swipe", "value": "up"}]})
-        self.assertIn("gestures are only for Android apps", str(e.exception))
+        self.assertIn("gestures are only for Android and iPhone apps", str(e.exception))
 
     def test_risky_gestures_need_approval(self):
         p = android({"action": "long_press", "target": "text=Delete account"},
@@ -148,7 +148,7 @@ class FakeAppium(BaseHTTPRequestHandler):
         if self.path == "/session":
             return self.answer({"sessionId": "s1", "capabilities": {"deviceName": "fake"}})
         if self.path.endswith("/elements"):
-            key = "element-6066-11e4-a07c-4ab3-9cdc-6f5d0c9c87c7"
+            key = "element-6066-11e4-a52e-4f735466cecf"
             return self.answer([{key: "login-title"}, {key: "login-button"}])
         return self.answer(None)
 

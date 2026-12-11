@@ -101,7 +101,7 @@ export default function Plans() {
                   onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))} />}
                 <div className="min-w-0 flex-1">
                   <Link to={`/plans/${p.id}`} className="font-semibold hover:underline">{p.name}</Link>
-                  <div className="text-xs muted wrap-any">{p.platform === 'web' ? '🌐 Website · ' : p.platform === 'api' ? '⇄ API · ' : ''}{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>
+                  <div className="text-xs muted wrap-any">{p.platform === 'web' ? '🌐 Website · ' : p.platform === 'api' ? '⇄ API · ' : p.platform === 'ios' ? '📱 iPhone · ' : ''}{p.steps} steps · {p.app || 'no app set'} · edited {when(p.updated)}</div>
                 </div>
                 <div className="flex items-center gap-2 text-xs muted">
                   {p.flaky && <span className="rounded-md border border-amber-500 px-2 py-0.5 font-semibold text-amber-800 dark:text-amber-300" title="Passed and failed since its last edit">! Possibly flaky</span>}
@@ -123,7 +123,7 @@ export default function Plans() {
           <ul className="space-y-2">
             {examples.map((ex) => (
               <li key={ex.file} className="flex items-center justify-between gap-3 text-sm">
-                <span>{ex.plan?.platform === 'web' ? '🌐 ' : ex.plan?.platform === 'api' ? '⇄ ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span></span>
+                <span>{ex.plan?.platform === 'web' ? '🌐 ' : ex.plan?.platform === 'api' ? '⇄ ' : ex.plan?.platform === 'ios' ? '📱 ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span></span>
                 {tester && <button className="btn-ghost" onClick={() => addExample(ex)}>Add to my plans</button>}
               </li>
             ))}

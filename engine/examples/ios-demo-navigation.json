@@ -1,0 +1,18 @@
+{
+  "name": "iPhone: tabs, menu and swipes",
+  "platform": "ios",
+  "instruction": "In the Sauce Labs My Demo App for iPhone, the empty cart leads back to shopping, the More tab lists the menu, and the catalog scrolls with swipes.",
+  "app": {"bundle_id": "com.saucelabs.mydemo.app.ios"},
+  "steps": [
+    {"action": "tap", "target": "id=Cart-tab-item", "description": "Open the cart"},
+    {"action": "check", "target": "text=No Items", "description": "The cart starts empty"},
+    {"action": "tap", "target": "id=GoShopping", "description": "Go shopping"},
+    {"action": "check", "target": "id=Catalog-screen", "description": "Back on the catalog"},
+    {"action": "swipe", "value": "up", "description": "Scroll down the catalog"},
+    {"action": "swipe", "value": "down", "description": "Scroll back up"},
+    {"action": "check", "target": "id=Product Name", "description": "Products are listed"},
+    {"action": "tap", "target": "id=More-tab-item", "description": "Open the More tab"},
+    {"action": "check", "target": "id=About-menu-item", "description": "The menu shows About"},
+    {"action": "check", "target": "id=Webview-menu-item", "description": "The menu shows Webview"}
+  ]
+}

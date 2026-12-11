@@ -90,7 +90,9 @@ CREATE TABLE IF NOT EXISTS settings (
 """
 
 DEFAULT_SETTINGS = {"appium_url": "http://127.0.0.1:4723", "udid": "", "app_path": "", "timeout": "10",
-                    "web_engine": "playwright", "web_browser": "chrome", "selenium_grid": "", "parallel_runs": "2"}
+                    "web_engine": "playwright", "web_browser": "chrome", "selenium_grid": "", "parallel_runs": "2",
+                    # Device cloud (Stage 14): never the token, which is only in TB_PERFECTO_TOKEN on the server
+                    "cloud": "", "cloud_name": "", "cloud_device": "", "cloud_model": "", "cloud_os_version": ""}
 
 
 def now() -> str:
@@ -152,7 +154,8 @@ class Database:
         for r in rows:
             body = json.loads(r["body"])
             out.append({"id": r["id"], "name": r["name"], "updated": r["updated"], "steps": len(body.get("steps", [])),
-                        "app": (body.get("app") or {}).get("package", "") or (body.get("app") or {}).get("url", ""),
+                        "app": (body.get("app") or {}).get("package", "") or (body.get("app") or {}).get("bundle_id", "")
+                               or (body.get("app") or {}).get("url", ""),
                         "platform": body.get("platform") or "android", "last_status": r["last_status"],
                         "last_run": r["last_run"], "baseline_run_id": r["baseline_run_id"],
                         "flaky": bool(r["flaky"])})

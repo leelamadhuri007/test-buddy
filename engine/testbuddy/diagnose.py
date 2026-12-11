@@ -88,6 +88,8 @@ def diagnose(result, plan=None) -> dict:
         log = _read(result.folder, failed.crash_log)
         exc = next((l.split("AndroidRuntime:", 1)[-1].strip() for l in log.splitlines()
                     if "Exception" in l and "FATAL" not in l), "")
+        if log.startswith("APP STOPPED:"):                   # iPhone: the report stays on the phone or the Mac
+            exc = log.splitlines()[0].replace("APP STOPPED:", "").strip() + ". " + " ".join(log.splitlines()[1:])
         return _out("APP_CRASH", f"The app crashed at step {n}",
                     f"Right after step {n} ({failed.summary}) the app stopped with a crash"
                     + (f": {exc}" if exc else ".") + " This is an app bug: send the crash log to the developers.",

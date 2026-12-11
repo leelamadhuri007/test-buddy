@@ -20,12 +20,13 @@ Actions:
     check          the element is shown; with a value, its text must equal the value
     check_not_shown  the element is NOT on the screen (waits briefly first)
     scroll_to      scroll until an element with this text is visible (target = the text)
-    back           press the Android Back button
+    back           press the Android Back button (iPhone: the navigation bar's back button, else a swipe from the
+                   left edge)
     hide_keyboard  close the on-screen keyboard if it is open
     wait           pause; value = seconds (at most 30)
     open           websites: go to a page; value = an address, or a path relative to app.url
     press          websites: press a key; value = e.g. Enter, Tab, Escape
-Gestures (Android apps):
+Gestures (Android and iPhone apps):
     swipe          value up, down, left or right (the way the finger moves: "up" shows what is further down);
                    with a target, swipes on that element (a carousel, a list), else on the whole screen
     long_press     press and hold the element; value = seconds (optional, default 1, at most 10)
@@ -34,6 +35,10 @@ Gestures (Android apps):
     pinch          value "out" (zoom in, fingers apart) or "in" (zoom out); on the target element or the screen
 Locators (target): id=..., text=..., textcontains=..., desc=..., xpath=... ; add |2 for the 2nd match.
 Websites also css=... and testid=... (data-testid). desc= finds aria-label, placeholder, title or image alt text.
+
+An iPhone plan has "platform": "ios" and "app": {"bundle_id": "com.example.app"} (and "path": a .app for the
+simulator or an .ipa for a real iPhone, to install it). It needs Appium with the XCUITest driver on a Mac, or a
+device cloud. iPhone locators also: predicate=... (an iOS predicate string) and chain=... (an iOS class chain).
 
 A website plan has "platform": "web" and "app": {"url": "https://..."}; the test starts on that page.
 
@@ -53,11 +58,12 @@ written to results or reports (nor are tokens, passwords or saved values with su
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .locators import API_ONLY, WEB_ONLY, LocatorError, parse_locator
+from .locators import API_ONLY, IOS_ONLY, WEB_ONLY, LocatorError, parse_locator
 
 GESTURES = {"swipe", "long_press", "double_tap", "drag", "pinch"}
 ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait", "open", "press",
@@ -67,7 +73,13 @@ DIRECTIONS = ("up", "down", "left", "right")
 MAX_LONG_PRESS = 10
 API_ACTIONS = {"request", "check_status", "check", "check_not_shown", "save", "check_time", "wait", "load_test"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
-PLATFORMS = ("android", "web", "api")
+PLATFORMS = ("android", "ios", "web", "api")
+
+
+def app_file_exists(path: str) -> bool:
+    """An app to install is on this computer: an .apk/.ipa file, or an iPhone simulator app, which is a folder
+    ending in .app (macOS shows it as one file)."""
+    return os.path.isfile(path) or (os.path.isdir(path) and path.rstrip("/\\").lower().endswith(".app"))
 NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to", "long_press", "double_tap", "drag"}
 MAX_WAIT_SECONDS = 30
 
@@ -180,6 +192,11 @@ def plan_from_dict(data: dict) -> Plan:
         problems.append("A website plan needs 'app': {\"url\": \"https://...\"} (the page the test starts on).")
     if platform == "api" and not re.match(r"^https?://", url):
         problems.append("An API plan needs 'app': {\"url\": \"https://...\"} (the address all request paths start from).")
+    if platform == "ios" and not (app.get("bundle_id") or app.get("path")):
+        problems.append("An iPhone plan needs 'app': {\"bundle_id\": \"com.example.app\"} (and optionally \"path\": the "
+                        ".app or .ipa file to install).")
+    if platform == "ios" and app.get("package"):
+        problems.append("iPhone apps have a 'bundle_id', not a 'package' (that is Android).")
     app_headers = app.get("headers") or {}
     if not isinstance(app_headers, dict) or not all(isinstance(v, str) for v in app_headers.values()):
         problems.append("'app.headers' must be an object of text values, like {\"Accept\": \"application/json\"}.")
@@ -229,6 +246,8 @@ def plan_from_dict(data: dict) -> Plan:
             problems.append(f"step {i} ({action}): 'value' is missing (an address for open, a key for press).")
         if step.target.split("=", 1)[0] in API_ONLY:
             problems.append(f"step {i} ({action}): {step.target.split('=', 1)[0]}= targets only work for API tests.")
+        if platform != "ios" and step.target.split("=", 1)[0] in IOS_ONLY:
+            problems.append(f"step {i} ({action}): {step.target.split('=', 1)[0]}= locators only work for iPhone apps.")
         if platform != "web" and step.target.split("=", 1)[0] in WEB_ONLY:
             problems.append(f"step {i} ({action}): {step.target.split('=', 1)[0]}= locators only work for websites.")
         if action == "type" and step.value == "":
@@ -242,7 +261,7 @@ def plan_from_dict(data: dict) -> Plan:
         steps.append(step)
     if problems:
         raise PlanError("The plan has problems:\n- " + "\n- ".join(problems))
-    return Plan(name=name, steps=steps, app_package=str(app.get("package", "") or ""),
+    return Plan(name=name, steps=steps, app_package=str(app.get("package", "") or app.get("bundle_id", "") or ""),
                 app_path=str(app.get("path", "") or ""), instruction=str(data.get("instruction", "") or ""),
                 extra={k: v for k, v in data.items() if k not in ("name", "app", "steps", "instruction", "platform")},
                 platform=platform, url=url, headers=dict(app_headers), source=data)
@@ -250,8 +269,8 @@ def plan_from_dict(data: dict) -> Plan:
 
 def _check_gesture(i: int, step: Step, platform: str, problems: list[str]) -> None:
     a = step.action
-    if platform != "android":
-        problems.append(f"step {i} ({a}): gestures are only for Android apps.")
+    if platform not in ("android", "ios"):
+        problems.append(f"step {i} ({a}): gestures are only for Android and iPhone apps.")
     if a == "swipe" and step.value not in DIRECTIONS:
         problems.append(f"step {i} (swipe): 'value' must be up, down, left or right (the way the finger moves).")
     if a == "pinch" and step.value not in ("in", "out"):

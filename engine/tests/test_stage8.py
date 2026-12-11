@@ -57,7 +57,7 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ExportError):
             export_plan(plan, "cobol")
         self.assertEqual({f["id"] for f in formats_for("api")}, {"api-python"})
-        self.assertEqual(len(FORMATS), 7)
+        self.assertEqual(len(FORMATS), 9)              # Stage 14 added the two iPhone formats
 
     def test_secrets_stay_in_the_environment(self):
         os.environ["TB_EXPORT_SECRET"] = "s3cret-value-123"
