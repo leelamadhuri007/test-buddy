@@ -2,7 +2,8 @@
 
 Steps:
     check_accessibility   websites: axe-core (vendor/axe.min.js) on the page, or on target css=...;
-                          Android: Test Buddy's rules on the screen's elements (labels, field names, touch size).
+                          Android and iPhone: Test Buddy's rules on the screen's elements (labels, field names, touch
+                          size: 48 dp on Android, 44 pt on iPhone).
                           value: the lowest impact that fails the test (default serious) and optional
                           ignore:rule-a,rule-b. Example: "serious ignore:color-contrast".
     check_speed           websites: the last page load, from the browser's own measurements.
@@ -183,6 +184,7 @@ def web_accessibility(driver, scope: str = "") -> dict:
 
 
 def android_accessibility(xml: str, density: int | None = None, package: str = "") -> dict:
+    """Android and iPhone screens (iPhone positions are points, so density 160 = no scaling)."""
     from .screen import best_locator, parse
     els = [e for e in parse(xml) if e.area > 0]
     scale = (density or 0) / 160 if density else 0
@@ -207,24 +209,33 @@ def android_accessibility(xml: str, density: int | None = None, package: str = "
         kind = e.cls.split(".")[-1]
         if e.editable:
             if not (e.text or e.desc or e.hint) or e.password and not (e.desc or e.hint):
+                if e.ios:
+                    add("field-label", "serious", "Text fields must have a label or placeholder", "WCAG 1.3.1, 4.1.2 (A)",
+                        e, "Give the field an accessibilityLabel or a placeholder, so VoiceOver says what to type.")
+                    continue
                 add("field-label", "serious", "Text fields must have a label or hint", "WCAG 1.3.1, 4.1.2 (A)", e,
                     "Give the field a hint (android:hint) or a label (android:labelFor / contentDescription), so a "
                     "screen reader says what to type.")
         elif e.clickable and not (e.text or e.desc) and not labelled_inside(e):
             add("button-name", "critical", "Buttons must have a name a screen reader can say", "WCAG 4.1.2 (A)", e,
+                "Add an accessibilityLabel (or visible text) to this button." if e.ios else
                 "Add android:contentDescription (or visible text) to this button.")
-        elif "Image" in kind and not e.desc and not e.clickable:
+        elif "Image" in kind and not e.desc and not e.clickable and not (e.ios and not e.rid):
             add("image-description", "minor", "Images should have a description, unless they are decoration",
-                "WCAG 1.1.1 (A)", e, "Add contentDescription, or mark it as decoration "
+                "WCAG 1.1.1 (A)", e, "Add an accessibilityLabel, or set isAccessibilityElement = false if it is "
+                "decoration." if e.ios else "Add contentDescription, or mark it as decoration "
                 "(importantForAccessibility=\"no\").")
         if e.clickable and scale:
             w, h = (e.x2 - e.x1) / scale, (e.y2 - e.y1) / scale
-            if min(w, h) < 48:
-                add("target-size", "moderate", "Touch targets should be at least 48 × 48 dp",
-                    "Android guideline; WCAG 2.5.8 (AA) asks for at least 24", e,
-                    f"This one is {w:.0f} × {h:.0f} dp: make it (or its touch area) larger.")
+            least, unit = (44, "pt") if e.ios else (48, "dp")
+            if min(w, h) < least:
+                add("target-size", "moderate", f"Touch targets should be at least {least} × {least} {unit}",
+                    ("Apple guideline" if e.ios else "Android guideline") + "; WCAG 2.5.8 (AA) asks for at least 24",
+                    e, f"This one is {w:.0f} × {h:.0f} {unit}: make it (or its touch area) larger.")
     notes = [] if scale else ["The screen density is not known here, so touch-target sizes were not checked."]
-    return {"engine": "Test Buddy rules for Android", "issues": _sort(list(found.values())), "notes": notes,
+    ios = any(e.ios for e in els)
+    return {"engine": f"Test Buddy rules for {'iPhone' if ios else 'Android'}", "issues": _sort(list(found.values())),
+            "notes": notes,
             "elements": len(els)}
 
 

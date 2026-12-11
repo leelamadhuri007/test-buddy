@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from testbuddy.doctor import checks, ready
+from testbuddy.cloud import CloudError, cloud_from, is_repository_key, status as cloud_status
 from testbuddy.drivers import driver_for
 from testbuddy import ai, notify
 from testbuddy.plan import Plan, PlanError, plan_from_dict
@@ -55,6 +56,7 @@ class Baseline(BaseModel):
 
 
 class RecStart(BaseModel):
+    platform: Literal["android", "ios"] = "android"   # app recordings (url set = a website)
     package: str = ""
     app_path: str | None = None
     url: str | None = None                     # set = record a website
@@ -121,14 +123,14 @@ class RecSave(BaseModel):
 
 class AIDraftBody(BaseModel):
     request: str = Field(..., min_length=1, max_length=4000, description="what to test, in words")
-    platform: Literal["android", "web", "api"] = "web"
+    platform: Literal["android", "ios", "web", "api"] = "web"
     url: str = Field("", max_length=2000)
-    package: str = Field("", max_length=300)
+    package: str = Field("", max_length=300)          # iPhone: the bundle id
 
 
 class AIExploreBody(BaseModel):
     goal: str = Field(..., min_length=1, max_length=2000, description="what to reach, in words")
-    platform: Literal["android", "web"] = "web"
+    platform: Literal["android", "ios", "web"] = "web"
     url: str = Field("", max_length=2000)
     package: str = Field("", max_length=300)
     max_steps: int = Field(20, ge=1, le=40)
@@ -152,9 +154,16 @@ class Settings(BaseModel):
     app_path: str | None = None
     timeout: float | None = Field(None, gt=0, le=120)
     web_engine: Literal["playwright", "selenium"] | None = None      # how website tests drive the browser
-    web_browser: Literal["chrome", "edge", "firefox"] | None = None  # Playwright: chrome = its Chromium
+    web_browser: Literal["chrome", "edge", "firefox", "webkit", "iphone"] | None = None  # Playwright: chrome = its
+    # Chromium; webkit = Safari's engine; iphone = WebKit as an iPhone (screen, touch, user agent; not a real iPhone)
     selenium_grid: str | None = Field(None, max_length=500)          # Selenium: run browsers on this Grid
     parallel_runs: int | None = Field(None, ge=1, le=8)              # website and API tests at the same time
+    cloud: Literal["", "perfecto"] | None = None                     # app tests on a device cloud ("" = this computer)
+    cloud_name: str | None = Field(None, max_length=100)             # Perfecto: <name>.perfectomobile.com
+    cloud_device: str | None = Field(None, max_length=200)           # one device id, or empty
+    cloud_model: str | None = Field(None, max_length=200)            # any device of this model (a pattern)
+    cloud_os_version: str | None = Field(None, max_length=20)
+    # the cloud's security token is deliberately not a setting: TB_PERFECTO_TOKEN in the server's environment only
 
 
 def make_driver(plan: Plan, settings: dict):
@@ -164,11 +173,12 @@ def make_driver(plan: Plan, settings: dict):
                           web_engine=settings.get("web_engine") or "playwright",
                           browser=settings.get("web_browser") or "chrome",
                           grid=settings.get("selenium_grid") or "")
+    cloud = cloud_from(settings)                 # None: this computer's Appium; CloudError: says what is missing
     app_path = plan.app_path or settings.get("app_path", "")
-    if app_path and not os.path.isfile(app_path):
+    if app_path and not os.path.isfile(app_path) and not (cloud and is_repository_key(app_path)):
         raise FileNotFoundError(f"App file not found: {app_path} (Settings > App file)")
     return driver_for(plan, appium_url=settings.get("appium_url") or "", udid=settings.get("udid", ""),
-                      app_path=app_path)
+                      app_path=app_path, cloud=cloud)
 
 
 android_driver = make_driver            # old name
@@ -246,7 +256,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.post("/api/ai/draft")
     def ai_draft(body: AIDraftBody):
         """The AI writes a plan for a person to review. Nothing is saved or run here."""
-        app_info = {"url": body.url.strip()} if body.platform in ("web", "api") else {"package": body.package.strip()}
+        app_info = _app_info(body)
         try:
             provider = ai_provider()
         except ai.AIError as e:
@@ -261,6 +271,8 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         return d.to_dict()
 
     def _app_info(body: AIDraftBody) -> dict:
+        if body.platform == "ios":
+            return {"bundle_id": body.package.strip()}
         return {"url": body.url.strip()} if body.platform in ("web", "api") else {"package": body.package.strip()}
 
     @app.post("/api/ai/prompt")
@@ -450,7 +462,9 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/doctor")
     def doctor_route():
-        results = doctor(db.settings()["appium_url"])
+        settings = db.settings()
+        results = [c for c in doctor(settings["appium_url"]) if c.get("name") != "Device cloud"]
+        results.append(cloud_status(settings))
         return {"ready": ready(results), "checks": results}
 
     @app.get("/api/devices")
@@ -511,7 +525,15 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.put("/api/settings")
     def put_settings(body: Settings):
         values = {k: v for k, v in body.model_dump().items() if v is not None}
-        if values.get("app_path") and not os.path.isfile(values["app_path"]):
+        if "cloud_name" in values:
+            values["cloud_name"] = values["cloud_name"].strip()
+        merged = {**db.settings(), **values}
+        if merged.get("cloud"):
+            try:                                 # a bad cloud name is refused now; a missing token is only a warning
+                cloud_from(merged, env={**os.environ, "TB_PERFECTO_TOKEN": os.environ.get("TB_PERFECTO_TOKEN") or "x"})
+            except CloudError as e:
+                raise HTTPException(422, {"errors": [str(e)]}) from None
+        if values.get("app_path") and not os.path.isfile(values["app_path"]) and                 not (merged.get("cloud") and is_repository_key(values["app_path"])):
             raise HTTPException(422, {"errors": [f"App file not found: {values['app_path']}"]})
         if "selenium_grid" in values:
             values["selenium_grid"] = values["selenium_grid"].strip()
@@ -870,7 +892,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.post("/api/recorder/start")
     def recorder_start(body: RecStart):
         settings = db.settings()
-        return _rec(recorder.start, body.package, body.app_path or "", settings, body.url or "")
+        return _rec(recorder.start, body.package, body.app_path or "", settings, body.url or "", body.platform)
 
     @app.get("/api/recorder/screen.png")
     def recorder_screen(v: int = 0):

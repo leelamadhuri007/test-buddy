@@ -34,12 +34,13 @@ function Start({ onStarted }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const web = kind === 'web'
+  const ios = kind === 'ios'
   const start = async () => {
     setBusy(true); setError(null)
     try {
       localStorage.setItem('tb.rec.kind', kind)
       if (web) localStorage.setItem('tb.rec.url', url); else localStorage.setItem('tb.rec.package', pkg)
-      onStarted(await api.post('/api/recorder/start', web ? { url } : { package: pkg, app_path: path || null }))
+      onStarted(await api.post('/api/recorder/start', web ? { url } : { platform: ios ? 'ios' : 'android', package: pkg, app_path: path || null }))
     } catch (e) { setError(e) } finally { setBusy(false) }
   }
   return (
@@ -48,7 +49,7 @@ function Start({ onStarted }) {
         every action becomes a test step. No AI, no code.</p>
       <ErrorBox error={error} />
       <div className="mb-3 flex gap-4 text-sm" role="radiogroup" aria-label="What to record">
-        {[['android', 'Android app'], ['web', 'Website'], ['api', 'API']].map(([k, label]) => (
+        {[['android', 'Android app'], ['ios', 'iPhone app'], ['web', 'Website'], ['api', 'API']].map(([k, label]) => (
           <label key={k} className="flex items-center gap-2">
             <input type="radio" name="kind" checked={kind === k} onChange={() => setKind(k)} /> {label}
           </label>
@@ -63,13 +64,14 @@ function Start({ onStarted }) {
         {busy ? 'Opening the website…' : '● Start recording'}
       </button>
       </>) : (<>
-      <label className="block text-sm font-medium">App package
-        <input className="input mono mt-1" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder="com.saucelabs.mydemoapp.android" />
+      <label className="block text-sm font-medium">{ios ? 'Bundle id' : 'App package'}
+        <input className="input mono mt-1" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder={ios ? 'com.saucelabs.mydemo.app.ios' : 'com.saucelabs.mydemoapp.android'} />
       </label>
-      <label className="mt-3 block text-sm font-medium">App file <span className="font-normal muted">(optional; otherwise the one in Devices &amp; settings)</span>
-        <input className="input mono mt-1" value={path} onChange={(e) => setPath(e.target.value)} placeholder="C:\apps\my-app.apk" />
+      <label className="mt-3 block text-sm font-medium">App file <span className="font-normal muted">(optional; otherwise the one in Devices &amp; settings{ios ? '; .app for the simulator, .ipa for an iPhone' : ''})</span>
+        <input className="input mono mt-1" value={path} onChange={(e) => setPath(e.target.value)} placeholder={ios ? '/Users/me/MyApp.app' : 'C:\\apps\\my-app.apk'} />
       </label>
-      <button className="btn-primary mt-4" disabled={busy || !pkg.trim()} onClick={start}>
+      {ios && <p className="mt-2 text-xs muted">iPhone apps need Appium with the XCUITest driver on a Mac (Apple's rule) or a device cloud: set its address in Devices &amp; settings.</p>}
+      <button className="btn-primary mt-4" disabled={busy || !(pkg.trim() || (ios && path.trim()))} onClick={start}>
         {busy ? 'Opening the app on the phone… (up to a minute)' : '● Start recording'}
       </button>
       </>)}

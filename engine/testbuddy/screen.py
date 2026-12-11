@@ -1,6 +1,9 @@
 """Reads a screen (the page source XML from the device) into a simple list of elements, and builds the most
 robust locator for an element. Used by the recorder (click on the screen -> a step) and by healing (an element was
-not found -> what on this screen is most likely the same thing). Android UiAutomator2 format."""
+not found -> what on this screen is most likely the same thing). Android UiAutomator2 and iOS XCUITest formats.
+
+iOS: rid is the element's name (its accessibility identifier, or its label when the app sets no identifier), text
+its label (for text fields: the typed value), desc its label; positions are in points."""
 from __future__ import annotations
 
 import re
@@ -29,6 +32,10 @@ class Element:
     hint: str = ""              # text fields: the hint shown while empty (Android 8+)
 
     @property
+    def ios(self) -> bool:
+        return self.cls.startswith("XCUIElementType")
+
+    @property
     def short_id(self) -> str:
         return self.rid.split(":id/", 1)[-1] if self.rid else ""
 
@@ -53,6 +60,33 @@ class Element:
         return d
 
 
+IOS_TAPPABLE = {"Button", "Cell", "Link", "Switch", "Slider", "Stepper", "TextField", "SecureTextField", "SearchField",
+                "TextView", "Tab", "SegmentedControl", "PickerWheel", "Key", "MenuItem", "Toggle", "Image", "Icon"}
+IOS_EDITABLE = {"TextField", "SecureTextField", "SearchField", "TextView"}
+IOS_SCROLLABLE = {"ScrollView", "Table", "CollectionView", "WebView"}
+
+
+def _ios_element(node, order: int) -> Element | None:
+    if node.get("visible") == "false":
+        return None
+    try:
+        x, y = int(float(node.get("x", ""))), int(float(node.get("y", "")))
+        w, h = int(float(node.get("width", ""))), int(float(node.get("height", "")))
+    except ValueError:
+        return None
+    kind = (node.get("type") or node.tag).replace("XCUIElementType", "")
+    label, value, name = node.get("label", ""), node.get("value", ""), node.get("name", "")
+    password = kind == "SecureTextField"
+    editable = kind in IOS_EDITABLE
+    text = "" if password else (value if editable else (label or (value if kind == "StaticText" else "")))
+    return Element(order=order, cls="XCUIElementType" + kind, rid=name, text=text, desc=label,
+                   x1=x, y1=y, x2=x + w, y2=y + h,
+                   clickable=kind in IOS_TAPPABLE and node.get("enabled", "true") == "true" and kind != "Image"
+                   or (kind == "Image" and node.get("accessible") == "true" and bool(label)),
+                   password=password, editable=editable, scrollable=kind in IOS_SCROLLABLE,
+                   hint=node.get("placeholderValue", ""))
+
+
 def parse(xml: str) -> list[Element]:
     try:
         root = ET.fromstring(xml)
@@ -60,6 +94,13 @@ def parse(xml: str) -> list[Element]:
         return []
     out: list[Element] = []
     for node in root.iter():
+        if node.tag.startswith("XCUIElementType"):
+            if node.tag in ("XCUIElementTypeApplication", "XCUIElementTypeWindow"):
+                continue                                   # the app and window frames: never a target
+            e = _ios_element(node, len(out))
+            if e:
+                out.append(e)
+            continue
         m = _BOUNDS.match(node.get("bounds", ""))
         if not m:
             continue
@@ -88,8 +129,8 @@ def best_locator(el: Element, elements: list[Element], app_package: str = "") ->
     candidates = []
     if el.testid:
         candidates.append(("testid", el.testid, [e for e in elements if e.testid == el.testid]))
-    if el.rid:
-        same_pkg = not app_package or el.rid.startswith(app_package + ":id/")
+    if el.rid and not (el.ios and el.rid in (el.desc, el.text)):    # iOS: a name that is only the label is no id
+        same_pkg = el.ios or not app_package or el.rid.startswith(app_package + ":id/")
         value = el.short_id if same_pkg else el.rid
         candidates.append(("id", value, [e for e in elements if e.rid == el.rid]))
     if el.text and len(el.text) <= 80 and "\n" not in el.text:
@@ -113,11 +154,11 @@ def locator_matches(locator: str, elements: list[Element], app_package: str = ""
     v = loc.value
     if loc.kind == "id":
         full = v if ":id/" in v else (f"{app_package}:id/{v}" if app_package else None)
-        found = [e for e in elements if (e.rid == full if full else e.short_id == v)]
+        found = [e for e in elements if (e.rid == v if e.ios else e.rid == full if full else e.short_id == v)]
     elif loc.kind == "text":
-        found = [e for e in elements if e.text == v]
+        found = [e for e in elements if e.text == v or (e.ios and e.desc == v)]
     elif loc.kind == "textcontains":
-        found = [e for e in elements if v in e.text]
+        found = [e for e in elements if v in e.text or (e.ios and v in e.desc)]
     elif loc.kind == "desc":
         found = [e for e in elements if e.desc == v]
     elif loc.kind == "testid":

@@ -112,10 +112,26 @@ export default function Devices() {
             {field('udid', 'Device', 'Leave empty to use the only connected device, or choose one above (Use this device).', 'emulator-5554')}
             {field('appium_url', 'Appium server', 'Where Appium is running.', 'http://127.0.0.1:4723')}
             {field('timeout', 'Wait for elements (seconds)', 'How long a step waits for an element to appear.', '10')}
+            <label className="block text-sm font-medium">App tests run on
+              <select className="input mt-1" value={settings.cloud || ''}
+                onChange={(e) => { setSettings({ ...settings, cloud: e.target.value }); setSaved(false) }}>
+                <option value="">This computer's Appium (emulator or plugged-in phone)</option>
+                <option value="perfecto">Perfecto device cloud (real Android phones and iPhones)</option>
+              </select>
+              <span className="mt-1 block text-xs font-normal muted">{settings.cloud === 'perfecto'
+                ? <>The security token is never stored here. Set it on the computer that runs Test Buddy, then restart it: <span className="mono">setx TB_PERFECTO_TOKEN "…"</span>. App file: the app's key in Perfecto's repository, e.g. <span className="mono">PRIVATE:my-app.apk</span>, or empty for an app already installed. Your company must allow Test Buddy on its Perfecto account.</>
+                : 'Android: an emulator or phone connected to this computer. iPhone: a Mac running Appium (set the Appium server).'}</span>
+            </label>
+            {settings.cloud === 'perfecto' && <>
+              {field('cloud_name', 'Perfecto cloud name', 'The first part of your Perfecto address: https://<name>.perfectomobile.com', 'mycompany')}
+              {field('cloud_model', 'Device model (optional)', 'Any free device of this model, a pattern such as Galaxy S.* or iPhone.*. Empty = any device.', 'Galaxy S.*')}
+              {field('cloud_device', 'Device id (optional)', 'One particular device (its id in Perfecto). Overrides the model.', '')}
+              {field('cloud_os_version', 'OS version (optional)', 'The Android or iOS version.', '14')}
+            </>}
             <label className="block text-sm font-medium">Website tests run with
               <select className="input mt-1" value={settings.web_engine}
-                onChange={(e) => { setSettings({ ...settings, web_engine: e.target.value }); setSaved(false) }}>
-                <option value="playwright">Playwright (its own Chromium browser)</option>
+                onChange={(e) => { setSettings({ ...settings, web_engine: e.target.value, ...(e.target.value === 'selenium' && ['webkit', 'iphone'].includes(settings.web_browser) ? { web_browser: 'chrome' } : {}) }); setSaved(false) }}>
+                <option value="playwright">Playwright (its own Chromium, Firefox or WebKit browser)</option>
                 <option value="selenium">Selenium (Chrome, Edge or Firefox, here or on a Grid)</option>
               </select>
               <span className="mt-1 block text-xs font-normal muted">Same plans and results either way. Choose Selenium where Playwright cannot be installed.</span>
@@ -130,11 +146,15 @@ export default function Devices() {
                 </> : <>
                   <option value="chrome">Chromium (Playwright's own)</option>
                   <option value="firefox">Firefox (Playwright's own)</option>
+                  <option value="webkit">WebKit (Safari's engine)</option>
+                  <option value="iphone">iPhone 15 (WebKit with an iPhone's screen and touch)</option>
                 </>}
               </select>
               <span className="mt-1 block text-xs font-normal muted">{settings.web_engine === 'selenium'
                 ? (settings.selenium_grid ? 'The Grid must offer this browser.' : 'Must be installed on this computer. The matching driver is found or downloaded by Selenium the first time.')
-                : <>Firefox needs a one-time download: <span className="mono">python -m playwright install firefox</span></>}</span>
+                : settings.web_browser === 'iphone'
+                  ? <>Websites as an iPhone shows them: its screen size, touch and Safari's browser name. It is an emulation on this computer, not Safari on a real iPhone. One-time download: <span className="mono">python -m playwright install webkit</span></>
+                  : <>Firefox and WebKit need a one-time download: <span className="mono">python -m playwright install firefox webkit</span></>}</span>
             </label>
             {settings.web_engine === 'selenium' &&
               field('selenium_grid', 'Selenium Grid (optional)', 'Run the browsers on a Selenium Grid instead of this computer. Empty = this computer.', 'http://127.0.0.1:4444')}

@@ -89,15 +89,16 @@ export default function Agent() {
             onChange={(e) => setRequest(e.target.value)}
             placeholder="Log in as the demo user, add the Trail Backpack to the cart and check the cart shows 1 item" />
           <div className="mt-3 flex flex-wrap gap-4 text-sm">
-            {[['web', 'Website'], ['api', 'API'], ['android', 'Android app']].map(([k, label]) => (
+            {[['web', 'Website'], ['api', 'API'], ['android', 'Android app'], ['ios', 'iPhone app']].map(([k, label]) => (
               <label key={k} className="flex items-center gap-1.5">
                 <input type="radio" name="ai-platform" checked={platform === k} onChange={() => setPlatform(k)} /> {label}
               </label>
             ))}
           </div>
-          {platform === 'android' ? (
+          {platform === 'android' || platform === 'ios' ? (
             <input className="input mono mt-2" value={pkg} onChange={(e) => setPkg(e.target.value)}
-              placeholder="App package (optional), e.g. com.saucelabs.mydemoapp.android" aria-label="App package" />
+              placeholder={platform === 'ios' ? 'Bundle id (optional), e.g. com.saucelabs.mydemo.app.ios' : 'App package (optional), e.g. com.saucelabs.mydemoapp.android'}
+              aria-label={platform === 'ios' ? 'Bundle id' : 'App package'} />
           ) : (
             <input className="input mono mt-2" value={url} onChange={(e) => setUrl(e.target.value)}
               placeholder={platform === 'api' ? 'API address, e.g. http://127.0.0.1:8765/demo-shop/api/' : 'Start address, e.g. http://127.0.0.1:8765/demo-shop/'}

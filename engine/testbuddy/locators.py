@@ -1,15 +1,19 @@
 """Locators: how a step names an element. Same syntax as live mode: id=, text=, textcontains=, desc=, xpath=, |n.
 Websites also: css= (a CSS selector) and testid= (the data-testid attribute).
-APIs: json= (a field in the answer, e.g. json=items[0].name) and header= (an answer header)."""
+APIs: json= (a field in the answer, e.g. json=items[0].name) and header= (an answer header).
+iPhone apps: id= is the accessibility identifier (or, when the app sets none, the label), text= the label or value,
+desc= the accessibility label; also predicate= (an iOS predicate string, e.g. type == "XCUIElementTypeButton" AND
+label BEGINSWITH "Add") and chain= (an iOS class chain, e.g. **/XCUIElementTypeCell[`name == "row"`])."""
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass
 
-KINDS = ("id", "text", "textcontains", "desc", "xpath", "css", "testid", "json", "header")
+KINDS = ("id", "text", "textcontains", "desc", "xpath", "css", "testid", "json", "header", "predicate", "chain")
 WEB_ONLY = ("css", "testid")
 API_ONLY = ("json", "header")
+IOS_ONLY = ("predicate", "chain")
 
 
 class LocatorError(ValueError):
@@ -28,7 +32,8 @@ class Locator:
 
 def parse_locator(text: str) -> Locator:
     text = (text or "").strip()
-    m = re.match(r"^(id|text|textcontains|desc|xpath|css|testid|json|header)=(.+?)(?:\|(\d+))?$", text, re.DOTALL)
+    m = re.match(r"^(id|text|textcontains|desc|xpath|css|testid|json|header|predicate|chain)=(.+?)(?:\|(\d+))?$",
+                 text, re.DOTALL)
     if not m:
         raise LocatorError(f"'{text}' is not a locator. Use id=..., text=..., textcontains=..., desc=... or xpath=..."
                            " (websites also css=... and testid=...; add |2 for the 2nd match).")
@@ -54,6 +59,35 @@ def android_strategy(loc: Locator, app_package: str) -> tuple[str, str]:
         return "-android uiautomator", f"new UiSelector().textContains({java_string(loc.value)})"
     if loc.kind == "desc":
         return "accessibility id", loc.value
-    if loc.kind in WEB_ONLY or loc.kind in API_ONLY:
-        raise LocatorError(f"{loc.kind}= locators only work for {'websites' if loc.kind in WEB_ONLY else 'APIs'}.")
+    _only_check(loc, "android")
+    return "xpath", loc.value
+
+
+def _only_check(loc: Locator, here: str) -> None:
+    for kinds, where in ((WEB_ONLY, "websites"), (API_ONLY, "APIs"), (IOS_ONLY, "iPhone apps")):
+        if loc.kind in kinds and where != here:
+            raise LocatorError(f"{loc.kind}= locators only work for {where}.")
+
+
+def predicate_string(s: str) -> str:
+    """A quoted string for an iOS predicate (NSPredicate): double quotes, backslash escapes."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def ios_strategy(loc: Locator) -> tuple[str, str]:
+    """(Appium strategy, selector) for an iOS (XCUITest) session."""
+    q = predicate_string(loc.value)
+    if loc.kind == "id":
+        return "accessibility id", loc.value
+    if loc.kind == "text":
+        return "-ios predicate string", f"label == {q} OR value == {q}"
+    if loc.kind == "textcontains":
+        return "-ios predicate string", f"label CONTAINS {q} OR value CONTAINS {q}"
+    if loc.kind == "desc":
+        return "-ios predicate string", f"label == {q}"
+    if loc.kind == "predicate":
+        return "-ios predicate string", loc.value
+    if loc.kind == "chain":
+        return "-ios class chain", loc.value
+    _only_check(loc, "iPhone apps")
     return "xpath", loc.value

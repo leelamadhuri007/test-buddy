@@ -3,7 +3,8 @@
     export_plan(plan, "playwright-python") -> ("test_log_in.py", "...code...")
 
 Formats (FORMATS): websites: playwright-python, selenium-python, selenium-java (TestNG); Android apps: appium-java
-(TestNG; checked with io.appium:java-client 11.1 and Selenium 4.54), appium-python, maestro (a Maestro flow, see maestro.py); APIs: api-python (standard library only, no extra packages).
+(TestNG; checked with io.appium:java-client 11.1 and Selenium 4.54), appium-python, maestro (a Maestro flow, see
+maestro.py); iPhone apps: appium-java-ios, appium-python-ios (XCUITest); APIs: api-python (standard library only).
 
 The exported test does what Test Buddy does, with the same locators, waits and checks. What stays the same:
 - Secrets are never written into the code: env:NAME and {{env:NAME}} read the environment variable when it runs.
@@ -19,7 +20,7 @@ import re
 from datetime import date
 
 from .drivers.selenium_web import _css_string, _xpath_literal
-from .locators import android_strategy, parse_locator
+from .locators import android_strategy, ios_strategy, parse_locator, predicate_string
 from .plan import GESTURES, Plan, Step
 from .safety import needs_approval
 
@@ -31,6 +32,8 @@ FORMATS = {
     "appium-python": {"label": "Appium (Python)", "platform": "android", "ext": "py"},
     "api-python": {"label": "API test (Python, no extra packages)", "platform": "api", "ext": "py"},
     "maestro": {"label": "Maestro flow (YAML)", "platform": "android", "ext": "yaml"},
+    "appium-java-ios": {"label": "Appium iPhone (Java, TestNG)", "platform": "ios", "ext": "java"},
+    "appium-python-ios": {"label": "Appium iPhone (Python)", "platform": "ios", "ext": "py"},
 }
 
 _ENV = re.compile(r"\{\{\s*env:([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -99,10 +102,14 @@ def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
             raise ExportError(str(e)) from None
     if info["ext"] == "py":
         name = "test_" + "_".join(w.lower() for w in words)[:60] + ("_selenium" if fmt == "selenium-python" else "")
+        if fmt == "appium-python-ios":
+            return f"{name}.py", _appium_py(plan, name, ios=True)
         return f"{name}.py", {"playwright-python": _playwright_py, "selenium-python": _selenium_py,
                               "appium-python": _appium_py, "api-python": _api_py}[fmt](plan, name)
     cls = "".join(w[:1].upper() + w[1:] for w in words)[:60]
     cls = (cls if cls[0].isalpha() else "Plan" + cls) + "Test"
+    if fmt == "appium-java-ios":
+        return f"{cls}.java", _appium_java(plan, cls, ios=True)
     return f"{cls}.java", {"selenium-java": _selenium_java, "appium-java": _appium_java}[fmt](plan, cls)
 
 
@@ -369,18 +376,40 @@ def _selenium_py(plan: Plan, name: str) -> str:
     return "\n".join(lines)
 
 
-def _appium_py(plan: Plan, name: str) -> str:
+def _appium_py(plan: Plan, name: str, ios: bool = False) -> str:
     head = _header(plan, ["Run:  pip install Appium-Python-Client pytest   (Appium server running: appium)",
                           f"      python -m pytest {name}.py    (or: python {name}.py)",
                           "TB_APPIUM (default http://127.0.0.1:4723), TB_UDID (a device id) and TB_APP (an .apk to "
-                          "install) can be set."], "#")
+                          "install) can be set."] if not ios else [
+                          "Run on a Mac with Xcode and Appium's XCUITest driver (appium driver install xcuitest):",
+                          "      pip install Appium-Python-Client pytest   then  appium  and",
+                          f"      python -m pytest {name}.py    (or: python {name}.py)",
+                          "TB_APPIUM (default http://127.0.0.1:4723), TB_IOS_DEVICE (simulator name, default iPhone 16),",
+                          "TB_IOS_VERSION, TB_UDID (a real iPhone or simulator id) and TB_APP (a .app or .ipa) can be set."],
+                   "#")
     lines = ['"""' + head[0][2:]] + [x[2:] if x.startswith("# ") else "" for x in head[1:]] + ['"""']
     lines += ["import os", "import time", "", "from appium import webdriver",
+              "from appium.options.ios import XCUITestOptions" if ios else
               "from appium.options.android import UiAutomator2Options",
               "from appium.webdriver.common.appiumby import AppiumBy", "",
-              f"APP_PACKAGE = {q(plan.app_package)}", "TIMEOUT = 10  # seconds to wait for an element", ""]
+              f"{'BUNDLE_ID' if ios else 'APP_PACKAGE'} = {q(plan.app_package)}",
+              "TIMEOUT = 10  # seconds to wait for an element", ""]
     lines += _PY_COMMON.strip("\n").split("\n")
-    lines += ["", "", "def open_app():", "    options = UiAutomator2Options()",
+    if ios:
+        lines += ["", "", "def open_app():", "    options = XCUITestOptions()",
+                  '    options.device_name = os.environ.get("TB_IOS_DEVICE", "iPhone 16")',
+                  '    if os.environ.get("TB_IOS_VERSION"):',
+                  '        options.platform_version = os.environ["TB_IOS_VERSION"]',
+                  '    options.set_capability("appium:noReset", True)',
+                  '    options.set_capability("appium:wdaLaunchTimeout", 240000)',
+                  '    if os.environ.get("TB_APP"):',
+                  '        options.app = os.environ["TB_APP"]',
+                  "    else:",
+                  "        options.bundle_id = BUNDLE_ID",
+                  '    if os.environ.get("TB_UDID"):',
+                  '        options.udid = os.environ["TB_UDID"]',
+                  '    return webdriver.Remote(os.environ.get("TB_APPIUM", "http://127.0.0.1:4723"), options=options)']
+    lines += [] if ios else ["", "", "def open_app():", "    options = UiAutomator2Options()",
               '    options.set_capability("appium:autoGrantPermissions", True)',
               '    options.set_capability("appium:appWaitActivity", "*")',
               '    options.set_capability("appium:noReset", True)',
@@ -390,30 +419,32 @@ def _appium_py(plan: Plan, name: str) -> str:
               '        options.set_capability("appium:appPackage", APP_PACKAGE)',
               '    if os.environ.get("TB_UDID"):',
               '        options.set_capability("appium:udid", os.environ["TB_UDID"])',
-              '    return webdriver.Remote(os.environ.get("TB_APPIUM", "http://127.0.0.1:4723"), options=options)',
-              "", "", "def find(driver, by, selector, index=1, timeout=TIMEOUT):",
+              '    return webdriver.Remote(os.environ.get("TB_APPIUM", "http://127.0.0.1:4723"), options=options)']
+    lines += ["", "", "def find(driver, by, selector, index=1, timeout=TIMEOUT):",
               "    def visible():",
               "        found = [e for e in driver.find_elements(by, selector) if e.is_displayed()]",
               "        return found[index - 1] if len(found) >= index else None",
               '    return until(f"{selector} is not on the screen", visible, timeout)', "", "",
               f"def {name}():", "    driver = open_app()", "    try:"]
-    if any(s.action in GESTURES for s in plan.steps):
+    if any(s.action in GESTURES for s in plan.steps) and not ios:
         at = lines.index(f"def {name}():")
         lines[at:at] = _PY_GESTURES.strip("\n").split("\n") + ["", ""]
     ind = " " * 8
 
     def finder(target: str) -> tuple[str, str, str]:
         loc = parse_locator(target)
-        how, sel = android_strategy(loc, plan.app_package)
+        how, sel = ios_strategy(loc) if ios else android_strategy(loc, plan.app_package)
         by = {"id": "ID", "-android uiautomator": "ANDROID_UIAUTOMATOR", "accessibility id": "ACCESSIBILITY_ID",
-              "xpath": "XPATH"}[how]
+              "-ios predicate string": "IOS_PREDICATE", "-ios class chain": "IOS_CLASS_CHAIN", "xpath": "XPATH"}[how]
         return f"find(driver, AppiumBy.{by}, {q(sel)}, {loc.index})", by, sel
 
     for i, s in enumerate(plan.steps, 1):
         a = s.action
         if s.target and a not in ("scroll_to", "request"):
             F, by, sel = finder(s.target)
-        if a == "swipe":
+        if ios and a in _IOS_PY:
+            body = _IOS_PY[a](s, F if s.target and a not in ("scroll_to",) else "", finder)
+        elif a == "swipe":
             body = [f"swipe(driver, {q(s.value)}" + (f", {F})" if s.target else ")")]
         elif a == "long_press":
             body = [f'driver.execute_script("mobile: longClickGesture", {{"elementId": {F}.id, '
@@ -787,11 +818,12 @@ _JAVA_GESTURES = '''
 '''
 
 
-def _appium_java(plan: Plan, cls: str) -> str:
+def _appium_java(plan: Plan, cls: str, ios: bool = False) -> str:
     def by(target: str) -> tuple[str, int]:
         loc = parse_locator(target)
-        how, sel = android_strategy(loc, plan.app_package)
+        how, sel = ios_strategy(loc) if ios else android_strategy(loc, plan.app_package)
         fn = {"id": "id", "-android uiautomator": "androidUIAutomator", "accessibility id": "accessibilityId",
+              "-ios predicate string": "iOSNsPredicateString", "-ios class chain": "iOSClassChain",
               "xpath": "xpath"}[how]
         return f"AppiumBy.{fn}({q(sel)})", loc.index
 
@@ -799,6 +831,9 @@ def _appium_java(plan: Plan, cls: str) -> str:
         a = s.action
         if s.target and a != "scroll_to":
             B, idx = by(s.target)
+        if ios and a in _IOS_JAVA:
+            code = _IOS_JAVA[a](s, f"find({B}, {idx})" if s.target and a != "scroll_to" else "", by)
+            return code if len(code) == 1 else ["{"] + ["    " + c for c in code] + ["}"]   # own variables
         if a == "swipe":
             return [f"swipe({q(s.value)}, " + (f"find({B}, {idx}));" if s.target else "null);")]
         if a == "long_press":
@@ -842,12 +877,20 @@ def _appium_java(plan: Plan, cls: str) -> str:
     lines = _java_header(plan, [
         "Run with TestNG and Appium (Maven: io.appium:java-client, checked with 11.1; org.testng:testng), with an Appium",
         "server running (appium) and an emulator or phone connected. TB_APPIUM (default http://127.0.0.1:4723),",
-        "TB_UDID (a device id) and TB_APP (an .apk to install) can be set."])
-    gestures = any(s.action in GESTURES for s in plan.steps)
+        "TB_UDID (a device id) and TB_APP (an .apk to install) can be set."] if not ios else [
+        "Run with TestNG and Appium (Maven: io.appium:java-client, checked with 11.1; org.testng:testng) on a Mac with",
+        "Xcode and Appium's XCUITest driver (appium driver install xcuitest), Appium running. TB_APPIUM (default",
+        "http://127.0.0.1:4723), TB_IOS_DEVICE (simulator name, default iPhone 16), TB_IOS_VERSION, TB_UDID (a real",
+        "iPhone or simulator id) and TB_APP (a .app or .ipa to install) can be set."])
+    gestures = any(s.action in GESTURES for s in plan.steps) and not ios
+    maps = ios and any(s.action in GESTURES or s.action == "scroll_to" for s in plan.steps)
     lines += ["import java.net.URI;", "import java.time.Duration;", "import java.util.List;"]
-    lines += ["import java.util.HashMap;", "import java.util.Map;"] if gestures else []
-    lines += ["", "import io.appium.java_client.AppiumBy;", "import io.appium.java_client.android.AndroidDriver;",
+    lines += ["import java.util.HashMap;", "import java.util.Map;"] if gestures or maps else []
+    lines += ["", "import io.appium.java_client.AppiumBy;", "import io.appium.java_client.ios.IOSDriver;",
+              "import io.appium.java_client.ios.options.XCUITestOptions;", ""] if ios else [
+              "", "import io.appium.java_client.AppiumBy;", "import io.appium.java_client.android.AndroidDriver;",
               "import io.appium.java_client.android.options.UiAutomator2Options;", ""]
+    lines += ["import org.openqa.selenium.Rectangle;"] if ios and any(s.action == "drag" for s in plan.steps) else []
     lines += ["import org.openqa.selenium.Dimension;", "import org.openqa.selenium.Rectangle;",
               "import org.openqa.selenium.interactions.Pause;", "import org.openqa.selenium.interactions.PointerInput;",
               "import org.openqa.selenium.interactions.Sequence;"] if gestures else []
@@ -856,14 +899,41 @@ def _appium_java(plan: Plan, cls: str) -> str:
               "import org.openqa.selenium.support.ui.WebDriverWait;", "",
               "import org.testng.annotations.AfterMethod;", "import org.testng.annotations.BeforeMethod;",
               "import org.testng.annotations.Test;", "",
-              f"public class {cls} {{", "", f"    static final String APP_PACKAGE = {q(plan.app_package)};",
-              "    AndroidDriver driver;"]
+              f"public class {cls} {{", "",
+              f"    static final String {'BUNDLE_ID' if ios else 'APP_PACKAGE'} = {q(plan.app_package)};",
+              "    IOSDriver driver;" if ios else "    AndroidDriver driver;"]
     lines += _JAVA_HELPERS.rstrip("\n").split("\n")
     if gestures:
         lines += _JAVA_GESTURES.rstrip("\n").split("\n")
-    lines += ["", "    static String shownText(WebElement e) {", "        return e.getText().trim();", "    }", "",
-              "    void type(WebElement e, String text) {", "        e.clear();", "        e.sendKeys(text);", "    }", "",
-              "    @BeforeMethod", "    public void openApp() throws Exception {",
+    if ios and any(s.action in GESTURES for s in plan.steps):
+        lines += _JAVA_IOS_ID.rstrip("\n").split("\n")
+    lines += ["", "    static String shownText(WebElement e) {",
+              "        String t = e.getText();" if ios else "        return e.getText().trim();"]
+    lines += ["        if (t == null || t.isEmpty()) t = e.getAttribute(\"value\");  // text fields show their value",
+              "        return t == null ? \"\" : t.trim();"] if ios else []
+    lines += ["    }", "",
+              "    void type(WebElement e, String text) {", "        e.clear();", "        e.sendKeys(text);", "    }", ""]
+    if ios:
+        lines += ["    @BeforeMethod", "    public void openApp() throws Exception {",
+                  "        XCUITestOptions options = new XCUITestOptions()",
+                  "            .setDeviceName(System.getenv().getOrDefault(\"TB_IOS_DEVICE\", \"iPhone 16\"))",
+                  "            .setWdaLaunchTimeout(Duration.ofMinutes(4))",
+                  "            .setNoReset(true);",
+                  "        String version = System.getenv(\"TB_IOS_VERSION\");",
+                  "        if (version != null && !version.isEmpty()) options.setPlatformVersion(version);",
+                  "        String app = System.getenv(\"TB_APP\");",
+                  "        if (app != null && !app.isEmpty()) options.setApp(app); else options.setBundleId(BUNDLE_ID);",
+                  "        String udid = System.getenv(\"TB_UDID\");",
+                  "        if (udid != null && !udid.isEmpty()) options.setUdid(udid);",
+                  "        String server = System.getenv().getOrDefault(\"TB_APPIUM\", \"http://127.0.0.1:4723\");",
+                  "        driver = new IOSDriver(URI.create(server).toURL(), options);", "    }", "",
+                  "    @AfterMethod(alwaysRun = true)", "    public void closeApp() {",
+                  "        if (driver != null) driver.quit();", "    }", "",
+                  "    @Test", f"    public void {_java_method(plan)}() throws Exception {{"]
+        lines += _java_steps(plan, body)
+        lines += ["    }", "}", ""]
+        return "\n".join(lines)
+    lines += ["    @BeforeMethod", "    public void openApp() throws Exception {",
               "        UiAutomator2Options options = new UiAutomator2Options()",
               "            .autoGrantPermissions()",
               "            .setAppWaitActivity(\"*\")",
@@ -880,3 +950,83 @@ def _appium_java(plan: Plan, cls: str) -> str:
     lines += _java_steps(plan, body)
     lines += ["    }", "}", ""]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------------------------- iPhone (XCUITest)
+# Steps that differ on iPhones. XCUITest's own "mobile:" commands; positions are points. Each returns code lines.
+
+_BACK_CHAIN = "**/XCUIElementTypeNavigationBar/XCUIElementTypeButton[1]"
+
+
+def _ios_text_predicate(text: str) -> str:
+    v = predicate_string(text)
+    return f"label == {v} OR value == {v}"
+
+
+_IOS_PY = {
+    "swipe": lambda s, F, finder: [f'driver.execute_script("mobile: swipe", {{"direction": {q(s.value)}'
+                                   + (f', "elementId": {F}.id}})' if F else "})")],
+    "long_press": lambda s, F, finder: [f'driver.execute_script("mobile: touchAndHold", {{"elementId": {F}.id, '
+                                        f'"duration": {float(s.value or 1)}}})'],
+    "double_tap": lambda s, F, finder: [f'driver.execute_script("mobile: doubleTap", {{"elementId": {F}.id}})'],
+    "drag": lambda s, F, finder: [f"start, drop = {F}.rect, {finder(s.value)[0]}.rect",
+                                  'driver.execute_script("mobile: dragFromToForDuration", {'
+                                  '"fromX": start["x"] + start["width"] / 2, "fromY": start["y"] + start["height"] / 2, '
+                                  '"toX": drop["x"] + drop["width"] / 2, "toY": drop["y"] + drop["height"] / 2, '
+                                  '"duration": 1.0})'],
+    "pinch": lambda s, F, finder: [f'driver.execute_script("mobile: pinch", {{'
+                                   + ('"scale": 2.0, "velocity": 1.0' if s.value == "out" else
+                                      '"scale": 0.5, "velocity": -1.0')
+                                   + (f', "elementId": {F}.id}})' if F else "})")],
+    "scroll_to": lambda s, F, finder: [f'driver.execute_script("mobile: scroll", {{"predicateString": '
+                                       f'{q(_ios_text_predicate(s.target))}, "toVisible": True}})'],
+    "back": lambda s, F, finder: [f"bar = driver.find_elements(AppiumBy.IOS_CLASS_CHAIN, {q(_BACK_CHAIN)})",
+                                  "if bar:", "    bar[0].click()  # the navigation bar's back button",
+                                  "else:", "    driver.back()"],
+    "check": lambda s, F, finder: ([f"expected = {q(s.value)}",
+                                    f"until({q(s.target + ' did not show the expected text')}, "
+                                    f"lambda: ({F}.text or {F}.get_attribute('value') or '').strip() == expected)"]
+                                   if s.value else [F]),
+}
+
+_JAVA_IOS_ID = '''
+    /** The element's id for "mobile:" gestures (Appium java-client 11 elements are not RemoteWebElements). */
+    String idOf(WebElement e) {
+        try {
+            return (String) e.getClass().getMethod("getId").invoke(e);
+        } catch (ReflectiveOperationException ex) {
+            throw new IllegalStateException("Cannot read the element id of " + e, ex);
+        }
+    }
+'''
+
+
+def _java_args(pairs: list[str]) -> str:
+    return "Map.of(" + ", ".join(pairs) + ")"
+
+
+_IOS_JAVA = {
+    "swipe": lambda s, F, by: [f'driver.executeScript("mobile: swipe", '
+                               + _java_args([f'"direction", {q(s.value)}'] + ([f'"elementId", idOf({F})'] if F else []))
+                               + ");"],
+    "long_press": lambda s, F, by: [f'driver.executeScript("mobile: touchAndHold", '
+                                    + _java_args([f'"elementId", idOf({F})', f'"duration", {float(s.value or 1)}'])
+                                    + ");"],
+    "double_tap": lambda s, F, by: [f'driver.executeScript("mobile: doubleTap", '
+                                    + _java_args([f'"elementId", idOf({F})']) + ");"],
+    "drag": lambda s, F, by: [f"Rectangle start = {F}.getRect();",
+                              "Rectangle drop = find({}, {}).getRect();".format(*by(s.value)),
+                              'driver.executeScript("mobile: dragFromToForDuration", Map.of('
+                              '"fromX", start.getX() + start.getWidth() / 2.0, "fromY", start.getY() + start.getHeight() / 2.0, '
+                              '"toX", drop.getX() + drop.getWidth() / 2.0, "toY", drop.getY() + drop.getHeight() / 2.0, '
+                              '"duration", 1.0));'],
+    "pinch": lambda s, F, by: [f'driver.executeScript("mobile: pinch", '
+                               + _java_args((['"scale", 2.0', '"velocity", 1.0'] if s.value == "out" else
+                                             ['"scale", 0.5', '"velocity", -1.0'])
+                                            + ([f'"elementId", idOf({F})'] if F else [])) + ");"],
+    "scroll_to": lambda s, F, by: [f'driver.executeScript("mobile: scroll", Map.of("predicateString", '
+                                   f'{q(_ios_text_predicate(s.target))}, "toVisible", true));'],
+    "back": lambda s, F, by: [f"List<WebElement> bar = driver.findElements(AppiumBy.iOSClassChain({q(_BACK_CHAIN)}));",
+                              "if (!bar.isEmpty()) bar.get(0).click();  // the navigation bar's back button",
+                              "else driver.navigate().back();"],
+}

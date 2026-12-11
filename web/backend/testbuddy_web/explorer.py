@@ -39,27 +39,30 @@ class Explorer:
         goal, url, package = (goal or "").strip(), (url or "").strip(), (package or "").strip()
         if not goal:
             raise ExplorerError("Describe the goal, e.g. “log in and add the backpack to the cart”.")
-        if platform not in ("web", "android"):
-            raise ExplorerError("The explorer works on websites and Android apps. For APIs, use Write a plan.")
+        if platform not in ("web", "android", "ios"):
+            raise ExplorerError("The explorer works on websites, Android and iPhone apps. For APIs, use Write a plan.")
         if platform == "web" and not re.match(r"^https?://", url):
             raise ExplorerError("Enter the full website address, starting with http:// or https://")
         if platform == "android" and not package:
             raise ExplorerError("Enter the app package (for example com.saucelabs.mydemoapp.android).")
+        if platform == "ios" and not package:
+            raise ExplorerError("Enter the app's bundle id (for example com.saucelabs.mydemo.app.ios).")
         with self._lock:
             if self.active:
                 raise ExplorerError("An exploration is already running. Stop it first.")
-            device = platform == "android"
+            device = platform in ("android", "ios")
             if device and not self._device_lock.acquire(blocking=False):
                 raise ExplorerError("The device is busy (a test run or a recording). Wait for it to finish.")
             try:
                 plan = (Plan(name="Explore", steps=[], platform="web", url=url) if platform == "web"
-                        else Plan(name="Explore", steps=[], app_package=package))
+                        else Plan(name="Explore", steps=[], app_package=package, platform=platform))
                 driver = self.driver_factory(plan, settings)
             except Exception as e:
                 if device:
                     self._device_lock.release()
                 raise ExplorerError(f"Could not prepare the {'browser' if platform == 'web' else 'device'}: {e}") from None
-            app = {"url": url} if platform == "web" else {"package": package}
+            app = {"url": url} if platform == "web" else {"bundle_id": package} if platform == "ios" else \
+                {"package": package}
             self._stop, self.png = False, b""
             self.state_ = {"active": True, "status": "running", "goal": goal, "platform": platform, "app": app,
                            "steps": [], "log": [], "plan": {}, "made_up": {}, "message": "Opening the app…",

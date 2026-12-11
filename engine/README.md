@@ -132,6 +132,65 @@ waiting for Allow, offline, several devices connected (choose one with `--udid`)
 refused (for example "Install via USB" switched off on Xiaomi phones, or an older build of the app already
 installed). Results say whether they ran on an emulator or a real phone.
 
+## iPhone apps
+
+An iPhone plan has `"platform": "ios"` and `"app": {"bundle_id": "com.example.app"}` (and optionally `"path"`: a
+`.app` for the simulator or an `.ipa` for a real iPhone, to install it; `--app` does the same). The same steps work
+(tap, type, check, check_not_shown, scroll_to, back, hide_keyboard, wait, the gestures, check_accessibility).
+Locators: `id=` is the accessibility identifier, `text=` the visible label or value, `desc=` the accessibility
+label, `textcontains=`; and two iPhone-only ones: `predicate=` (an iOS predicate string, for example
+`predicate=type == "XCUIElementTypeButton" AND label BEGINSWITH "Add"`) and `chain=` (an iOS class chain, for
+example `chain=**/XCUIElementTypeCell[1]`). `back` taps the navigation bar's back button, or swipes in from the
+left edge when there is none. Accessibility uses Apple's 44 × 44 pt touch-target size.
+
+**Apple only lets XCUITest run on a Mac with Xcode.** `drivers/ios.py` talks to an Appium server with the XCUITest
+driver (`appium driver install xcuitest`): on a Mac next to Test Buddy, on a Mac elsewhere (`--appium
+http://mac:4723`) or at a device cloud. Optional settings: `TB_IOS_DEVICE` (simulator name, default iPhone 16),
+`TB_IOS_VERSION`, `--udid` (a simulator or a real iPhone), or `"device"` / `"os_version"` in the plan's `app`.
+A real iPhone also needs WebDriverAgent signed with your Apple developer team (Appium's `xcodeOrgId` /
+`xcodeSigningId`); Test Buddy explains this when the session cannot start. A crash shows as "the app is no longer
+running" (iOS keeps the crash report on the phone or the Mac).
+
+Without a Mac: `.github/workflows/ios.yml` runs the iPhone examples (`examples/ios-demo-*.json`, the free Sauce Labs
+My Demo App, simulator build 2.3.0) on GitHub's macOS machines (free for public repositories), with Appium's
+XCUITest driver on a real iPhone simulator. Results, screenshots and Appium's log are kept as the run's artifact.
+On Windows, the tests use `drivers/fake_xcuitest.py`, a fake Appium XCUITest server playing a made-up shop: it
+checks Test Buddy's side (what is sent, how answers are read), not Apple's.
+
+## Device cloud: Perfecto
+
+Android and iPhone plans can run on Perfecto's real phones instead of this computer's Appium. Perfecto signs and
+runs iPhone tests itself, so no Mac is needed. Nothing about the cloud goes in a plan:
+
+```
+setx TB_PERFECTO_TOKEN "..."          # the security token: ONLY this environment variable, never a file or setting
+python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany --cloud-model "Galaxy S.*" --app PRIVATE:my-app.apk
+```
+
+| Setting | Command line | Environment variable | Web app (Devices & settings) |
+|---|---|---|---|
+| Turn it on | `--cloud perfecto` | `TB_CLOUD=perfecto` | App tests run on: Perfecto |
+| Cloud name (`<name>.perfectomobile.com`) | `--cloud-name` | `TB_PERFECTO_CLOUD` (or the full address in `TB_CLOUD_URL`) | Perfecto cloud name |
+| Security token | (none) | `TB_PERFECTO_TOKEN` | (none: set it where the web app runs) |
+| One device | `--cloud-device` | `TB_CLOUD_DEVICE` | Device id |
+| Any device of a model | `--cloud-model` | `TB_CLOUD_MODEL` | Device model |
+| OS version | `--cloud-os-version` | `TB_CLOUD_OS_VERSION` | OS version |
+| Anything else Perfecto needs | (none) | `TB_CLOUD_CAPS` (JSON, e.g. `{"perfecto:options": {"appiumVersion": "2.19.0"}}`) | (none) |
+
+- **The app:** the key of the app in Perfecto's repository (`PRIVATE:my-app.apk`, `PUBLIC:Demo.ipa`) as the plan's
+  `path`, `--app` or the App file setting, or nothing for an app already installed on the device.
+- **The token** is sent only to the cloud, is blanked out (`***`) of any error, and never appears in results,
+  reports or settings. A refused token says so plainly. `doctor` and the web app's readiness check show whether
+  the cloud is set up, never the token.
+- **Your company's Perfecto account:** using Test Buddy on it, with company apps, needs the company's approval.
+  Keep the cloud name and app keys in settings and environment variables on the work computer, not in this
+  repository.
+- Test Buddy follows Perfecto's documentation (`perfecto:options` with `securityToken`, `scriptName`, `model`;
+  `appium:deviceName` for a device id; the hub `https://<name>.perfectomobile.com/nexperience/perfectomobile/wd/hub`).
+  It has only been tried against a fake cloud here, not real Perfecto. If Perfecto asks for something else
+  (for example which Appium version), add it with `TB_CLOUD_CAPS`.
+- The exported code (Export as code) still targets a local Appium; it does not include the Perfecto settings yet.
+
 ## Rules the engine always follows
 
 - A step passes only if it did what it says and its check holds. On the first failure the run stops and the
@@ -163,6 +222,11 @@ back, scroll_to, wait), plus `open` (go to an address or path) and `press` (a ke
 `testid=` (data-testid) and `css=`; `desc=` finds aria-label, placeholder, title or image alt text.
 `drivers/web.py` uses Playwright with Chromium in the background (headless; `--headed` shows the window).
 `--browser firefox` uses Playwright's Firefox instead (one-time download: `python -m playwright install firefox`).
+`--browser webkit` uses Playwright's WebKit, the engine inside Safari, and **`--browser iphone`** opens the site the
+way an iPhone 15 shows it: WebKit with the phone's screen size and pixel density, touch (taps are finger taps) and
+Safari's browser name, so the site shows its phone layout (`--browser "iphone:iPhone 13"` for another model). This
+is an emulation on this computer, **not Safari on a real iPhone** (no iOS, no iOS keyboard), and results say so.
+One-time download: `python -m playwright install webkit`. Selenium cannot do this (Playwright only).
 
 **Selenium instead of Playwright** (for example on a work laptop where Selenium is already used, or where the
 Playwright browser cannot be downloaded): `pip install -e engine[selenium]`, then add
@@ -195,6 +259,8 @@ a plan as a normal test file your team can keep in its own project. Nothing is r
 | `appium-java` | Android apps | TestNG + io.appium:java-client (checked with 11.1), an Appium server |
 | `appium-python` | Android apps | Appium-Python-Client, an Appium server |
 | `maestro` | Android apps | `maestro test -e TB_DEMO_PASSWORD=... flow.yaml` (Maestro CLI, checked with 2.13) |
+| `appium-java-ios` | iPhone apps | TestNG + io.appium:java-client (checked with 11.1), Appium with XCUITest on a Mac |
+| `appium-python-ios` | iPhone apps | Appium-Python-Client, Appium with XCUITest on a Mac |
 | `api-python` | APIs | `python test_x.py`, Python standard library only |
 
 The same rules come along: secrets are read from environment variables (the file lists which), risky steps stop
@@ -473,8 +539,17 @@ purpose: the demo shop's Cart link is named differently from its visible text, W
 python -m unittest discover -s tests -v
 ```
 
-265 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19). Stage 13: analytics (days with no runs, pass rate
+296 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 31). Stage 14: iPhone locators
+(accessibility id, predicate strings with quotes escaped, class chains, platform-only kinds), iPhone plans and their
+mistakes, reading an XCUITest screen (frames and hidden elements left out, passwords never read, best locators),
+Apple's 44 pt rule, the iPhone driver against a fake Appium XCUITest server (log in, cart, back by the navigation
+bar and by an edge swipe, every gesture as an XCUITest command, healing, a crash, scroll, setup hints, a real
+iPhone recognised by its id), the iPhone exports (Python checked, Java compiled with javac when the Appium jars are
+on the computer), and iPhone-sized websites in WebKit (touch, Safari's browser name, desktop WebKit, an unknown
+model, Selenium refused), and Perfecto (cloud settings and what is missing, the capabilities sent, an iPhone
+plan run on a fake cloud with a repository app, a refused token, the token blanked out of errors and never in
+results, Android on the cloud skipping the local device check, the cloud from environment variables). Stage 13: analytics (days with no runs, pass rate
 without blocked runs, flaky only after two switches, edits and blocked runs ignored, the 10-result window, causes,
 slowest, where tests fail, data rows) and `stats` on real run folders; the Teams card, sending it to a fake
 webhook (workflow and connector answers, refusals, no address in errors), `--teams` only when given, build links
@@ -528,7 +603,14 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 265 automated tests; Stage 13: the Analytics page in the browser with sample runs (chart, hover,
+Tested: the 296 automated tests; Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
+XCUITest server; the exported iPhone Java test compiled and run with TestNG and the real Appium Java client 11.1
+against that fake (passed: log in, cart, long press, back, swipe, secret typed from the environment); the Buddy Shop
+examples as an iPhone 15 in WebKit (13 of 13 steps, finger taps, the shop's phone layout in the screenshots) on the
+command line and in the web app. This found that Test Buddy used a wrong W3C element key since Stage 9 (it only
+worked because Appium also sends the old `ELEMENT` key; fixed). The Perfecto option: a plan run from the
+command line on a fake Perfecto-style cloud (passed; repository app and model sent; no token: a plain message).
+Stage 13: the Analytics page in the browser with sample runs (chart, hover,
 table view, flaky list, tests table, causes, slowest), the Teams settings row; Stage 12: `scan` on the demo website (Playwright) and on My Demo App on the
 Android 11 emulator (3 touch targets of 24-30 dp found, matching the app's small menu, sort and cart icons), the
 quality plans run in the web app and shown on the run page; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
@@ -561,5 +643,12 @@ Stage 13 not tested: a real Microsoft Teams channel (only a fake webhook: the ca
 Card format, but how Teams draws it was not seen), a real GitLab or Jenkins server (the files were checked, not
 run there), the MCP server inside a real assistant such as Claude Code or Claude Desktop (only a test client
 speaking the protocol), analytics on months of real runs (only made-up runs and a few real ones).
-Not yet: AI that looks at the app while writing or fixing a test, device clouds and several phones at once, iOS,
-Safari, real-world websites beyond the demo.
+Stage 14 not tested: **a real iPhone and a real iPhone simulator** (no Mac here: the GitHub job
+`.github/workflows/ios.yml` runs the two iPhone examples on GitHub's macOS machines, but it has not run yet; its
+first run will be on the pull request, and the example plans' locators come from Sauce Labs' own UI tests, not
+from looking at the app), WebDriverAgent signing for a real iPhone, a device cloud, **Safari itself** (WebKit with
+an iPhone's size is an emulation on Windows, not Safari on iOS), the exported appium-python-ios file (the Appium
+Python client is not installed here), the iPhone recorder and explorer on a real device (only on the fake), **real Perfecto** (no access here: the
+first real run should be a short plan on the work laptop, after company approval).
+Not yet: AI that looks at the app while writing or fixing a test, device clouds and several phones at once,
+real-world websites beyond the demo.

@@ -73,6 +73,9 @@ class RunResult:
         return json.dumps(asdict(self), indent=2, ensure_ascii=False)
 
 
+APP_STOPPED = "APP STOPPED:"         # iPhone driver: the app is no longer running (iOS keeps the crash report)
+
+
 def _resolve(step: Step) -> str:
     if not step.secret:
         return step.value
@@ -272,12 +275,12 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                 _optional(driver, "settle")
             res.page_errors = _optional(driver, "page_errors", default=[]) or []
             crash = _optional(driver, "crash_log", default=[]) or []
-            if any("FATAL EXCEPTION" in line for line in crash):
+            if any("FATAL EXCEPTION" in line or line.startswith(APP_STOPPED) for line in crash):
                 (folder / "screens" / f"{res.number:02d}-crash.txt").write_text("\n".join(crash), encoding="utf-8")
                 res.crash_log = f"screens/{res.number:02d}-crash.txt"
                 res.status = FAILED
                 cause = next((l for l in crash if "Exception" in l and "FATAL" not in l), crash[0])
-                cause = cause.split("AndroidRuntime:", 1)[-1].strip()[:200]       # drop the log's date/process prefix
+                cause = cause.split("AndroidRuntime:", 1)[-1].replace(APP_STOPPED, "").strip()[:200]   # drop prefixes
                 res.message = "The app crashed" + (f" ({res.message})" if res.message else "") + ": " + cause
             res.seconds = round(time.monotonic() - t0, 2)
             res.screenshot = snap(f"{res.number:02d}.png")

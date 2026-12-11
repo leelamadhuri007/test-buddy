@@ -4,7 +4,8 @@ import { api } from '../api.js'
 import { ErrorBox, PageTitle } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
 
-const UI = ['android', 'web']
+const UI = ['android', 'ios', 'web']
+const APPS = ['android', 'ios']
 const ACTIONS = {
   request: { label: 'Send request', target: true, value: true, on: ['api'], hint: 'method and path: GET /products · POST /cart · GET /orders/{{order_id}}', valueHint: 'body as JSON (optional); secrets as {{env:NAME}}' },
   check_status: { label: 'Check status', target: false, value: true, on: ['api'], valueHint: 'e.g. 200, 201, 404 or 2xx' },
@@ -16,7 +17,12 @@ const ACTIONS = {
   check_not_shown: { label: 'Check NOT shown', target: true, value: false },
   scroll_to: { label: 'Scroll to text', on: UI, target: true, value: false, hint: 'the visible text to scroll to, e.g. Sauce Labs Onesie' },
   back: { label: 'Press Back', on: UI, target: false, value: false },
-  hide_keyboard: { label: 'Hide keyboard', target: false, value: false, on: ['android'] },
+  hide_keyboard: { label: 'Hide keyboard', target: false, value: false, on: APPS },
+  swipe: { label: 'Swipe', target: true, value: true, on: APPS, hint: 'optional: the element to swipe on (a carousel, a list); empty = the whole screen', valueHint: 'up, down, left or right (the way the finger moves)' },
+  long_press: { label: 'Long press', target: true, value: true, on: APPS, valueHint: 'seconds to hold (optional, default 1)' },
+  double_tap: { label: 'Double tap', target: true, value: false, on: APPS },
+  drag: { label: 'Drag and drop', target: true, value: true, on: APPS, valueHint: 'the element to drop it on, e.g. id=cartIcon' },
+  pinch: { label: 'Pinch (zoom)', target: true, value: true, on: APPS, hint: 'optional: the element to zoom; empty = the whole screen', valueHint: 'out (zoom in) or in (zoom out)' },
   wait: { label: 'Wait (seconds)', target: false, value: true, valueHint: 'seconds, at most 30' },
   open: { label: 'Open address', target: false, value: true, on: ['web'], valueHint: 'a full address, or a path like /cart or #/cart' },
   press: { label: 'Press key', target: false, value: true, on: ['web'], valueHint: 'Enter, Tab, Escape, ArrowDown…' },
@@ -25,9 +31,10 @@ const ACTIONS = {
   load_test: { label: 'Load test', target: true, value: true, on: ['api'], hint: 'GET or HEAD and a path: GET /products', valueHint: 'requests=50 at_once=5 p95<800 avg<400 errors=0 (test servers only; at most 500 requests, 10 at once)' },
 }
 const API_CHECK_HINT = 'json=items[0].name · json=items.length · header=Content-Type'
+const IOS_HINT = 'id=login-button (accessibility identifier) · text=Log In · desc=Cart · predicate=label BEGINSWITH "Add" · chain=**/XCUIElementTypeCell[1] · add |2 for the 2nd match'
 const WEB_HINT = 'id=login · text=Log in · desc=Search (label, placeholder or alt text) · testid=cart-count · css=.card a · add |2 for the 2nd match'
 
-const EMPTY = { name: '', instruction: '', platform: 'android', app: { package: '', path: '', url: '' }, steps: [{ action: 'tap', target: '', value: '', description: '' }] }
+const EMPTY = { name: '', instruction: '', platform: 'android', app: { package: '', bundle_id: '', path: '', url: '' }, steps: [{ action: 'tap', target: '', value: '', description: '' }] }
 
 // Plans store a request's body as JSON and its headers as an object; the form edits both as text.
 export function normalize(p) {
@@ -40,8 +47,10 @@ export function normalize(p) {
 
 function clean(plan) {
   const platform = plan.platform || 'android'
-  const app = platform === 'android' ? { package: plan.app?.package?.trim() || '' } : { url: plan.app?.url?.trim() || '' }
-  if (platform === 'android' && plan.app?.path?.trim()) app.path = plan.app.path.trim()
+  const app = platform === 'android' ? { package: plan.app?.package?.trim() || '' }
+    : platform === 'ios' ? { bundle_id: plan.app?.bundle_id?.trim() || '' } : { url: plan.app?.url?.trim() || '' }
+  if (APPS.includes(platform) && plan.app?.path?.trim()) app.path = plan.app.path.trim()
+  if (platform === 'ios') for (const k of ['device', 'os_version']) if (plan.app?.[k]) app[k] = plan.app[k]
   if (platform === 'api' && plan.app?.headers && Object.keys(plan.app.headers).length) app.headers = plan.app.headers
   return {
     name: plan.name.trim(), instruction: plan.instruction?.trim() || '', ...(platform !== 'android' ? { platform } : {}), app,
@@ -246,7 +255,7 @@ export default function PlanEditor() {
               <textarea className="input mt-1" rows={2} value={plan.instruction} onChange={(e) => set({ instruction: e.target.value })} />
             </label>
             <div className="md:col-span-2 flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label="What is tested">
-              {[['android', 'Android app'], ['web', 'Website'], ['api', 'API']].map(([k, label]) => (
+              {[['android', 'Android app'], ['ios', 'iPhone app'], ['web', 'Website'], ['api', 'API']].map(([k, label]) => (
                 <label key={k} className="flex items-center gap-2">
                   <input type="radio" name="platform" checked={(plan.platform || 'android') === k} onChange={() => set({ platform: k })} /> {label}
                 </label>
@@ -260,7 +269,15 @@ export default function PlanEditor() {
             <label className="text-sm font-medium md:col-span-2">Website address <span className="muted font-normal">(the page the test starts on)</span>
               <input className="input mt-1 mono" value={plan.app.url} onChange={(e) => set({ app: { ...plan.app, url: e.target.value } })} placeholder="https://staging.example.com/" />
             </label>
-            ) : (<>
+            ) : plan.platform === 'ios' ? (<>
+            <label className="text-sm font-medium">Bundle id
+              <input className="input mt-1 mono" value={plan.app.bundle_id} onChange={(e) => set({ app: { ...plan.app, bundle_id: e.target.value } })} placeholder="com.saucelabs.mydemo.app.ios" />
+            </label>
+            <label className="text-sm font-medium">App file <span className="muted font-normal">(optional: .app for the simulator, .ipa for an iPhone)</span>
+              <input className="input mt-1 mono" value={plan.app.path} onChange={(e) => set({ app: { ...plan.app, path: e.target.value } })} placeholder="/Users/me/MyApp.app" />
+            </label>
+            <p className="text-xs muted md:col-span-2">iPhone tests run on a Mac with Xcode and Appium's XCUITest driver (Apple's rule), or a device cloud: set its Appium address in Devices &amp; settings.</p>
+            </>) : (<>
             <label className="text-sm font-medium">App package
               <input className="input mt-1 mono" value={plan.app.package} onChange={(e) => set({ app: { ...plan.app, package: e.target.value } })} placeholder="com.saucelabs.mydemoapp.android" />
             </label>
@@ -277,7 +294,8 @@ export default function PlanEditor() {
                 const a = ACTIONS[s.action] || ACTIONS.tap
                 const platform = plan.platform || 'android'
                 const hint = platform === 'api' && ['check', 'check_not_shown'].includes(s.action) ? API_CHECK_HINT
-                  : platform === 'web' && s.action !== 'scroll_to' && a.hint ? WEB_HINT : a.hint
+                  : platform === 'web' && s.action !== 'scroll_to' && a.hint ? WEB_HINT
+                  : platform === 'ios' && ['tap', 'check', 'check_not_shown', 'type'].includes(s.action) ? IOS_HINT : a.hint
                 return (
                   <li key={i} className="rounded-lg border border-neutral-200 p-3 dark:border-neutral-700">
                     <div className="flex flex-wrap items-start gap-2">
@@ -285,8 +303,8 @@ export default function PlanEditor() {
                       <select aria-label={`Step ${i + 1} action`} className="input w-44" value={s.action} onChange={(e) => setStep(i, { action: e.target.value })}>
                         {Object.entries(ACTIONS).filter(([k, v]) => !v.on || v.on.includes(platform) || k === s.action).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                       </select>
-                      {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={{ scroll_to: 'text to scroll to', request: 'GET /products', save: 'json=token', check_accessibility: platform === 'web' ? 'empty, or css=main' : 'leave empty', load_test: 'GET /products' }[s.action] || (platform === 'api' ? 'json=items[0].name' : 'id=loginBtn')} onChange={(e) => setStep(i, { target: e.target.value })} />}
-                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter', request: '{"product_id": 1}', check_status: '200', save: 'token', check_time: '2000', check_accessibility: 'serious', check_speed: 'load<3000 lcp<2500 cls<0.1', load_test: 'requests=50 at_once=5 p95<800' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
+                      {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={{ scroll_to: 'text to scroll to', request: 'GET /products', save: 'json=token', check_accessibility: platform === 'web' ? 'empty, or css=main' : 'leave empty', load_test: 'GET /products', swipe: 'empty = whole screen', pinch: 'empty = whole screen' }[s.action] || (platform === 'api' ? 'json=items[0].name' : 'id=loginBtn')} onChange={(e) => setStep(i, { target: e.target.value })} />}
+                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter', request: '{"product_id": 1}', check_status: '200', save: 'token', check_time: '2000', check_accessibility: 'serious', check_speed: 'load<3000 lcp<2500 cls<0.1', load_test: 'requests=50 at_once=5 p95<800', swipe: 'up', long_press: '1', drag: 'id=cartIcon', pinch: 'out' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
                       <div className="flex gap-1">
                         <button className="btn-ghost px-2" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
                         <button className="btn-ghost px-2" aria-label="Move down" disabled={i === plan.steps.length - 1} onClick={() => move(i, 1)}>↓</button>

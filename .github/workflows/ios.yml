@@ -1,0 +1,104 @@
+# iPhone tests on a real iPhone simulator (Stage 14). Apple's XCUITest only runs on a Mac, so this uses GitHub's
+# macOS machines (free for public repositories). It runs the iPhone example plans against the free Sauce Labs
+# My Demo App (simulator build), through Appium's XCUITest driver: the same way a customer's CI would.
+name: iPhone simulator
+
+on:
+  pull_request:
+    paths:
+      - "engine/testbuddy/**"
+      - "engine/examples/ios-*.json"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "engine/testbuddy/**"
+      - "engine/examples/ios-*.json"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DEMO_APP_VERSION: "2.3.0"            # github.com/saucelabs/my-demo-app-ios/releases
+
+jobs:
+  iphone-simulator:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Test Buddy, Appium and its iPhone driver
+        run: |
+          pip install -e engine
+          npm install -g appium
+          appium driver install xcuitest
+          appium --version
+          xcodebuild -version
+
+      - name: Download the demo app (simulator build)
+        run: |
+          mkdir -p "$RUNNER_TEMP/demo-app"
+          curl -fsSL -o "$RUNNER_TEMP/demo-app.zip" \
+            "https://github.com/saucelabs/my-demo-app-ios/releases/download/${DEMO_APP_VERSION}/SauceLabs-Demo-App.Simulator.zip"
+          unzip -q "$RUNNER_TEMP/demo-app.zip" -d "$RUNNER_TEMP/demo-app"
+          APP=$(find "$RUNNER_TEMP/demo-app" -maxdepth 4 -name "*.app" -type d | head -1)
+          test -n "$APP" || { echo "No .app in the download"; ls -R "$RUNNER_TEMP/demo-app"; exit 1; }
+          echo "TB_APP=$APP" >> "$GITHUB_ENV"
+
+      - name: Start an iPhone simulator
+        run: |
+          read -r UDID NAME VERSION < <(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              if "iOS" in runtime:
+                  phones = [d for d in devices[runtime] if d["name"].startswith("iPhone") and d["isAvailable"]]
+                  if phones:
+                      version = runtime.rsplit("iOS-", 1)[-1].replace("-", ".")
+                      print(phones[0]["udid"], phones[0]["name"].replace(" ", "_"), version)
+                      break
+          ')
+          echo "Simulator: ${NAME//_/ } (iOS $VERSION) $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          { echo "TB_UDID=$UDID"; echo "TB_IOS_DEVICE=${NAME//_/ }"; echo "TB_IOS_VERSION=$VERSION"; } >> "$GITHUB_ENV"
+
+      - name: Start Appium
+        run: |
+          nohup appium --address 127.0.0.1 --port 4723 --log "$RUNNER_TEMP/appium.log" --log-level info \
+            > /dev/null 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:4723/status && break; sleep 2; done
+
+      - name: Check the setup
+        working-directory: engine
+        run: python -m testbuddy doctor || true
+
+      - name: Run the iPhone plans
+        working-directory: engine
+        run: |
+          # navigation first: it expects the empty cart of a fresh install
+          python -m testbuddy run examples/ios-demo-navigation.json examples/ios-demo-cart.json \
+            --app "$TB_APP" --udid "$TB_UDID" --timeout 30 --no-open \
+            --junit ios-results.xml --summary ios-summary.md
+          cat ios-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-simulator-results
+          path: |
+            engine/runs/
+            engine/ios-results.xml
+            engine/ios-summary.md
+            ${{ runner.temp }}/appium.log
+          retention-days: 14
