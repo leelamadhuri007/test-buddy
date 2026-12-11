@@ -78,8 +78,9 @@ jobs:
 
       - name: Start Appium
         run: |
+          # --keep-alive-timeout: Appium hangs up a request after 600 s by default, shorter than the first start
           nohup appium --address 127.0.0.1 --port 4723 --log "$RUNNER_TEMP/appium.log" --log-level info \
-            > /dev/null 2>&1 &
+            --keep-alive-timeout 1800 > /dev/null 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:4723/status && break; sleep 2; done
 
       - name: Check the setup

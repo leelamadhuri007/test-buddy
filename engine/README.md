@@ -145,7 +145,7 @@ left edge when there is none. Accessibility uses Apple's 44 × 44 pt touch-targe
 
 **Apple only lets XCUITest run on a Mac with Xcode.** `drivers/ios.py` talks to an Appium server with the XCUITest
 driver (`appium driver install xcuitest`): on a Mac next to Test Buddy, on a Mac elsewhere (`--appium
-http://mac:4723`) or at a device cloud. Optional settings: `TB_IOS_START_TIMEOUT` (seconds Test Buddy waits for the app to open, default 600; the first start on a simulator builds Appium's WebDriverAgent, which can take longer on a slow Mac), `TB_IOS_DEVICE` (simulator name, default iPhone 16),
+http://mac:4723`) or at a device cloud. Optional settings: `TB_IOS_START_TIMEOUT` (seconds Test Buddy waits for the app to open, default 600; the first start on a simulator builds Appium's WebDriverAgent, which can take longer on a slow Mac; Appium itself hangs up after 600 seconds unless started with `--keep-alive-timeout 1800`), `TB_IOS_DEVICE` (simulator name, default iPhone 16),
 `TB_IOS_VERSION`, `--udid` (a simulator or a real iPhone), or `"device"` / `"os_version"` in the plan's `app`.
 A real iPhone also needs WebDriverAgent signed with your Apple developer team (Appium's `xcodeOrgId` /
 `xcodeSigningId`); Test Buddy explains this when the session cannot start. A crash shows as "the app is no longer

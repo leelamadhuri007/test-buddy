@@ -283,6 +283,14 @@ class DriverTests(unittest.TestCase):
         driver.start_timeout = 1 - 60                      # Test Buddy waits start_timeout + 60: here 1 second
         with self.assertRaisesRegex(DriverError, "did not open the app within 1 seconds.*TB_IOS_START_TIMEOUT"):
             driver.start()
+        def hang_up():                                         # like Appium after its keep-alive timeout
+            conn, _ = listener.accept()
+            conn.recv(65536)
+            conn.close()
+        threading.Thread(target=hang_up, daemon=True).start()
+        driver.start_timeout = 30
+        with self.assertRaisesRegex(DriverError, "closed the connection.*keep-alive-timeout 1800"):
+            driver.start()
         with mock.patch.dict(os.environ, {"TB_IOS_START_TIMEOUT": "soon"}):
             with self.assertRaisesRegex(DriverError, "number of seconds"):
                 driver_for(ios_plan(LOGIN), appium_url=url)

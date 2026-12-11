@@ -57,6 +57,15 @@ class AndroidDriver:
                 payload = json.loads(e.read().decode("utf-8") or "{}")
             except json.JSONDecodeError:
                 raise DriverError(f"Appium answered HTTP {e.code} for {method} {path}") from None
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):  # incl. RemoteDisconnected: hung up
+            slow_start = getattr(self, "platform", "") == "ios" and path == "/session"
+            raise DriverError("Appium closed the connection before answering" + (
+                " while opening the app. The first iPhone test on a simulator builds Appium's helper app "
+                "(WebDriverAgent), which can take over 10 minutes, and Appium hangs up after 10 minutes by default: "
+                "start Appium with  appium --keep-alive-timeout 1800  and allow the same time with "
+                "TB_IOS_START_TIMEOUT=1500, or run it again (the next start is much faster)." if slow_start else
+                f" ({method} {path}). Appium may have stopped or restarted: check its window, then try again.")) \
+                from None
         except TimeoutError:
             what = "open the app" if path == "/session" else f"answer {method} {path}"
             raise DriverError(f"Appium did not {what} within {int(timeout)} seconds." + (
