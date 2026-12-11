@@ -335,6 +335,8 @@ EVERY_STEP = LOGIN + [
 
 def _java_classpath() -> str:
     import shutil
+    if os.environ.get("TB_CUCUMBER_CLASSPATH") and shutil.which("javac"):
+        return os.environ["TB_CUCUMBER_CLASSPATH"]     # CI: the exact jars Maven resolved (tests/cucumber-check)
     m2 = Path.home() / ".m2" / "repository"
     groups = [m2 / "io/appium/java-client/11.1.0", m2 / "org/testng/testng/7.10.2", m2 / "org/jspecify"]
     groups += [d / "4.54.0" for d in (m2 / "org/seleniumhq/selenium").glob("*")] if m2.exists() else []
