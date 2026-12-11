@@ -7,7 +7,8 @@ any error message):
     TB_CLOUD=perfecto                     turn the cloud on (or --cloud perfecto, or Devices & settings)
     TB_PERFECTO_CLOUD=mycompany           the cloud name: https://mycompany.perfectomobile.com
                                           (or TB_CLOUD_URL: the full Appium address)
-    TB_PERFECTO_TOKEN=...                 the security token (Perfecto: Settings > Security token)
+    TB_PERFECTO_TOKEN=...                 the security token (Perfecto: Settings > Security token); PERFECTO_TOKEN,
+                                          the name live mode uses, works too
     TB_CLOUD_DEVICE=...                   optional: one device (its device id)
     TB_CLOUD_MODEL=Galaxy S.*             optional: any device of this model (a pattern)
     TB_CLOUD_OS_VERSION=14                optional: the Android or iOS version
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 
 PROVIDERS = {"perfecto": "Perfecto"}
 TOKEN_ENV = {"perfecto": "TB_PERFECTO_TOKEN"}
+TOKEN_ENV_ALSO = {"perfecto": ("PERFECTO_TOKEN",)}      # the name live mode and its generated tests use
 REPOSITORY_KEY = re.compile(r"^(PRIVATE|PUBLIC|GROUP):", re.IGNORECASE)
 
 
@@ -52,6 +54,7 @@ class Cloud:
     model: str = ""
     os_version: str = ""
     extra: dict = field(default_factory=dict)
+    token_from: str = ""                                    # the environment variable the token was read from
 
     @property
     def label(self) -> str:
@@ -59,7 +62,7 @@ class Cloud:
 
     @property
     def token_env(self) -> str:
-        return TOKEN_ENV.get(self.provider, "")
+        return self.token_from or TOKEN_ENV.get(self.provider, "")
 
     def capabilities(self, caps: dict, script_name: str = "") -> dict:
         """The session capabilities with the cloud's added. Local-only settings (a local udid) are dropped."""
@@ -117,9 +120,15 @@ def cloud_from(settings: dict | None = None, env=None) -> Cloud | None:
         missing.append("the cloud name (TB_PERFECTO_CLOUD, or Devices & settings) or its address (TB_CLOUD_URL)")
     elif not re.match(r"^https?://", url):
         raise CloudError("The cloud address must start with https://")
-    token = str(env.get(TOKEN_ENV[provider], "") or "").strip()
+    token, token_from = "", ""
+    for name in (TOKEN_ENV[provider],) + TOKEN_ENV_ALSO.get(provider, ()):
+        token = str(env.get(name, "") or "").strip()
+        if token:
+            token_from = name
+            break
     if not token:
-        missing.append(f"the security token in the environment variable {TOKEN_ENV[provider]} "
+        also = "".join(f" or {n}" for n in TOKEN_ENV_ALSO.get(provider, ()))
+        missing.append(f"the security token in the environment variable {TOKEN_ENV[provider]}{also} "
                        "(set it on this computer; it is never stored by Test Buddy)")
     if missing:
         raise CloudError(f"{PROVIDERS[provider]} is not set up. Missing: " + "; ".join(missing) + ".")
@@ -137,7 +146,7 @@ def cloud_from(settings: dict | None = None, env=None) -> Cloud | None:
                  device=str(settings.get("cloud_device") or env.get("TB_CLOUD_DEVICE", "") or "").strip(),
                  model=str(settings.get("cloud_model") or env.get("TB_CLOUD_MODEL", "") or "").strip(),
                  os_version=str(settings.get("cloud_os_version") or env.get("TB_CLOUD_OS_VERSION", "") or "").strip(),
-                 extra=extra)
+                 extra=extra, token_from=token_from)
 
 
 def status(settings: dict | None = None, env=None) -> dict:

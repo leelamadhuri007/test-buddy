@@ -171,7 +171,7 @@ python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany 
 |---|---|---|---|
 | Turn it on | `--cloud perfecto` | `TB_CLOUD=perfecto` | App tests run on: Perfecto |
 | Cloud name (`<name>.perfectomobile.com`) | `--cloud-name` | `TB_PERFECTO_CLOUD` (or the full address in `TB_CLOUD_URL`) | Perfecto cloud name |
-| Security token | (none) | `TB_PERFECTO_TOKEN` | (none: set it where the web app runs) |
+| Security token | (none) | `TB_PERFECTO_TOKEN`, or `PERFECTO_TOKEN` (the name live mode uses) | (none: set it where the web app runs) |
 | One device | `--cloud-device` | `TB_CLOUD_DEVICE` | Device id |
 | Any device of a model | `--cloud-model` | `TB_CLOUD_MODEL` | Device model |
 | OS version | `--cloud-os-version` | `TB_CLOUD_OS_VERSION` | OS version |

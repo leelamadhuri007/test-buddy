@@ -112,7 +112,7 @@ class IPhoneWebTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertNotIn("token", " ".join(r.json()))                # the token is never a setting
         pid = self.c.post("/api/plans", json={"plan": PLAN}).json()["id"]
-        with unittest.mock.patch.dict(os.environ, {"TB_PERFECTO_TOKEN": ""}):
+        with unittest.mock.patch.dict(os.environ, {"TB_PERFECTO_TOKEN": "", "PERFECTO_TOKEN": ""}):
             run = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
             self.assertEqual(run["status"], "ERROR")
             self.assertIn("TB_PERFECTO_TOKEN", run["message"])

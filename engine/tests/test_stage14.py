@@ -461,6 +461,10 @@ class CloudTests(unittest.TestCase):
         self.assertNotIn("secret-value", repr(cloud_from({"cloud": "perfecto", "cloud_name": "x"},
                                                          env={"TB_PERFECTO_TOKEN": "secret-value"})))
         self.assertIsNone(status({}, env={})["ok"])
+        c = cloud_from({"cloud": "perfecto", "cloud_name": "x"}, env={"PERFECTO_TOKEN": "live-mode-name"})
+        self.assertEqual((c.token, c.token_env), ("live-mode-name", "PERFECTO_TOKEN"))
+        c = cloud_from({"cloud": "perfecto", "cloud_name": "x"}, env={"PERFECTO_TOKEN": "b", "TB_PERFECTO_TOKEN": "a"})
+        self.assertEqual((c.token, c.token_env), ("a", "TB_PERFECTO_TOKEN"))
 
     def test_capabilities(self):
         from testbuddy.cloud import Cloud, is_repository_key
@@ -534,7 +538,8 @@ class CloudTests(unittest.TestCase):
 
     def test_auto_cloud_from_the_environment(self):
         from testbuddy.drivers import DriverError
-        saved = {k: os.environ.get(k) for k in ("TB_CLOUD", "TB_PERFECTO_TOKEN", "TB_PERFECTO_CLOUD", "TB_CLOUD_URL")}
+        saved = {k: os.environ.get(k) for k in ("TB_CLOUD", "TB_PERFECTO_TOKEN", "PERFECTO_TOKEN", "TB_PERFECTO_CLOUD",
+                                             "TB_CLOUD_URL")}
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
                                  for k, v in saved.items()])
         for k in saved:
