@@ -5,6 +5,7 @@ import { can, Session } from './session.jsx'
 import Login from './pages/Login.jsx'
 import People from './pages/People.jsx'
 import Dashboard from './pages/Dashboard.jsx'
+import Analytics from './pages/Analytics.jsx'
 import Plans from './pages/Plans.jsx'
 import PlanEditor from './pages/PlanEditor.jsx'
 import Runs from './pages/Runs.jsx'
@@ -20,6 +21,7 @@ const NAV = [
   ['/record', 'Record a test'],
   ['/plans', 'Test plans'],
   ['/runs', 'Runs'],
+  ['/analytics', 'Analytics'],
   ['/devices', 'Devices & settings'],
 ]
 
@@ -86,6 +88,7 @@ export default function App() {
         {projects.length === 0 && <p className="card mb-4 p-4 text-sm">You are not in any project yet. Ask an admin to add you to one.</p>}
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/analytics" element={<Analytics />} />
           <Route path="/agent" element={<Agent />} />
           <Route path="/record" element={<Recorder />} />
           <Route path="/record/api" element={<ApiRecorder />} />

@@ -65,8 +65,9 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 | Test plans | Your plans, last result, Run, “Possibly flaky” and baseline badges. **Import OpenAPI, Postman or Maestro** (paste or choose the file; optionally another API address) makes plans and lists anything it could not convert; passwords and keys are never copied. Tick plans and **Run selected**, or **Run all**: website and API tests run side by side (see settings), app tests wait for the device. Examples for the free demo app and the Buddy Shop demo website (served by Test Buddy at /demo-shop/) with one click |
 | Plan editor | Name, Android app, website or API address, and steps in a form (or as JSON). **Test data**: a table (type it, or load a CSV / JSON file); the plan runs once per row and `{{column}}` in any step is that row's value; `{{fake:email}}` and other made-up values. Mistakes (a missing column, a password in the table) are listed in plain English before saving. **Export as code**: download the saved plan as a Playwright, Selenium, Appium or Python API test (viewers may export too) |
 | Run (failed) | **AI help**: **Explain with AI** (summary, likely cause, evidence, what to do) and **Suggest a fix with AI** (changes shown as before → after, a warning to confirm when a check would expect something else). **Approve: save the fix and run again** saves it and starts the check run; **Undo the fix** puts the old plan back. Both are kept with the run, labelled with the AI and model (or MOCK), with tokens and cost |
-| Run | Live progress, the test data row and made-up values it used, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. **Share**: Create Jira issue / Send to Slack, each after you confirm. Passed runs can become the **visual baseline**; later runs show which screens look different |
-| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, AI provider); **Phones and emulators**: every connected device, ready or what to fix (unlock and tap Allow, plug in again...), and **Use this device**; settings: app file, device, Appium address, wait time, whether website tests run with Playwright (Chromium or Firefox) or Selenium (Chrome, Edge or Firefox), an optional Selenium Grid address, and how many website and API tests run at the same time (1 to 8, default 2). Whether Jira and Slack are set up, how to set them up, and a Slack test message |
+| Run | Live progress, the test data row and made-up values it used, screenshot after every step (for APIs: the request and answer, secrets hidden), expected vs actual, the approval card for risky steps, link to the full report. After a failure: **What went wrong** (app crash, app bug, test needs updating, app too slow, setup problem, or needs a person), suggested fixes with **Use this**, crash log, and **Download bug report**. **Share**: Create Jira issue / Send to Slack / Send to Teams, each after you confirm. Passed runs can become the **visual baseline**; later runs show which screens look different |
+| Analytics | Pass rate, runs per day (passed, failed, blocked), flaky tests, each test's record worst first (recent results, where it usually fails, average time), why runs failed and the slowest tests, for the last 7, 30 or 90 days of the chosen project |
+| Devices & settings | Readiness check (adb, device, Appium, Java, website browsers, AI provider); **Phones and emulators**: every connected device, ready or what to fix (unlock and tap Allow, plug in again...), and **Use this device**; settings: app file, device, Appium address, wait time, whether website tests run with Playwright (Chromium or Firefox) or Selenium (Chrome, Edge or Firefox), an optional Selenium Grid address, and how many website and API tests run at the same time (1 to 8, default 2). Whether Jira, Slack and Teams are set up, how to set them up, and Slack and Teams test messages |
 
 ## Rules
 
@@ -100,6 +101,15 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 ```
 
 ## Status
+
+Stage 13: an **Analytics** page (menu): pass rate, runs, blocked runs and flaky tests for the last 7, 30 or 90
+days; runs per day as stacked columns (passed, failed, blocked or could not run: colour, symbol and word together;
+hover a day for its numbers, or **Show as a table**); the flaky tests with their last results; every test worst
+first with its recent results, where it usually fails and its average time; why runs failed; the slowest tests.
+Per project. **Send to Teams** on a run page and a Teams row (with a test message for admins) in Devices &
+settings, next to Slack. Checked in the browser with made-up sample runs: every part shown, no console errors.
+126 web app tests now (Stage 13 added 4: analytics with a flaky plan and an edit, per project, Teams sending and
+errors, the test message for admins only).
 
 Stage 12: the plan editor offers **Check accessibility** and **Check page speed** for websites (accessibility for
 Android apps too) and **Load test** for APIs, each with a hint for its value; the run page shows each step's

@@ -60,7 +60,7 @@ export function Diagnosis({ run, plan, onFixed }) {
   )
 }
 
-// Jira and Slack: nothing is sent unless a person clicks and confirms.
+// Jira, Slack and Teams: nothing is sent unless a person clicks and confirms.
 export function Share({ run, onChange }) {
   const [st, setSt] = useState(null)
   const [busy, setBusy] = useState('')
@@ -70,8 +70,8 @@ export function Share({ run, onChange }) {
   if (!st || !run.folder) return null
   const sent = run.integrations || {}
   const canJira = st.jira.configured && run.status !== 'PASSED'
-  if (!st.jira.configured && !st.slack.configured) {
-    return <p className="mb-5 text-sm muted">Jira and Slack are not set up. See <Link className="underline" to="/devices">Devices &amp; settings</Link>.</p>
+  if (!st.jira.configured && !st.slack.configured && !st.teams?.configured) {
+    return <p className="mb-5 text-sm muted">Jira, Slack and Teams are not set up. See <Link className="underline" to="/devices">Devices &amp; settings</Link>.</p>
   }
   const go = async (what, question) => {
     if (!window.confirm(question)) return
@@ -98,6 +98,12 @@ It contains the bug report, plus the failed step's screenshot and evidence (secr
           </button>
         )}
         {sent.slack && <span className="text-sm muted">✓ Sent to Slack</span>}
+        {st.teams?.configured && (
+          <button className="btn-ghost" disabled={!!busy} onClick={() => go('teams', 'Send a short summary of this run to Microsoft Teams?')}>
+            {busy === 'teams' ? 'Sending…' : sent.teams ? 'Send to Teams again…' : 'Send to Teams…'}
+          </button>
+        )}
+        {sent.teams && <span className="text-sm muted">✓ Sent to Teams</span>}
       </div>
       <ErrorBox error={error} />
     </div>

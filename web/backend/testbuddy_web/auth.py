@@ -81,7 +81,8 @@ def token_hash(token: str) -> str:
 
 def needed_role(method: str, path: str) -> str:
     """The lowest role allowed to call an API route."""
-    if path.startswith(("/api/users", "/api/audit")) or path == "/api/integrations/slack/test":
+    if path.startswith(("/api/users", "/api/audit")) or path in ("/api/integrations/slack/test",
+                                                                        "/api/integrations/teams/test"):
         return "admin"
     if path.startswith("/api/projects") and method != "GET":
         return "admin"

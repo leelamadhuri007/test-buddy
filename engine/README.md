@@ -47,7 +47,10 @@ It proves the engine reports real failures instead of passing them.
 | `... run plans/ --junit results/junit.xml --summary summary.md` | Results for CI. In GitHub Actions the summary also appears on the run page |
 | `... run plans/ --slack --jira --title "Nightly"` | Afterwards: a summary to Slack, and a Jira issue for each likely app bug or crash. Only with these flags |
 | `python -m testbuddy notify <run folder> --slack --jira` | Sends an earlier run, after a person has looked at it (Jira: any failure) |
-| `python -m testbuddy notify --status` | Is Slack / Jira set up? Never shows keys |
+| `python -m testbuddy notify --status` | Is Slack / Teams / Jira set up? Never shows keys |
+| `... run plans/ --teams` / `notify <run folder> --teams` | A summary card to a Microsoft Teams channel. Only with the flag |
+| `python -m testbuddy stats [runs] [--days 30] [--json]` | Pass rate per day and per test, flaky tests, why runs failed, slowest tests (see "Analytics") |
+| `python -m testbuddy mcp --root <project folder>` | Serves Test Buddy to AI assistants over MCP (see "MCP server") |
 | `python -m testbuddy scan https://staging.example.com/ [--level serious] [--speed "lcp<4000"] [--engine selenium]` | Speed and accessibility of one web page, no plan needed. `scan --package com.x.app` checks an Android app's first screen. A report like a run's |
 
 ## Plans
@@ -258,22 +261,33 @@ and `$env:TB_WEB_PASSWORD = "buddy123"`); adding two of the same product shows i
 
 ## CI: GitHub Actions and others
 
-Copy `ci/github-actions.yml` to `.github/workflows/test-buddy.yml` in your project: it installs Test Buddy, runs
-the plans in `test-plans/` on every pull request and every night, and keeps the reports as a download. Secrets go
-in the repository's Actions secrets and reach plans as environment variables. Other CI systems: run the same
-command and read `--junit` results (GitLab, Jenkins and Azure DevOps all read JUnit XML).
+Ready-made files in `ci/`, each installing Test Buddy, running the plans in `test-plans/` against your staging
+server, publishing the JUnit results and keeping the reports for 14 days:
+
+| CI | Copy | Secrets | Nightly |
+|---|---|---|---|
+| GitHub Actions | `ci/github-actions.yml` → `.github/workflows/test-buddy.yml` | Settings → Secrets and variables → Actions | in the file (`schedule`) |
+| GitLab CI | `ci/gitlab-ci.yml` → `.gitlab-ci.yml` (failed tests show on the merge request) | Settings → CI/CD → Variables, masked | Build → Pipeline schedules |
+| Jenkins | `ci/Jenkinsfile` (Pipeline job; needs the Docker Pipeline and JUnit plugins) | Manage Jenkins → Credentials, secret text | in the file (`cron`) |
+
+Other CI systems (Azure DevOps, CircleCI...): run the same command and read the `--junit` file. Messages link to
+the build: GitHub Actions, GitLab (`CI_JOB_URL`) and Jenkins (`BUILD_URL`) are found by themselves; elsewhere set
+`TB_RUN_URL`. In Jenkins a failed test (exit code 1) marks the build unstable rather than broken, so the results
+are still published.
 
 In CI nobody can approve a risky step, so it is blocked (exit code 2). Keep plans that pay, order or delete for
 runs with a person, or point them at a test environment where a person has approved them before.
 
-## Jira and Slack
+## Jira, Slack and Microsoft Teams
 
-Nothing is sent on its own: only with `--slack` / `--jira`, `testbuddy notify`, or a button in the web app.
+Nothing is sent on its own: only with `--slack` / `--teams` / `--jira`, `testbuddy notify`, or a button in the
+web app.
 Setup comes from environment variables, never from files:
 
 | Variable | |
 |---|---|
 | `TB_SLACK_WEBHOOK` | Slack incoming-webhook address |
+| `TB_TEAMS_WEBHOOK` | Teams: in the channel, ⋯ → Workflows → "Post to a channel when a webhook request is received", and copy its address (an older incoming-webhook connector address also works) |
 | `TB_JIRA_URL`, `TB_JIRA_PROJECT` | e.g. `https://yourcompany.atlassian.net`, `QA` |
 | `TB_JIRA_TOKEN` | Jira Cloud API token, or a personal access token (Server / Data Center) |
 | `TB_JIRA_EMAIL` | Jira Cloud only: your login email. Leave unset with a personal access token |
@@ -283,6 +297,44 @@ A Jira issue contains the bug report, with the failed step's screenshot and evid
 hidden). Each issue is labelled with a fingerprint of the test, step and kind of problem; while one is open, the
 same failure links to it instead of filing a duplicate. `run --jira` only files likely app bugs and crashes, not
 test problems or setup problems.
+
+Teams gets an Adaptive Card: a green or red title, the totals, one line per test (failures with the step and the
+likely cause) and an "Open the build" button in CI. An address that is not `https://` is refused, and the address
+is never shown in an error.
+
+## Analytics
+
+`python -m testbuddy stats runs` reads the run folders on this computer (the web app has the same on its
+**Analytics** page, per project):
+
+- the pass rate per day and overall: passed ÷ (passed + failed). Blocked runs (waiting for an approval) and runs
+  that could not start (device or setup) are counted apart, because they say nothing about the app;
+- each test, worst first: pass rate, runs, its recent results, where it usually fails, average time;
+- **flaky tests**: in the last 10 passed or failed results since the plan was last edited, the result switched
+  between passed and failed at least twice. A test that broke and stayed broken, or failed once and was fixed,
+  switches once, so it is not called flaky. Tests with test data are judged per data row. (The plan list's
+  "Possibly flaky" badge is the earlier warning: passed and failed at least once since the last edit.)
+- why runs failed (Test Buddy's diagnosis) and the slowest tests.
+
+## MCP server
+
+AI assistants that speak the Model Context Protocol can use Test Buddy as a tool: list and check plans, run one,
+read the steps, diagnosis and bug report, see pass rates and flaky tests, export code. It talks over standard input
+and output and needs no extra package.
+
+```powershell
+claude mcp add testbuddy -- python -m testbuddy mcp --root C:\path\to\your\project      # Claude Code
+```
+
+Claude Desktop, VS Code (GitHub Copilot) and Cursor: add a server with command `python` and arguments
+`-m testbuddy mcp --root <your project folder>` in their MCP settings (use the full path to the Python that has
+Test Buddy installed). Tools: `list_plans`, `check_plan`, `run_plan`, `list_runs`, `get_run`, `stats`,
+`export_plan`.
+
+Rules: plans are read only inside `--root` and run folders only inside `--out` (default `runs`, inside the root);
+any other path is refused. Risky steps are always blocked: an assistant can never approve them. One run at a
+time. Secrets stay environment variables and stay masked. Results say that the app's text is data, not
+instructions. Websites and APIs run headless; Android plans use the connected device (`--appium`, `--udid`).
 
 ## AI plan writer (optional)
 
@@ -421,8 +473,16 @@ purpose: the demo shop's Cart link is named differently from its visible text, W
 python -m unittest discover -s tests -v
 ```
 
-246 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 26, Stage 12 added 30). Stage 12: the values of the three steps, the test-server rule for load
+265 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19). Stage 13: analytics (days with no runs, pass rate
+without blocked runs, flaky only after two switches, edits and blocked runs ignored, the 10-result window, causes,
+slowest, where tests fail, data rows) and `stats` on real run folders; the Teams card, sending it to a fake
+webhook (workflow and connector answers, refusals, no address in errors), `--teams` only when given, build links
+for GitHub, GitLab and Jenkins; the GitLab and Jenkins files (valid, publishing the JUnit file the command writes,
+only real options, no secrets); the MCP server (handshake and version, tool list, argument checks, paths outside
+the root refused, check and export, real runs against the demo API: passed, the deliberate bug, a risky step
+blocked; list, read and stats; no password in any answer) and the real `python -m testbuddy mcp` program over
+standard input and output (only JSON on standard output while a plan runs). Stage 12: the values of the three steps, the test-server rule for load
 tests (public sites refused before any request), WCAG names, typed values cut from reported HTML, load numbers
 and that no more than `at_once` requests are in flight, each Android rule on hand-written screens, plan checks and
 export, a failed run on the fake phone (diagnosis, report, bug report); on the demo website with Playwright and with
@@ -468,7 +528,8 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 246 automated tests; Stage 12: `scan` on the demo website (Playwright) and on My Demo App on the
+Tested: the 265 automated tests; Stage 13: the Analytics page in the browser with sample runs (chart, hover,
+table view, flaky list, tests table, causes, slowest), the Teams settings row; Stage 12: `scan` on the demo website (Playwright) and on My Demo App on the
 Android 11 emulator (3 touch targets of 24-30 dp found, matching the app's small menu, sort and cart icons), the
 quality plans run in the web app and shown on the run page; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
@@ -496,5 +557,9 @@ Stage 12 not tested: accessibility and speed on real-world websites (only the de
 apps other than My Demo App and on a real phone, load tests against a server on another computer (only the demo
 API here), Edge for the new checks (Chrome and Chromium only). The Android rules have not been compared with
 Google's Accessibility Scanner.
+Stage 13 not tested: a real Microsoft Teams channel (only a fake webhook: the card follows Microsoft's Adaptive
+Card format, but how Teams draws it was not seen), a real GitLab or Jenkins server (the files were checked, not
+run there), the MCP server inside a real assistant such as Claude Code or Claude Desktop (only a test client
+speaking the protocol), analytics on months of real runs (only made-up runs and a few real ones).
 Not yet: AI that looks at the app while writing or fixing a test, device clouds and several phones at once, iOS,
 Safari, real-world websites beyond the demo.

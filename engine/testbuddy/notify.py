@@ -1,9 +1,11 @@
-"""Jira and Slack. Nothing is ever sent on its own: only when a person asks (the --slack / --jira flags of
+"""Jira, Slack and Microsoft Teams. Nothing is ever sent on its own: only when a person asks (the --slack / --jira flags of
 `testbuddy run`, `testbuddy notify`, or a button in the web app).
 
 Setup is read from environment variables only; keys are never stored, printed or written to a report:
 
     Slack:  TB_SLACK_WEBHOOK      an incoming-webhook address (https://hooks.slack.com/services/...)
+    Teams:  TB_TEAMS_WEBHOOK      a Teams Workflows "When a Teams webhook request is received" address (or an older
+                                  incoming-webhook connector address); the message is an Adaptive Card
     Jira:   TB_JIRA_URL           https://yourcompany.atlassian.net (or your Jira server)
             TB_JIRA_PROJECT       project key, e.g. QA
             TB_JIRA_TOKEN         API token (Jira Cloud) or personal access token (Jira Server / Data Center)
@@ -61,12 +63,16 @@ def failed_step(run):
 
 
 def ci_link() -> str:
-    """The CI build page, when running in GitHub Actions (or TB_RUN_URL for other CI systems)."""
+    """The CI build page: GitHub Actions, GitLab CI (CI_JOB_URL), Jenkins (BUILD_URL), or TB_RUN_URL for others."""
     if os.environ.get("TB_RUN_URL"):
         return os.environ["TB_RUN_URL"]
     e = os.environ
     if e.get("GITHUB_RUN_ID") and e.get("GITHUB_REPOSITORY"):
         return f"{e.get('GITHUB_SERVER_URL', 'https://github.com')}/{e['GITHUB_REPOSITORY']}/actions/runs/{e['GITHUB_RUN_ID']}"
+    if e.get("GITLAB_CI") and e.get("CI_JOB_URL"):
+        return e["CI_JOB_URL"]
+    if e.get("JENKINS_URL") and e.get("BUILD_URL"):
+        return e["BUILD_URL"]
     return ""
 
 
@@ -78,8 +84,10 @@ def status() -> dict:
     slack_missing = [] if e.get("TB_SLACK_WEBHOOK") else ["TB_SLACK_WEBHOOK"]
     jira_missing = [n for n in ("TB_JIRA_URL", "TB_JIRA_PROJECT", "TB_JIRA_TOKEN") if not e.get(n)]
     jira_url = e.get("TB_JIRA_URL", "")
+    teams_missing = [] if e.get("TB_TEAMS_WEBHOOK") else ["TB_TEAMS_WEBHOOK"]
     return {
         "slack": {"configured": not slack_missing, "missing": slack_missing},
+        "teams": {"configured": not teams_missing, "missing": teams_missing},
         "jira": {"configured": not jira_missing, "missing": jira_missing,
                  "site": urllib.parse.urlparse(jira_url).netloc if jira_url else "",
                  "project": e.get("TB_JIRA_PROJECT", ""), "issue_type": e.get("TB_JIRA_ISSUE_TYPE", "Bug"),
@@ -148,6 +156,62 @@ def send_slack(text: str) -> None:
     if status_code >= 300:
         raise NotifyError(f"Slack refused the message (HTTP {status_code}: {answer[:200]}). "
                           "Check that TB_SLACK_WEBHOOK is a current incoming-webhook address.")
+
+
+# ---------------------------------------------------------------- Microsoft Teams
+
+def teams_card(runs: list, title: str = "", text: str = "") -> dict:
+    """An Adaptive Card message (what Teams Workflows and incoming webhooks accept) for one or more runs, or a
+    plain text card when text is given."""
+    body: list[dict] = []
+    if text:
+        body.append({"type": "TextBlock", "text": text, "wrap": True})
+    else:
+        counts: dict[str, int] = {}
+        for r in runs:
+            counts[r.status] = counts.get(r.status, 0) + 1
+        words = {"PASSED": "passed", "FAILED": "failed", "BLOCKED": "blocked", "ERROR": "could not run"}
+        ok = all(r.status == "PASSED" for r in runs)
+        body.append({"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True,
+                     "color": "Good" if ok else "Attention",
+                     "text": f"{'✔' if ok else '✖'} {title or 'Test Buddy'}"})
+        body.append({"type": "TextBlock", "spacing": "None", "isSubtle": True, "wrap": True,
+                     "text": ", ".join(f"{n} {words.get(s, s.lower())}" for s, n in counts.items())})
+        facts = []
+        for r in runs:
+            if r.status == "PASSED":
+                if len(runs) <= 10:
+                    facts.append({"title": "✔ passed", "value": r.name})
+                continue
+            d, s = r.diagnosis or {}, failed_step(r)
+            value = r.name + (f", step {s.number} ({s.summary})" if s else "")
+            if d.get("title"):
+                value += f". {d.get('label', '')}: {d['title']}"
+            elif r.message:
+                value += f". {r.message}"
+            facts.append({"title": f"✖ {r.status.lower()}", "value": value[:400]})
+        if facts:
+            body.append({"type": "FactSet", "facts": facts[:25]})
+    card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
+            "version": "1.4", "body": body, "msteams": {"width": "Full"}}
+    link = ci_link()
+    if link and not text:
+        card["actions"] = [{"type": "Action.OpenUrl", "title": "Open the build", "url": link}]
+    return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
+                                                "contentUrl": None, "content": card}]}
+
+
+def send_teams(message: dict) -> None:
+    hook = os.environ.get("TB_TEAMS_WEBHOOK", "")
+    if not hook:
+        raise NotifyError("Teams is not set up: set TB_TEAMS_WEBHOOK to the address of a Teams Workflows webhook "
+                          "(or an incoming-webhook connector).")
+    _check_address(hook, "Teams webhook")
+    status_code, answer = _http("POST", hook, json.dumps(message).encode(), {"Content-Type": "application/json"},
+                                hide=hook)
+    if status_code >= 300 or "error" in answer[:200].lower():
+        raise NotifyError(f"Teams refused the message (HTTP {status_code}: {answer[:200].replace(hook, '•••')}). "
+                          "Check that TB_TEAMS_WEBHOOK is a current webhook address.")
 
 
 # ---------------------------------------------------------------- Jira
