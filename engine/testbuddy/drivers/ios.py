@@ -35,14 +35,18 @@ class IOSDriver(AndroidDriver):
         self.bundle_id = bundle_id
         self.device_name = device_name or os.environ.get("TB_IOS_DEVICE", "") or "iPhone 16"
         self.platform_version = platform_version or os.environ.get("TB_IOS_VERSION", "")
+        try:                    # how long opening the app may take (the first start builds WebDriverAgent)
+            self.start_timeout = max(60, int(os.environ.get("TB_IOS_START_TIMEOUT", "") or 600))
+        except ValueError:
+            raise DriverError("TB_IOS_START_TIMEOUT must be a number of seconds, e.g. 1500.") from None
 
     # ------------------------------------------------------------------ session
 
     def start(self) -> dict:
         caps = {"platformName": "iOS", "appium:automationName": "XCUITest",
                 "appium:deviceName": self.device_name, "appium:newCommandTimeout": self.idle_timeout,
-                "appium:autoAcceptAlerts": False, "appium:wdaLaunchTimeout": 240000,
-                "appium:wdaConnectionTimeout": 240000, "appium:noReset": not self.reset, "appium:fullReset": False}
+                "appium:autoAcceptAlerts": False, "appium:wdaLaunchTimeout": self.start_timeout * 1000,
+                "appium:wdaConnectionTimeout": self.start_timeout * 1000, "appium:noReset": not self.reset, "appium:fullReset": False}
         if self.platform_version:
             caps["appium:platformVersion"] = self.platform_version
         if self.app_path:
@@ -55,7 +59,7 @@ class IOSDriver(AndroidDriver):
             caps = self.cloud.capabilities(caps, self.script_name)
         try:
             value = self._call("POST", "/session", {"capabilities": {"alwaysMatch": caps, "firstMatch": [{}]}},
-                               timeout=600)
+                               timeout=self.start_timeout + 60)
         except _W3CError as e:
             raise DriverError(f"Could not open the app on the iPhone: {e.message}{_hint(e.message)}") from None
         self.session = value["sessionId"]

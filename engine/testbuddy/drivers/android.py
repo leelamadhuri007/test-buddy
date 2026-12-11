@@ -57,7 +57,16 @@ class AndroidDriver:
                 payload = json.loads(e.read().decode("utf-8") or "{}")
             except json.JSONDecodeError:
                 raise DriverError(f"Appium answered HTTP {e.code} for {method} {path}") from None
+        except TimeoutError:
+            what = "open the app" if path == "/session" else f"answer {method} {path}"
+            raise DriverError(f"Appium did not {what} within {int(timeout)} seconds." + (
+                " The first iPhone test on a simulator builds Appium's helper app (WebDriverAgent), which can take "
+                "10 to 20 minutes on a slow Mac: allow more time with TB_IOS_START_TIMEOUT (seconds), or run it "
+                "again (the next start is much faster)." if getattr(self, "platform", "") == "ios" and path == "/session" else
+                " The device or Appium may be stuck: restart Appium and try again.")) from None
         except urllib.error.URLError as e:
+            if isinstance(e.reason, TimeoutError):
+                raise DriverError(f"Appium at {self.server} did not answer within {int(timeout)} seconds.") from None
             if self.cloud:
                 raise DriverError(f"Cannot reach {self.cloud.label} at {self.server} ({e.reason}). Check the cloud "
                                   "name and this computer's internet or proxy.") from None

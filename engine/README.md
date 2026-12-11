@@ -145,7 +145,7 @@ left edge when there is none. Accessibility uses Apple's 44 × 44 pt touch-targe
 
 **Apple only lets XCUITest run on a Mac with Xcode.** `drivers/ios.py` talks to an Appium server with the XCUITest
 driver (`appium driver install xcuitest`): on a Mac next to Test Buddy, on a Mac elsewhere (`--appium
-http://mac:4723`) or at a device cloud. Optional settings: `TB_IOS_DEVICE` (simulator name, default iPhone 16),
+http://mac:4723`) or at a device cloud. Optional settings: `TB_IOS_START_TIMEOUT` (seconds Test Buddy waits for the app to open, default 600; the first start on a simulator builds Appium's WebDriverAgent, which can take longer on a slow Mac), `TB_IOS_DEVICE` (simulator name, default iPhone 16),
 `TB_IOS_VERSION`, `--udid` (a simulator or a real iPhone), or `"device"` / `"os_version"` in the plan's `app`.
 A real iPhone also needs WebDriverAgent signed with your Apple developer team (Appium's `xcodeOrgId` /
 `xcodeSigningId`); Test Buddy explains this when the session cannot start. A crash shows as "the app is no longer
@@ -539,8 +539,8 @@ purpose: the demo shop's Cart link is named differently from its visible text, W
 python -m unittest discover -s tests -v
 ```
 
-297 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 32). Stage 14: iPhone locators
+298 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 33). Stage 14: iPhone locators
 (accessibility id, predicate strings with quotes escaped, class chains, platform-only kinds), iPhone plans and their
 mistakes, reading an XCUITest screen (frames and hidden elements left out, passwords never read, best locators),
 Apple's 44 pt rule, the iPhone driver against a fake Appium XCUITest server (log in, cart, back by the navigation
@@ -603,7 +603,7 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 297 automated tests; Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
+Tested: the 298 automated tests; Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
 XCUITest server; the exported iPhone Java test compiled and run with TestNG and the real Appium Java client 11.1
 against that fake (passed: log in, cart, long press, back, swipe, secret typed from the environment); the Buddy Shop
 examples as an iPhone 15 in WebKit (13 of 13 steps, finger taps, the shop's phone layout in the screenshots) on the

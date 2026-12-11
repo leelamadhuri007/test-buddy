@@ -22,6 +22,7 @@ permissions:
 
 env:
   DEMO_APP_VERSION: "2.3.0"            # github.com/saucelabs/my-demo-app-ios/releases
+  TB_IOS_START_TIMEOUT: "1500"         # the first start builds WebDriverAgent: over 10 minutes on GitHub's Intel Mac
 
 jobs:
   iphone-simulator:

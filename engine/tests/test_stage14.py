@@ -267,6 +267,26 @@ class DriverTests(unittest.TestCase):
             caps = next(b for m, p, b in phone.calls if p == "/session")["capabilities"]["alwaysMatch"]
             self.assertEqual(caps["appium:app"], str(app))
 
+    def test_appium_that_never_answers_gives_a_plain_message(self):
+        import socket
+        import threading
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        held = []
+        threading.Thread(target=lambda: held.append(listener.accept()), daemon=True).start()  # accepts, never answers
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        with mock.patch.dict(os.environ, {"TB_IOS_START_TIMEOUT": "60"}):
+            driver = driver_for(ios_plan(LOGIN), appium_url=url)
+        self.assertEqual(driver.start_timeout, 60)
+        driver.start_timeout = 1 - 60                      # Test Buddy waits start_timeout + 60: here 1 second
+        with self.assertRaisesRegex(DriverError, "did not open the app within 1 seconds.*TB_IOS_START_TIMEOUT"):
+            driver.start()
+        with mock.patch.dict(os.environ, {"TB_IOS_START_TIMEOUT": "soon"}):
+            with self.assertRaisesRegex(DriverError, "number of seconds"):
+                driver_for(ios_plan(LOGIN), appium_url=url)
+
     def test_hints(self):
         from testbuddy.drivers.ios import _hint
         self.assertIn("appium driver install xcuitest", _hint(
