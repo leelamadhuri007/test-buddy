@@ -25,7 +25,8 @@ env:
 
 jobs:
   iphone-simulator:
-    runs-on: macos-15
+    # Intel Mac: GitHub's Apple-chip Macs often had no free machine (the job was cancelled unstarted)
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +54,8 @@ jobs:
           APP=$(find "$RUNNER_TEMP/demo-app" -maxdepth 4 -name "*.app" -type d | head -1)
           test -n "$APP" || { echo "No .app in the download"; ls -R "$RUNNER_TEMP/demo-app"; exit 1; }
           echo "TB_APP=$APP" >> "$GITHUB_ENV"
+          BIN="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          echo "This Mac: $(uname -m). The app is built for: $(lipo -archs "$BIN")"
 
       - name: Start an iPhone simulator
         run: |
