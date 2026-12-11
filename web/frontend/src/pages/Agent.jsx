@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
 import { ErrorBox, PageTitle, usePoll } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
+import { Explore } from './Explore.jsx'
 
 // Describe a test in words; the AI writes a plan; you review it, then save or run it.
 // The AI never runs anything itself. Without a provider this page says so and explains the setup.
@@ -65,12 +66,14 @@ export default function Agent() {
       <PageTitle>AI agent</PageTitle>
       <div className="mb-4 flex flex-wrap gap-2" role="tablist">
         {[['auto', status.configured ? `Automatic: ${status.mock ? 'Mock' : status.label}` : 'Automatic (not set up)'],
-          ['paste', 'GitHub Copilot Chat (copy and paste)']].map(([k, label]) => (
+          ['paste', 'GitHub Copilot Chat (copy and paste)'],
+          ...(status.configured ? [['explore', '✦ Explore the app live']] : [])].map(([k, label]) => (
           <button key={k} role="tab" aria-selected={mode === k} className={mode === k ? 'btn-primary' : 'btn-ghost'}
             onClick={() => { setMode(k); setDraft(null); setError(null) }}>{label}</button>
         ))}
       </div>
-      {mode === 'auto' && <ProviderCard status={status} />}
+      {mode !== 'paste' && <ProviderCard status={status} />}
+      {mode === 'explore' && <Explore status={status} />}
       {mode === 'paste' && (
         <div className="card max-w-3xl">
           <p className="font-semibold">Use GitHub Copilot Chat: no key, no setup</p>
@@ -79,7 +82,7 @@ export default function Agent() {
           <p className="mt-1 text-xs muted">At work, follow your company's rules for what may be pasted into Copilot.</p>
         </div>
       )}
-      {(mode === 'paste' || status.configured) && (
+      {(mode === 'paste' || (mode === 'auto' && status.configured)) && (
         <div className="card mt-4 max-w-3xl">
           <label className="font-semibold" htmlFor="ai-request">What should the test check?</label>
           <textarea id="ai-request" className="input mt-1 min-h-24" maxLength={4000} value={request}

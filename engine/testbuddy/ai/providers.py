@@ -116,6 +116,11 @@ def extract_json(text: str) -> dict | None:
     return None
 
 
+def _b64(images) -> list[str]:
+    import base64
+    return [base64.b64encode(i).decode("ascii") for i in images or []]
+
+
 def _parse(text: str, provider: str) -> dict:
     data = extract_json(text)
     if data is None:
@@ -141,7 +146,10 @@ class Provider:
             out.append("TB_AI_MODEL")
         return out
 
-    def ask_json(self, system: str, prompt: str, schema: dict, mock_answer: Callable[[], dict] | None = None) -> AIAnswer:
+    sees_images = True                      # can look at screenshots (images: PNG bytes)
+
+    def ask_json(self, system: str, prompt: str, schema: dict, mock_answer: Callable[[], dict] | None = None,
+                 images: list[bytes] | None = None) -> AIAnswer:
         raise NotImplementedError
 
 
@@ -157,7 +165,7 @@ class ClaudeProvider(Provider):
             return []
         return ["ANTHROPIC_API_KEY (or sign in with `ant auth login`)"]
 
-    def ask_json(self, system, prompt, schema, mock_answer=None):
+    def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
         try:
             import anthropic
         except ImportError:
@@ -170,7 +178,10 @@ class ClaudeProvider(Provider):
         try:
             r = client.beta.messages.create(
                 model=self.model, max_tokens=16000, system=system,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": [
+                    *({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}
+                      for b64 in _b64(images)),
+                    {"type": "text", "text": prompt}]}],
                 output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
                 **extra)
         except anthropic.AuthenticationError:
@@ -201,13 +212,16 @@ class ClaudeProvider(Provider):
 class OpenAIProvider(Provider):
     name, label, key_env = "openai", "OpenAI", "OPENAI_API_KEY"
 
-    def ask_json(self, system, prompt, schema, mock_answer=None):
+    def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
         key = os.environ["OPENAI_API_KEY"]
         base = (os.environ.get("TB_OPENAI_URL") or "https://api.openai.com/v1").rstrip("/")
         start = time.monotonic()
         body = {"model": self.model, "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": system + "\nAnswer with one JSON object only."},
-                             {"role": "user", "content": prompt}]}
+                             {"role": "user", "content": [
+                                 {"type": "text", "text": prompt},
+                                 *({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+                                   for b64 in _b64(images))] if images else prompt}]}
         r = _post_json(f"{base}/chat/completions", body, {"Authorization": f"Bearer {key}"}, "OpenAI", key)
         try:
             choice = r["choices"][0]
@@ -224,12 +238,14 @@ class OpenAIProvider(Provider):
 class GeminiProvider(Provider):
     name, label, key_env = "gemini", "Google Gemini", "GEMINI_API_KEY"
 
-    def ask_json(self, system, prompt, schema, mock_answer=None):
+    def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
         key = os.environ["GEMINI_API_KEY"]
         base = (os.environ.get("TB_GEMINI_URL") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
         start = time.monotonic()
         body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "contents": [{"role": "user", "parts": [
+                    *({"inline_data": {"mime_type": "image/png", "data": b64}} for b64 in _b64(images)),
+                    {"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json"}}
         url = f"{base}/models/{urllib.parse.quote(self.model)}:generateContent"
         r = _post_json(url, body, {"x-goog-api-key": key}, "Gemini", key)
@@ -252,10 +268,11 @@ class OllamaProvider(Provider):
     def host(self) -> str:
         return (os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
 
-    def ask_json(self, system, prompt, schema, mock_answer=None):
+    def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
         start = time.monotonic()
+        user = {"role": "user", "content": prompt, **({"images": _b64(images)} if images else {})}
         body = {"model": self.model, "stream": False, "format": schema,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+                "messages": [{"role": "system", "content": system}, user]}
         try:
             r = _post_json(f"{self.host()}/api/chat", body, {}, "Ollama")
         except AIError as e:
@@ -275,6 +292,7 @@ class CopilotCLIProvider(Provider):
     stop to ask questions. Without approval flags the CLI also refuses any other action that would need approval.
     It can only answer."""
     name, label, needs_model = "copilot", "GitHub Copilot (Copilot CLI)", False
+    sees_images = False                     # the CLI takes text only: agents send it the screen as text
     FLAGS = ["-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write", "--deny-tool=url"]
 
     def command(self) -> list[str] | None:
@@ -284,7 +302,7 @@ class CopilotCLIProvider(Provider):
     def missing(self) -> list[str]:
         return [] if self.command() else ["the copilot command (install: npm install -g @github/copilot, then run: copilot login)"]
 
-    def ask_json(self, system, prompt, schema, mock_answer=None):
+    def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
         cmd = self.command()
         if not cmd:
             raise AISetupError("The Copilot CLI is not installed: npm install -g @github/copilot, then run: copilot login")
@@ -316,7 +334,7 @@ class MockProvider(Provider):
     def __init__(self, model: str = ""):
         super().__init__("mock")
 
-    def ask_json(self, system, prompt, schema, mock_answer=None):
+    def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
         if mock_answer is None:
             raise AIError("The mock provider has no fixed answer for this task.")
         return AIAnswer(mock_answer(), self.name, "mock", True, 0, 0, 0.0, 0.0)

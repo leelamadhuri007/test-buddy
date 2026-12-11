@@ -8,7 +8,7 @@ from .plan import Step
 
 RISKY = [
     (r"\b(pay|payment|pay now|transfer|send money|remit|withdraw)\b", "moves money"),
-    (r"\b(buy|purchase|place ?order|checkout|confirm order|subscribe)\b", "buys or orders something"),
+    (r"\b(buy|purchase|place ?((the|an|your|my) )?order|checkout|confirm order|subscribe)\b", "buys or orders something"),
     (r"\b(delete|remove account|close account|deactivate|erase|reset)\b", "deletes or resets something"),
     (r"\b(confirm|submit|authori[sz]e|approve)\b", "confirms an action that may not be undone"),
 ]

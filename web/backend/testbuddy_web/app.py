@@ -22,7 +22,8 @@ from testbuddy.plan import Plan, PlanError, plan_from_dict
 from . import accounts
 from .accounts import audit, can_see, current_project, me
 from .api_recorder import ApiRecorder, ApiRecorderError
-from .db import Database
+from .db import Database, now as _now
+from .explorer import Explorer, ExplorerError
 from .recorder import Recorder, RecorderError
 from .runs import RunBusy, RunManager
 
@@ -125,6 +126,22 @@ class AIDraftBody(BaseModel):
     package: str = Field("", max_length=300)
 
 
+class AIExploreBody(BaseModel):
+    goal: str = Field(..., min_length=1, max_length=2000, description="what to reach, in words")
+    platform: Literal["android", "web"] = "web"
+    url: str = Field("", max_length=2000)
+    package: str = Field("", max_length=300)
+    max_steps: int = Field(20, ge=1, le=40)
+
+
+class AIApproval(BaseModel):
+    approve: bool
+
+
+class AIFixApply(BaseModel):
+    accept_warnings: bool = False
+
+
 class AIAnswerBody(AIDraftBody):
     answer: str = Field(..., min_length=1, max_length=200_000, description="the chat's answer, pasted")
 
@@ -203,6 +220,10 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     manager = RunManager(db, runs_dir, driver_factory)
     app = FastAPI(title="Test Buddy", version="0.5.0")
     recorder = Recorder(manager._busy, driver_factory)
+    explorer = Explorer(manager._busy, driver_factory)
+    explorer.on_finish = lambda s: db.add_ai_usage("explore", s["status"] != "error", s.get("usage") or [],
+                                                   s.get("provider", ""), s.get("model", ""))
+    app.state.explorer = explorer
     api_recorder = ApiRecorder()
     app.state.api_recorder = api_recorder
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
@@ -249,6 +270,173 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             return {"prompt": ai.paste_prompt(body.request, body.platform, _app_info(body))}
         except ai.AIError as e:
             raise HTTPException(422, {"errors": [str(e)]}) from None
+
+    # ---------------------------------------------------------------- AI agents (Stage 11)
+
+    def _provider():
+        try:
+            return ai_provider()
+        except ai.AIError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+
+    @app.post("/api/ai/explore", status_code=202)
+    def ai_explore(body: AIExploreBody):
+        """The AI explores the app live towards a goal. The result is a plan to review; nothing is saved."""
+        if recorder.active:
+            raise HTTPException(409, {"errors": ["A recording is open. Finish it first."]})
+        provider = _provider()
+        try:
+            s = explorer.start(body.goal, body.platform, body.url, body.package, db.settings(), provider,
+                               me()["username"], body.max_steps)
+        except ExplorerError as e:
+            raise HTTPException(409 if "busy" in str(e) or "already" in str(e) else 422, {"errors": [str(e)]}) from None
+        audit(db, "ai.explore", body.url or body.package, body.goal[:200])
+        return s
+
+    @app.get("/api/ai/explore")
+    def ai_explore_state():
+        return explorer.state()
+
+    @app.get("/api/ai/explore/screen.png")
+    def ai_explore_screen(v: int = 0):
+        if not explorer.png:
+            raise HTTPException(404, "No screen yet.")
+        return Response(explorer.png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/ai/explore/approval")
+    def ai_explore_approval(body: AIApproval):
+        try:
+            explorer.answer(body.approve)
+        except ExplorerError as e:
+            raise HTTPException(409, {"errors": [str(e)]}) from None
+        audit(db, "ai.explore.approval", "", "approved" if body.approve else "refused")
+        return explorer.state()
+
+    @app.post("/api/ai/explore/stop")
+    def ai_explore_stop():
+        explorer.stop()
+        return explorer.state()
+
+    def _failure(run_id: int):
+        from testbuddy.ai.agents import load_failure
+        r = _run_or_404(run_id)
+        p = db.get_plan(r["plan_id"]) if r.get("plan_id") else None
+        if not r.get("folder"):
+            raise HTTPException(409, {"errors": ["This run has no results yet."]})
+        try:
+            return r, p, load_failure(r["folder"], p["plan"] if p else {})
+        except ai.AIError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+
+    def _ai_file(r: dict, name: str) -> Path:
+        return Path(r["folder"]) / name
+
+    def _read_ai(r: dict, name: str) -> dict | None:
+        f = _ai_file(r, name) if r.get("folder") else None
+        try:
+            return json.loads(f.read_text(encoding="utf-8")) if f and f.is_file() else None
+        except ValueError:
+            return None
+
+    @app.get("/api/runs/{run_id}/ai")
+    def ai_for_run(run_id: int):
+        """The AI explanation and fix proposal already made for this run (if any)."""
+        r = _run_or_404(run_id)
+        return {"explanation": _read_ai(r, "ai-explanation.json"), "fix": _read_ai(r, "ai-fix.json")}
+
+    @app.post("/api/runs/{run_id}/ai/explain")
+    def ai_explain(run_id: int):
+        from testbuddy.ai.agents import explain
+        r, p, failure = _failure(run_id)
+        provider = _provider()
+        try:
+            e = explain(failure, provider)
+        except ai.AIError as err:
+            db.add_ai_usage("explain", False, [], getattr(provider, "name", ""), getattr(provider, "model", ""))
+            raise HTTPException(422, {"errors": [str(err)]}) from None
+        db.add_ai_usage("explain", True, e.usage)
+        out = {**e.to_dict(), "created": _now(), "by": me()["username"]}
+        _ai_file(r, "ai-explanation.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        audit(db, "ai.explain", f"run {run_id}", e.label)
+        return out
+
+    @app.post("/api/runs/{run_id}/ai/fix")
+    def ai_fix(run_id: int):
+        """The AI proposes changes to the plan. Nothing is saved until a person approves (ai/fix/apply)."""
+        from testbuddy.ai.agents import propose_fix
+        r, p, failure = _failure(run_id)
+        if not p:
+            raise HTTPException(404, {"errors": ["The plan of this run no longer exists."]})
+        _same_steps(r, p)
+        provider = _provider()
+        try:
+            f = propose_fix(failure, provider)
+        except ai.AIError as err:
+            db.add_ai_usage("fix", False, [], getattr(provider, "name", ""), getattr(provider, "model", ""))
+            raise HTTPException(422, {"errors": [str(err)]}) from None
+        db.add_ai_usage("fix", True, f.usage)
+        out = {**f.to_dict(), "base": p["plan"], "plan_id": p["id"], "created": _now(), "by": me()["username"],
+               "applied": None, "undone": None}
+        _ai_file(r, "ai-fix.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        audit(db, "ai.fix.proposed", f"run {run_id}", f"{f.kind}, {len(f.diff)} change(s)")
+        return out
+
+    def _same_steps(r: dict, p: dict) -> None:
+        steps = p["plan"].get("steps", [])
+        if len(steps) != len(r["steps"]) or any(s.get("action") != rs.get("action") for s, rs in zip(steps, r["steps"])):
+            raise HTTPException(409, {"errors": ["The plan was edited after this run. Run it again first."]})
+
+    @app.post("/api/runs/{run_id}/ai/fix/apply")
+    def ai_fix_apply(run_id: int, body: AIFixApply):
+        """A person approved the AI's fix: save it as the plan, then run the plan again to check it."""
+        r = _run_or_404(run_id)
+        prop = _read_ai(r, "ai-fix.json")
+        if not prop or not prop.get("diff"):
+            raise HTTPException(404, {"errors": ["There is no proposed fix for this run."]})
+        if prop.get("applied"):
+            raise HTTPException(409, {"errors": ["This fix was already applied."]})
+        p = db.get_plan(prop["plan_id"])
+        if not p or not can_see(p["project_id"]):
+            raise HTTPException(404, {"errors": ["The plan no longer exists."]})
+        if p["plan"] != prop["base"]:
+            raise HTTPException(409, {"errors": ["The plan was changed after this fix was proposed. Ask for a new fix."]})
+        if prop.get("warnings") and not body.accept_warnings:
+            raise HTTPException(422, {"errors": ["Please read the warnings and confirm them first."]})
+        check_plan(prop["plan"])
+        db.update_plan(p["id"], prop["plan"])
+        prop["applied"] = {"at": _now(), "by": me()["username"]}
+        audit(db, "plan.ai_fix", f"plan {p['id']}", f"from run {run_id}: " + "; ".join(
+            f"step {d['step']} {d['change']}" for d in prop["diff"]))
+        run_ids, message = [], ""
+        try:
+            bodies = expand_plan(prop["plan"])
+            run_ids = [manager.start(bodies[0], p["id"], p["project_id"], me()["username"])]
+            for b in bodies[1:]:
+                run_ids.append(manager.start(b, p["id"], p["project_id"], me()["username"], queue=True))
+            for rid, b in zip(run_ids, bodies):
+                audit(db, "run.start", f"run {rid}", b["name"] + " (checking an AI fix)")
+        except RunBusy as e:
+            message = f"The fix is saved, but it could not be run now: {e}"
+        prop["check_runs"] = run_ids
+        _ai_file(r, "ai-fix.json").write_text(json.dumps(prop, ensure_ascii=False, indent=1), encoding="utf-8")
+        return {"plan": db.get_plan(p["id"]), "run_ids": run_ids, "message": message}
+
+    @app.post("/api/runs/{run_id}/ai/fix/undo")
+    def ai_fix_undo(run_id: int):
+        r = _run_or_404(run_id)
+        prop = _read_ai(r, "ai-fix.json")
+        if not prop or not prop.get("applied") or prop.get("undone"):
+            raise HTTPException(409, {"errors": ["There is no applied fix to undo."]})
+        p = db.get_plan(prop["plan_id"])
+        if not p or not can_see(p["project_id"]):
+            raise HTTPException(404, {"errors": ["The plan no longer exists."]})
+        if p["plan"] != prop["plan"]:
+            raise HTTPException(409, {"errors": ["The plan was edited after the fix; change it in the editor instead."]})
+        db.update_plan(p["id"], prop["base"])
+        prop["undone"] = {"at": _now(), "by": me()["username"]}
+        _ai_file(r, "ai-fix.json").write_text(json.dumps(prop, ensure_ascii=False, indent=1), encoding="utf-8")
+        audit(db, "plan.ai_fix.undo", f"plan {p['id']}", f"from run {run_id}")
+        return {"plan": db.get_plan(p["id"])}
 
     @app.post("/api/ai/answer")
     def ai_answer(body: AIAnswerBody):
