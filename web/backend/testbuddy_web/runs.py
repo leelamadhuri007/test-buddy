@@ -68,6 +68,8 @@ class RunManager:
             if device and not queue:
                 self._busy.release()
             raise
+        if plan.extra.get("test_data"):                      # the data row and made-up values of this run
+            self.db.update_run(run_id, test_data=plan.extra["test_data"])
         held = device and not queue
         t = threading.Thread(target=self._queued, args=(run_id, plan, device, held), daemon=True,
                              name=f"run-{run_id}")

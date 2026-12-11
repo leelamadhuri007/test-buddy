@@ -42,6 +42,8 @@ It proves the engine reports real failures instead of passing them.
 | `... run plans/ --server https://staging.example.com` | Websites and APIs: the same plans on another server (each plan keeps its path) |
 | `... run plans/ --parallel 4` | Website and API plans run up to 4 at the same time (at most 8). Android plans still run one after another on the device. Results and JUnit stay in the order of the files |
 | `python -m testbuddy export <plan.json> --to selenium-java [--out folder] [--force]` | Writes the plan as code (see "Export as code" below). Nothing is run |
+| `python -m testbuddy import <file> [--out folder] [--url https://...] [--force]` | Turns an OpenAPI / Swagger file, a Postman collection or a Maestro flow into plans (see "Importing" below). Nothing is run |
+| `... run plan.json --seed 7` | Made-up test values (`{{fake:email}}`...) are the same every time (see "Test data") |
 | `... run plans/ --junit results/junit.xml --summary summary.md` | Results for CI. In GitHub Actions the summary also appears on the run page |
 | `... run plans/ --slack --jira --title "Nightly"` | Afterwards: a summary to Slack, and a Jira issue for each likely app bug or crash. Only with these flags |
 | `python -m testbuddy notify <run folder> --slack --jira` | Sends an earlier run, after a person has looked at it (Jira: any failure) |
@@ -57,6 +59,63 @@ or right: the way the finger moves; optionally on an element), `long_press` (opt
 and no `|2` is given, taps and presses pick the first one that can be tapped (the "Login" button, not a "Login"
 title). Full description: `testbuddy/plan.py`. `examples/demo-gestures.json` swipes through the demo app and long
 presses a product.
+
+## Test data
+
+A plan can run once for each row of a table: `"data"` is a list of rows, or the name of a `.csv` / `.json` file
+next to the plan. `{{column}}` anywhere in the plan (typed text, checks, locators, request paths, bodies and
+headers) becomes that row's value; each row is its own test, with its own report and JUnit entry, named like
+`Log in [row 2: alice@example.com]`. In a JSON body a whole-value `"{{qty}}"` stays a number.
+
+```json
+{"name": "Who can log in", "platform": "web", "app": {"url": "https://staging.example.com/"},
+ "data": [{"email": "demo@example.com", "password": "env:DEMO_PASSWORD", "message": "Hi, demo"},
+          {"email": "{{fake:email}}",   "password": "env:DEMO_PASSWORD", "message": "Wrong email or password"}],
+ "steps": [{"action": "type", "target": "id=email", "value": "{{email}}"},
+           {"action": "type", "target": "id=password", "value": "{{password}}"},
+           {"action": "tap", "target": "id=login"},
+           {"action": "check", "target": "id=message", "value": "{{message}}"}]}
+```
+
+- **Secrets never go in the table.** A column named like a password, token, key, secret, PIN or OTP must hold
+  `env:NAME` (read from that environment variable when the step runs, never saved) or `{{fake:password}}`;
+  anything else is refused before the run.
+- **Made-up values** work anywhere, with or without a table: `{{fake:email}}`, `name`, `first_name`, `last_name`,
+  `phone`, `number`, `uuid`, `word`, `text`, `date`, `today`, `city`, `address`, `zip`, `company`, `password`.
+  The same one twice in a run is the same value (sign up, then check the greeting); `{{fake:email:2}}` is a second
+  one. Values are new for every run and written in the results and report, so a failure can be repeated;
+  `"seed": 7` in the plan or `--seed 7` makes them the same every time. E-mails use example.com and phone numbers
+  555-01xx, so a made-up value never reaches a real person.
+- `check` shows how many tests a plan makes and an example of the made-up values. Exported code uses the first
+  row and values chosen at export time (a comment at the top says so).
+- Examples: `examples/data-api-prices.json` (+ `data-api-prices.csv`: 4 products, two of which find the demo API's
+  deliberate bugs) and `examples/data-web-login.json` (the right login, a made-up email, a made-up password).
+
+## Importing OpenAPI, Postman and Maestro
+
+`python -m testbuddy import <file>` (or **Import OpenAPI, Postman or Maestro** on the web app's Test plans page)
+reads the file, says what it is, writes plans and lists everything it could not convert. Nothing is sent anywhere
+and nothing is run: look at the plans, fill in what the notes ask for, then run them.
+
+- **OpenAPI 3 / Swagger 2** (YAML or JSON): one plan per tag, one request per operation in the document's order
+  (deletes last: they need approval), each followed by a check of the documented success status and of up to 3
+  documented answer fields. Path and required query values come from the document's examples into the plan's
+  test data, so you change them in one place. Bodies come from the examples, or are built from the schema with
+  made-up values (an email field gets `{{fake:email}}`). Bearer / OAuth security becomes the header
+  `Authorization: Bearer {{env:API_TOKEN}}` and API keys `{{env:API_KEY}}`, only on the plans that need them.
+  `--url` tests another server than the one in the file.
+- **Postman collections** (v2.0 / v2.1): one plan per top-level folder, requests in order. `{{baseUrl}}` becomes the
+  plan's address and other variables its test data; Postman's `{{$randomEmail}}`-style values become
+  `{{fake:...}}`. Simple test scripts are converted: `pm.response.to.have.status(200)`,
+  `pm.expect(jsonData.x).to.eql(...)` / `.to.exist`, `pm.expect(pm.response.responseTime).to.be.below(2000)`
+  and `pm.environment.set("token", jsonData.token)` (a save step); a request without a status check gets "2xx".
+  Other script lines, pre-request scripts and form or file bodies are listed in the notes.
+- **Passwords, tokens and keys are never copied** from the file: login passwords become `{{env:API_PASSWORD}}`,
+  sign-up passwords `{{fake:password}}`, secret-looking variables `env:NAME`. The notes say which environment
+  variables to set.
+- **Maestro flows**: see "Export as code" below.
+- Try it: `examples/import/buddy-shop.openapi.yaml` and `examples/import/buddy-shop.postman_collection.json` describe
+  the demo API.
 
 ## Real phones
 
@@ -142,8 +201,8 @@ detective or report: those stay in Test Buddy.
 **Maestro** ([maestro.dev](https://maestro.dev)) works both ways. `--to maestro` writes a flow: the same steps,
 the app started with its data cleared, screen swipes as the same finger movement, risky steps stopped by an
 `assertTrue` unless `-e TB_APPROVE_RISKY=yes`. Maestro has no drag, pinch or xpath, so those plans are refused
-with the reason. `python -m testbuddy import flow.yaml [--out plan.json]` (or **Import a Maestro flow** on the
-web app's Test plans page) turns a flow into a plan: tapOn, inputText (into the field tapped before),
+with the reason. `python -m testbuddy import flow.yaml [--out plan.json]` (or **Import OpenAPI, Postman or
+Maestro** on the web app's Test plans page) turns a flow into a plan: tapOn, inputText (into the field tapped before),
 assertVisible / assertNotVisible, scroll, scrollUntilVisible, swipe, back, hideKeyboard, longPressOn, doubleTapOn
 and waitForAnimationToEnd; `${NAME}` becomes `env:NAME`. Other commands (runFlow, takeScreenshot...) are listed,
 never dropped silently. Reading flows needs PyYAML: `pip install -e engine[maestro]`.
@@ -280,7 +339,13 @@ guessed.
 python -m unittest discover -s tests -v
 ```
 
-166 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25). Stage 9: every
+190 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24). Stage 10: test data tables and CSV / JSON files (types, bad tables, secrets refused), filling every kind of
+placeholder (URL-encoded addresses, numbers in bodies, secret cells kept as references, made-up values: same,
+different, seeded, unknown), the data example against the demo API (4 tests, 2 deliberate bugs found, no password
+in any file) and the login example in a real browser, export with test data, OpenAPI 3 and Swagger 2 import
+(refs, allOf, cycles, security, addresses, passwords never copied), Postman import (scripts, variables, secrets,
+dynamic values), and the imported demo files run against the demo API. Stage 9: every
 gesture in the plan check, on the fake device and against a fake Appium server (the exact commands sent, the
 tappable-match rule, the device check before Appium), the adb device list and its messages (unauthorized, offline,
 Wi-Fi, several devices, install errors), Maestro export and import (escaping, refusals, risky guard, round trip,
@@ -308,7 +373,7 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 166 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 190 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
 `--parallel 4` with 4 demo plans; the exported Playwright, Selenium (local, Edge and Grid) and API Python files
 against the demo; the Selenium Java exports run with TestNG on the local Grid (pass, and the deliberate bug found);
@@ -317,8 +382,13 @@ emulator; Stage 9 on the Android 11 emulator: every gesture (swipe up/down on th
 on the app and on the home screen, double tap, drag, pinch run without errors), the gesture example 3 times, the
 device check (wrong device named, emulator recorded), the exported demo flows in Maestro 2.13 (cart passes, the
 deliberately wrong one fails, gestures 5 of 5, risky step blocked / allowed), and imported Maestro flows run in
-Test Buddy; APIs against the demo
-API (see web/README.md). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
+Test Buddy; Stage 10 against the demo website and API: the data examples (API: 2 of 4 rows pass and the two
+deliberate bugs are found; website: all 3 login rows pass with made-up values), the imported OpenAPI and Postman
+examples (products and the Postman folders pass; the cart plan stops at its delete for approval), no password or
+token in any run file; APIs against the demo
+API (see web/README.md). Not tested: importing large real-world OpenAPI files or Postman collections (only the
+demo files and small hand-written ones), OpenAPI files split over several files (only references inside one file
+are followed), test data on an Android device (only on the fake device; the engine fills it in the same way). Not tested: a real-world API, XML or non-JSON APIs, file uploads; a real Jira or Slack
 (only fake ones on this computer); the GitHub Actions workflow outside this repository; any real AI model and the real Copilot CLI or Copilot Chat (no key, no Ollama and no Copilot CLI on the test computer: only fake provider servers and the mock), so the quality of AI-written plans
 is unknown.
 Not tested on this laptop: Firefox (it will not start here; tested only on GitHub's Linux machines), a Grid on

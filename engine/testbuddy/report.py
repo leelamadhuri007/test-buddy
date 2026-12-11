@@ -24,6 +24,19 @@ def badge(status: str) -> str:
     return f'<span class="badge" style="background:{color};color:{ink}">{icon} {esc(label)}</span>'
 
 
+def data_html(td: dict) -> str:
+    """The test data row and made-up values of this run (secrets are only env:NAME references)."""
+    if not td:
+        return ""
+    parts = []
+    if td.get("of"):
+        vals = ", ".join(f"{k} = {v}" for k, v in (td.get("values") or {}).items())
+        parts.append(f"Test data row {td.get('row')} of {td.get('of')}" + (f": {vals}" if vals else ""))
+    if td.get("made_up"):
+        parts.append("Made-up values: " + ", ".join(f"{k} = {v}" for k, v in td["made_up"].items()))
+    return "".join(f'<div class="muted">{esc(p)}</div>' for p in parts)
+
+
 def write_report(result: RunResult) -> Path:
     folder = Path(result.folder)
     c = result.counts()
@@ -108,6 +121,7 @@ padding:0 8px;font-size:12px;font-weight:600}}
 <div class="muted">Test Buddy report</div>
 <h1>{esc(result.name)}</h1>
 {f'<div class="muted">Request: {esc(result.instruction)}</div>' if result.instruction else ''}
+{data_html(result.test_data)}
 <p class="big">{badge(result.status)} {esc(result.message)}</p>
 <div class="counts muted"><span>{c[PASSED]} passed</span><span>{c[FAILED]} failed</span><span>{c[BLOCKED]} blocked</span>
 <span>{c[SKIPPED]} not run</span><span>{result.seconds:.0f}s</span></div>

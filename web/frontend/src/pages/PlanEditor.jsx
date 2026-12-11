@@ -42,6 +42,8 @@ function clean(plan) {
   if (platform === 'api' && plan.app?.headers && Object.keys(plan.app.headers).length) app.headers = plan.app.headers
   return {
     name: plan.name.trim(), instruction: plan.instruction?.trim() || '', ...(platform !== 'android' ? { platform } : {}), app,
+    ...((typeof plan.data === 'string' || plan.data?.length) ? { data: plan.data } : {}),
+    ...(plan.seed !== undefined && plan.seed !== '' ? { seed: plan.seed } : {}),
     steps: plan.steps.map((s) => {
       const a = ACTIONS[s.action] || {}
       const out = { action: s.action }
@@ -79,6 +81,72 @@ function ExportBox({ id, platform }) {
       <a className="btn-ghost" href={`/api/plans/${id}/export?to=${fmt}`} download>Download</a>
       <span className="muted">The last saved version. Secrets stay in environment variables; risky steps only run with TB_APPROVE_RISKY=yes.</span>
     </div>
+  )
+}
+
+// The same rule as the engine: whole numbers and true/false become numbers and booleans; 01234 stays text.
+function typed(v) {
+  const s = String(v).trim()
+  if (/^-?(0|[1-9]\d{0,14})$/.test(s) || /^-?(0|[1-9]\d*)\.\d+$/.test(s)) return Number(s)
+  if (/^(true|false)$/i.test(s)) return s.toLowerCase() === 'true'
+  return v
+}
+
+// Test data: the plan runs once per row; {{column}} in any step is that row's value.
+function TestData({ rows, onChange }) {
+  const [error, setError] = useState(null)
+  const data = Array.isArray(rows) ? rows : []
+  const columns = [...new Set(data.flatMap((r) => Object.keys(r)))]
+  const setCell = (i, col, v) => onChange(data.map((r, j) => (j === i ? { ...r, [col]: typed(v) } : r)))
+  const addColumn = () => {
+    const name = window.prompt('Column name (letters, digits and _; steps use it as {{name}})')?.trim()
+    if (!name) return
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) { setError(new Error('A column name is letters, digits and _, like user_email.')); return }
+    setError(null)
+    onChange((data.length ? data : [{}]).map((r) => ({ ...r, [name]: r[name] ?? '' })))
+  }
+  const removeColumn = (col) => onChange(data.map(({ [col]: _, ...r }) => r).filter((r) => Object.keys(r).length))
+  const load = async (file) => {
+    if (!file) return
+    setError(null)
+    try { onChange((await api.post('/api/test-data/parse', { text: await file.text(), filename: file.name })).rows) } catch (e) { setError(e) }
+  }
+  if (typeof rows === 'string') return <p className="text-sm muted">Test data comes from the file <span className="mono">{rows}</span> next to the plan (command line only). Load that file here to use it in the web app.</p>
+  return (
+    <>
+      <p className="mb-3 text-sm muted">
+        The plan runs once for each row, and <span className="mono">{'{{column}}'}</span> in any step becomes that row's value.
+        Secrets never go in the table: put <span className="mono">env:NAME</span> and keep the value in that environment variable.
+        Made-up values work anywhere, also without a table: <span className="mono">{'{{fake:email}}'}</span>, <span className="mono">{'{{fake:name}}'}</span>, <span className="mono">{'{{fake:phone}}'}</span>, <span className="mono">{'{{fake:number}}'}</span>, <span className="mono">{'{{fake:password}}'}</span>… (new for every run, shown in the results).
+      </p>
+      {columns.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="text-sm">
+            <thead><tr>
+              <th className="w-8" />
+              {columns.map((c) => <th key={c} className="px-1 text-left font-medium mono">{c} <button className="muted" aria-label={`Remove column ${c}`} onClick={() => removeColumn(c)}>✕</button></th>)}
+              <th />
+            </tr></thead>
+            <tbody>
+              {data.map((r, i) => (
+                <tr key={i}>
+                  <td className="muted text-right pr-1">{i + 1}</td>
+                  {columns.map((c) => <td key={c} className="p-1"><input aria-label={`Row ${i + 1} ${c}`} className="input mono min-w-32" value={r[c] ?? ''} onChange={(e) => setCell(i, c, e.target.value)} /></td>)}
+                  <td><button className="btn-ghost px-2" aria-label={`Remove row ${i + 1}`} onClick={() => onChange(data.filter((_, j) => j !== i))}>✕</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+        <button className="btn-ghost" onClick={addColumn}>+ Column</button>
+        {columns.length > 0 && <button className="btn-ghost" onClick={() => onChange([...data, Object.fromEntries(columns.map((c) => [c, '']))])}>+ Row</button>}
+        <label className="btn-ghost cursor-pointer">Load CSV or JSON file…<input type="file" accept=".csv,.json" className="hidden" aria-label="Test data file" onChange={(e) => load(e.target.files[0])} /></label>
+        {data.length > 0 && <span className="muted">{data.length} row{data.length === 1 ? '' : 's'}: {data.length} test{data.length === 1 ? '' : 's'} per run.</span>}
+      </div>
+      <div className="mt-2"><ErrorBox error={error} /></div>
+    </>
   )
 }
 
@@ -234,6 +302,11 @@ export default function PlanEditor() {
               })}
             </ol>
             <button className="btn-ghost mt-3" onClick={() => set({ steps: [...plan.steps, { action: plan.platform === 'api' ? 'request' : 'tap', target: '', value: '', description: '' }] })}>+ Add step</button>
+          </div>
+
+          <div className="card mt-5">
+            <h2 className="mb-1 font-semibold">Test data <span className="muted font-normal text-sm">(optional)</span></h2>
+            <TestData rows={plan.data} onChange={(data) => set({ data })} />
           </div>
         </>
       )}

@@ -64,6 +64,17 @@ class MaestroImport(BaseModel):
     name: str = Field(default="", max_length=200)
 
 
+class FileImport(BaseModel):
+    text: str = Field(min_length=1, max_length=5_000_000)
+    filename: str = Field(default="", max_length=300)
+    url: str = Field(default="", max_length=2000)
+
+
+class DataUpload(BaseModel):
+    text: str = Field(min_length=1, max_length=2_000_000)
+    filename: str = Field(default="", max_length=300)
+
+
 class RecAction(BaseModel):
     kind: str
     x: float | None = None
@@ -151,8 +162,26 @@ def check_plan(body: dict) -> Plan:
     if isinstance(steps, list) and len(steps) > MAX_STEPS:
         raise HTTPException(422, {"errors": [f"A plan can have at most {MAX_STEPS} steps."]})
     try:
-        return plan_from_dict(body)
+        plan = plan_from_dict(body)
     except PlanError as e:
+        lines = [l[2:] for l in str(e).splitlines() if l.startswith("- ")] or [str(e)]
+        raise HTTPException(422, {"errors": lines}) from None
+    from testbuddy.testdata import check
+    problems = check(body)
+    if problems:
+        lines = []
+        for p in problems:              # "The test data has problems:\n- a\n- b" becomes a, b
+            lines += [l[2:] for l in p.splitlines() if l.startswith("- ")] or [p]
+        raise HTTPException(422, {"errors": lines})
+    return plan
+
+
+def expand_plan(body: dict) -> list[dict]:
+    """The runs a plan makes: one per test data row (placeholders filled in), or just one."""
+    from testbuddy.testdata import DataError, expand
+    try:
+        return expand(body)
+    except DataError as e:
         lines = [l[2:] for l in str(e).splitlines() if l.startswith("- ")] or [str(e)]
         raise HTTPException(422, {"errors": lines}) from None
 
@@ -255,6 +284,38 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         audit(db, "plan.import", f"plan {plan_id}", f"Maestro flow, {len(plan['steps'])} steps")
         return {"id": plan_id, "notes": notes, "steps": len(plan["steps"])}
 
+    @app.post("/api/plans/import", status_code=201)
+    def import_file(body: FileImport):
+        """An OpenAPI / Swagger description, a Postman collection or a Maestro flow: one or more plans."""
+        from testbuddy.apiimport import ImportError_, import_text
+        if body.url and not body.url.startswith(("http://", "https://")):
+            raise HTTPException(422, {"errors": ["The API address must start with http:// or https://."]})
+        try:
+            kind, plans, notes = import_text(body.text, body.filename, base_url=body.url.strip())
+        except ImportError_ as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        if len(plans) > 100:
+            raise HTTPException(422, {"errors": [f"This file makes {len(plans)} plans; at most 100 at a time."]})
+        project = current_project(db)
+        made = []
+        for plan in plans:
+            plan_id = db.create_plan(plan, project)
+            made.append({"id": plan_id, "name": plan["name"], "steps": len(plan["steps"]),
+                         "rows": len(plan.get("data") or [])})
+        audit(db, "plan.import", ", ".join(f"plan {m['id']}" for m in made), f"{kind}, {len(made)} plans")
+        return {"kind": kind, "plans": made, "notes": notes}
+
+    @app.post("/api/test-data/parse")
+    def parse_test_data(body: DataUpload):
+        """Rows from an uploaded CSV or JSON file, for the plan editor's test data table (nothing is saved)."""
+        from testbuddy.testdata import DataError, from_upload
+        try:
+            rows = from_upload(body.text, body.filename)
+        except DataError as e:
+            lines = [l[2:] for l in str(e).splitlines() if l.startswith("- ")] or [str(e)]
+            raise HTTPException(422, {"errors": lines}) from None
+        return {"rows": rows}
+
     @app.get("/api/settings")
     def get_settings():
         return db.settings()
@@ -307,6 +368,9 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                 url = (body.get("app") or {}).get("url", "")
                 if body.get("platform") in ("web", "api") and "/demo-shop/" in url:     # the demo shop served by this app
                     body["app"]["url"] = here + "/demo-shop/" + url.split("/demo-shop/", 1)[1]
+                if isinstance(body.get("data"), str):         # a data file next to the example: put its rows in
+                    from testbuddy.testdata import load_rows
+                    body["data"] = load_rows(body["data"], f.parent)
                 out.append({"file": f.name, "name": body.get("name", f.stem), "steps": len(body.get("steps", [])),
                             "plan": body})
             except (OSError, ValueError):
@@ -347,12 +411,16 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     def run_plan_route(plan_id: int):
         p = _plan_or_404(plan_id)
         check_plan(p["plan"])
+        bodies = expand_plan(p["plan"])
         try:
-            run_id = manager.start(p["plan"], plan_id, p["project_id"], me()["username"])
+            run_ids = [manager.start(bodies[0], plan_id, p["project_id"], me()["username"])]
         except RunBusy as e:
             raise HTTPException(409, str(e)) from None
-        audit(db, "run.start", f"run {run_id}", p["name"])
-        return {"run_id": run_id}
+        for b in bodies[1:]:                                  # more data rows: they wait their turn
+            run_ids.append(manager.start(b, plan_id, p["project_id"], me()["username"], queue=True))
+        for run_id, b in zip(run_ids, bodies):
+            audit(db, "run.start", f"run {run_id}", b["name"])
+        return {"run_id": run_ids[0], "run_ids": run_ids}
 
     @app.get("/api/export-formats")
     def export_formats(platform: str = "web"):
@@ -365,7 +433,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         from testbuddy.export import ExportError, export_plan
         p = _plan_or_404(plan_id)
         try:
-            name, code = export_plan(plan_from_dict(p["plan"]), to)
+            name, code = export_plan(p["plan"], to)
         except (ExportError, PlanError) as e:
             raise HTTPException(422, {"errors": [str(e)]}) from None
         audit(db, "plan.export", f"plan {plan_id}", to)
@@ -380,12 +448,13 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         for pid in dict.fromkeys(body.plan_ids):
             p = _plan_or_404(pid)
             check_plan(p["plan"])
-            plans.append(p)
+            plans.append((p, expand_plan(p["plan"])))
         started = []
-        for p in plans:
-            run_id = manager.start(p["plan"], p["id"], p["project_id"], me()["username"], queue=True)
-            audit(db, "run.start", f"run {run_id}", p["name"])
-            started.append({"plan_id": p["id"], "run_id": run_id})
+        for p, bodies in plans:
+            for b in bodies:
+                run_id = manager.start(b, p["id"], p["project_id"], me()["username"], queue=True)
+                audit(db, "run.start", f"run {run_id}", b["name"])
+                started.append({"plan_id": p["id"], "run_id": run_id})
         return {"runs": started, "parallel_runs": manager.limit()}
 
     # ---------------------------------------------------------------- runs

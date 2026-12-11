@@ -4,34 +4,45 @@ import { api } from '../api.js'
 import { can, useSession } from '../session.jsx'
 import { Badge, ErrorBox, PageTitle, usePoll, when } from '../ui.jsx'
 
-function MaestroImport({ onDone }) {
-  const navigate = useNavigate()
+function ImportBox({ onDone }) {
   const [open, setOpen] = useState(false)
-  const [flow, setFlow] = useState('')
+  const [text, setText] = useState('')
+  const [filename, setFilename] = useState('')
+  const [url, setUrl] = useState('')
   const [error, setError] = useState(null)
   const [result, setResult] = useState(null)
-  const load = async (file) => { if (file) setFlow(await file.text()) }
+  const load = async (file) => { if (file) { setText(await file.text()); setFilename(file.name) } }
   const go = async () => {
     setError(null); setResult(null)
-    try { const r = await api.post('/api/plans/import-maestro', { flow }); setResult(r); setFlow(''); onDone() } catch (e) { setError(e) }
+    try {
+      const r = await api.post('/api/plans/import', { text, filename, url: url.trim() })
+      setResult(r); setText(''); setFilename(''); onDone()
+    } catch (e) { setError(e) }
   }
-  if (!open) return <button className="btn-ghost" onClick={() => setOpen(true)}>Import a Maestro flow…</button>
+  if (!open) return <button className="btn-ghost" onClick={() => setOpen(true)}>Import OpenAPI, Postman or Maestro…</button>
+  const kind = { openapi: 'an OpenAPI description', postman: 'a Postman collection', maestro: 'a Maestro flow' }
   return (
     <div className="card">
-      <h2 className="mb-1 font-semibold">Import a Maestro flow</h2>
-      <p className="mb-3 text-sm muted">Paste a Maestro flow (.yaml) or choose the file. It becomes an Android plan you can edit and run. Commands Test Buddy has no step for are listed below, never dropped silently.</p>
-      <input type="file" accept=".yaml,.yml" aria-label="Maestro flow file" className="mb-2 text-sm" onChange={(e) => load(e.target.files[0])} />
-      <textarea className="input mono h-48" value={flow} onChange={(e) => setFlow(e.target.value)}
-        placeholder={'appId: com.example.app\n---\n- launchApp\n- tapOn: "Log In"'} aria-label="Maestro flow" />
+      <h2 className="mb-1 font-semibold">Import plans</h2>
+      <p className="mb-3 text-sm muted">Paste or choose an <b>OpenAPI / Swagger</b> file (.yaml or .json) or a <b>Postman collection</b> (v2.1 .json) to get API plans, or a <b>Maestro flow</b> (.yaml) to get an Android plan. Nothing is run. Anything Test Buddy cannot convert is listed below, never dropped silently. Passwords, tokens and keys are never copied: they are read from environment variables.</p>
+      <input type="file" accept=".yaml,.yml,.json" aria-label="File to import" className="mb-2 text-sm" onChange={(e) => load(e.target.files[0])} />
+      <textarea className="input mono h-48" value={text} onChange={(e) => { setText(e.target.value); setFilename('') }}
+        placeholder={'openapi: 3.0.3\ninfo: {title: My API, version: "1"}\npaths: ...'} aria-label="Text to import" />
+      <label className="mt-2 block text-sm font-medium">API address <span className="muted font-normal">(optional: test this server instead of the one in the file)</span>
+        <input className="input mt-1 mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://api.staging.example.com/" />
+      </label>
       <div className="mt-2"><ErrorBox error={error} /></div>
       {result && (
         <div role="status" className="mt-3 text-sm">
-          ✓ Imported {result.steps} steps. <button className="underline" onClick={() => navigate(`/plans/${result.id}`)}>Open the plan</button>
-          {result.notes.length > 0 && <ul className="mt-1 list-disc pl-5 muted">{result.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+          ✓ Read {kind[result.kind]}: {result.plans.length} plan{result.plans.length === 1 ? '' : 's'} added.
+          <ul className="mt-1 list-disc pl-5">
+            {result.plans.map((p) => <li key={p.id}><Link className="underline" to={`/plans/${p.id}`}>{p.name}</Link> <span className="muted">({p.steps} steps{p.rows ? ', test data' : ''})</span></li>)}
+          </ul>
+          {result.notes.length > 0 && <><p className="mt-2 font-medium">Please read:</p><ul className="list-disc pl-5 muted">{result.notes.map((n) => <li key={n}>{n}</li>)}</ul></>}
         </div>
       )}
       <div className="mt-3 flex gap-2">
-        <button className="btn-primary" disabled={!flow.trim()} onClick={go}>Import</button>
+        <button className="btn-primary" disabled={!text.trim()} onClick={go}>Import</button>
         <button className="btn-ghost" onClick={() => setOpen(false)}>Close</button>
       </div>
     </div>
@@ -40,8 +51,8 @@ function MaestroImport({ onDone }) {
 
 export async function startRun(planId, navigate, setError) {
   try {
-    const { run_id } = await api.post(`/api/plans/${planId}/run`)
-    navigate(`/runs/${run_id}`)
+    const { run_id, run_ids } = await api.post(`/api/plans/${planId}/run`)
+    navigate(run_ids?.length > 1 ? '/runs' : `/runs/${run_id}`)          // test data: one run per row
   } catch (e) { setError(e) }
 }
 
@@ -104,7 +115,7 @@ export default function Plans() {
           </ul>
         )}
       </div>
-      {tester && <div className="mt-5"><MaestroImport onDone={reload} /></div>}
+      {tester && <div className="mt-5"><ImportBox onDone={reload} /></div>}
       {examples?.length > 0 && (
         <div className="card mt-5">
           <h2 className="mb-1 font-semibold">Examples</h2>

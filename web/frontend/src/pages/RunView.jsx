@@ -114,6 +114,8 @@ export default function RunView() {
         <div className="mt-3 text-sm muted">
           Started {when(run.started || run.created)}{run.seconds ? ` · took ${Math.round(run.seconds)}s` : ''}
           {device && <div className="mt-1 break-words">Device: {device}</div>}
+          {run.test_data?.of > 0 && <div className="mt-1 break-words">Test data row {run.test_data.row} of {run.test_data.of}: {Object.entries(run.test_data.values || {}).map(([k, v]) => `${k} = ${v}`).join(' · ')}</div>}
+          {Object.keys(run.test_data?.made_up || {}).length > 0 && <div className="mt-1 break-words">Made-up values: {Object.entries(run.test_data.made_up).map(([k, v]) => `${k} = ${v}`).join(' · ')}</div>}
         </div>
       </div>
 

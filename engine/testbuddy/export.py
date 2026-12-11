@@ -44,8 +44,33 @@ def formats_for(platform: str) -> list[dict]:
     return [{"id": k, **v} for k, v in FORMATS.items() if v["platform"] == platform]
 
 
-def export_plan(plan: Plan, fmt: str) -> tuple[str, str]:
-    """(file name, code). Raises ExportError when the format does not fit the plan."""
+def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
+    """(file name, code). Raises ExportError when the format does not fit the plan. The plan may be a Plan or the
+    plan's JSON; JSON with test data or made-up values is written with its first row and values chosen now."""
+    if isinstance(plan, dict):
+        from .plan import PlanError, plans_from_dict
+        from .testdata import uses_test_data
+        try:
+            plans = plans_from_dict(plan, base_dir)
+        except PlanError as e:
+            raise ExportError(str(e)) from None
+        name, code = export_plan(plans[0], fmt)
+        if not uses_test_data(plan):
+            return name, code
+        td = plans[0].extra.get("test_data") or {}
+        mark = "//" if name.endswith(".java") else "#"
+        lines = []
+        if td.get("of"):
+            lines.append(f"Test data: this file uses row 1 of {td['of']} of the plan's test data "
+                         "(Test Buddy runs every row; copy the test for the others).")
+        if td.get("made_up"):
+            lines.append("Made-up values were chosen when this file was written: "
+                         + ", ".join(f"{k} = {v}" for k, v in td["made_up"].items())
+                         + ". Export again for new ones.")
+        return name, "".join(f"{mark} {line}\n" for line in lines) + code
+    from .testdata import uses_test_data
+    if plan.source and uses_test_data(plan.source) and "test_data" not in plan.extra:
+        return export_plan(plan.source, fmt, base_dir=plan.source_dir or base_dir)     # fill the data in first
     info = FORMATS.get(fmt)
     if not info:
         raise ExportError(f"Unknown format '{fmt}'. Use one of: {', '.join(FORMATS)}.")

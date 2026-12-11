@@ -38,7 +38,7 @@ from pathlib import Path
 
 from .doctor import checks, ready
 from .drivers import driver_for
-from .plan import PlanError, Step, load_plan
+from .plan import PlanError, Step, load_plan, load_plans
 from .report import write_report
 from .runner import BLOCKED, ERROR, FAILED, PASSED, run_plan
 
@@ -91,14 +91,18 @@ def cmd_run(a) -> int:
         return 3
     in_ci = bool(os.environ.get("CI"))
     parallel = max(1, min(int(getattr(a, "parallel", 1) or 1), MAX_PARALLEL))
-    entries: list[dict | None] = [None] * len(files)
-    device_jobs, other_jobs = [], []
-    for i, path in enumerate(files):
+    work = []                            # (file, plan) per test; a plan with test data is one test per row
+    for path in files:
         try:
-            plan = load_plan(path)
+            work += [(path, plan) for plan in load_plans(path, seed=a.seed)]
         except PlanError as e:
-            print(f"{path}: {e}")
-            entries[i] = {"file": str(path), "name": path.stem, "result": None, "error": str(e)}
+            work.append((path, e))
+    entries: list[dict | None] = [None] * len(work)
+    device_jobs, other_jobs = [], []
+    for i, (path, plan) in enumerate(work):
+        if isinstance(plan, PlanError):
+            print(f"{path}: {plan}")
+            entries[i] = {"file": str(path), "name": path.stem, "result": None, "error": str(plan)}
             continue
         if a.server and plan.platform in ("web", "api"):
             plan.url = with_server(plan.url, a.server)
@@ -144,7 +148,7 @@ def cmd_run(a) -> int:
                 for line in lines:
                     print(line)
         entries[i] = {"file": str(path), "name": plan.name, "result": result}
-        if len(files) == 1 and not a.no_open and not in_ci:
+        if len(work) == 1 and not a.no_open and not in_ci:
             webbrowser.open(report.resolve().as_uri())
 
     def run_device_plans() -> None:      # one phone or emulator: its plans always run one after another
@@ -227,6 +231,7 @@ def cmd_notify(a) -> int:
 def cmd_check(a) -> int:
     try:
         plan = load_plan(a.plan)
+        runs = load_plans(a.plan, seed=a.seed)
     except PlanError as e:
         print(e)
         return 3
@@ -234,6 +239,13 @@ def cmd_check(a) -> int:
     print(f"OK: '{plan.name}', {len(plan.steps)} steps, {where}")
     for i, s in enumerate(plan.steps, 1):
         print(f"  {i:>2}. {s.summary()}")
+    td = runs[0].extra.get("test_data") or {}
+    if td.get("of"):
+        print(f"Test data: {td['of']} rows, so {td['of']} tests: " + "; ".join(r.name for r in runs[:5])
+              + ("; ..." if len(runs) > 5 else ""))
+    made_up = {k: v for r in runs for k, v in (r.extra.get("test_data") or {}).get("made_up", {}).items()}
+    if made_up:
+        print("Made-up values (new for each run), for example: " + ", ".join(f"{k} = {v}" for k, v in made_up.items()))
     return 0
 
 
@@ -311,14 +323,16 @@ def cmd_ai(a) -> int:
 
 def cmd_export(a) -> int:
     from .export import FORMATS, ExportError, export_plan, formats_for
+    from .plan import read_plan_json
     try:
         plan = load_plan(a.plan)
+        data = read_plan_json(a.plan)
     except PlanError as e:
         print(f"{a.plan}: {e}")
         return 3
     fmt = a.to or (formats_for(plan.platform)[0]["id"])
     try:
-        name, code = export_plan(plan, fmt)
+        name, code = export_plan(data, fmt, base_dir=Path(a.plan).parent)
     except ExportError as e:
         print(e)
         return 3
@@ -334,26 +348,42 @@ def cmd_export(a) -> int:
 
 
 def cmd_import(a) -> int:
-    from .maestro import MaestroError, flow_to_plan
+    import re
+    from .apiimport import ImportError_, import_text
     src = Path(a.flow)
     if not src.is_file():
         print(f"{src} was not found.")
         return 3
     try:
-        plan, notes = flow_to_plan(src.read_text(encoding="utf-8"), name=src.stem)
-    except MaestroError as e:
+        kind, plans, notes = import_text(src.read_text(encoding="utf-8-sig"), src.name, base_url=a.url)
+    except ImportError_ as e:
         print(f"{src}: {e}")
         return 3
-    out = Path(a.out) if a.out else src.with_suffix(".json")
-    if out.is_dir():
-        out = out / (src.stem + ".json")
-    if out.exists() and not a.force:
-        print(f"{out} already exists. Choose another --out, or add --force to replace it.")
+    stem = re.sub(r"[-_.](postman_collection|openapi|swagger)$", "", src.stem, flags=re.I)
+    if len(plans) == 1:
+        targets = [Path(a.out) / (stem + ".json") if a.out and Path(a.out).is_dir()
+                   else Path(a.out) if a.out else src.with_name(stem + ".json")]
+    else:
+        folder = Path(a.out) if a.out else src.parent
+        if a.out and folder.suffix.lower() == ".json":
+            print(f"This file makes {len(plans)} plans: give a folder for --out, not a file.")
+            return 3
+        folder.mkdir(parents=True, exist_ok=True)
+        targets = [folder / (stem + "-" + (re.sub(r"[^a-z0-9]+", "-", p["name"].split(":")[-1].lower()).strip("-")
+                                           or str(i)) + ".json") for i, p in enumerate(plans, 1)]
+    existing = [t for t in targets if t.exists()]
+    if existing and not a.force:
+        print(f"{existing[0]} already exists. Choose another --out, or add --force to replace it.")
         return 3
-    out.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Wrote {out}: {len(plan['steps'])} steps.")
-    for n in notes:
-        print(f"  Note: {n}")
+    label = {"maestro": "a Maestro flow", "openapi": "an OpenAPI description", "postman": "a Postman collection"}[kind]
+    print(f"Read {label}.")
+    for plan, target in zip(plans, targets):
+        target.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        rows = f", test data: {len(plan['data'])} row" if plan.get("data") else ""
+        print(f"Wrote {target}: {len(plan['steps'])} steps{rows}.")
+    for note in notes:
+        print(f"  Note: {note}")
+    print("Look at each plan, then check it: python -m testbuddy check <plan.json>")
     return 0
 
 
@@ -438,8 +468,10 @@ def main(argv=None) -> int:
                                               "Grid, e.g. http://127.0.0.1:4444")
     r.add_argument("--parallel", type=int, default=1, help=f"run up to this many website/API tests at the same "
                                                            f"time (1-{MAX_PARALLEL}); app tests stay one at a time")
+    r.add_argument("--seed", default=None, help="made-up test values ({{fake:...}}): the same values every time")
     c = sub.add_parser("check", help="check a plan without running it")
     c.add_argument("plan")
+    c.add_argument("--seed", default=None)
     d = sub.add_parser("doctor", help="check this computer is ready")
     d.add_argument("--appium", default="http://127.0.0.1:4723")
     n = sub.add_parser("notify", help="send an earlier run to Slack or Jira")
@@ -457,9 +489,11 @@ def main(argv=None) -> int:
     ai_p.add_argument("--package", default="", help="Android: the app package")
     ai_p.add_argument("--app", default="", help="Android: the app file (.apk)")
     ai_p.add_argument("--out", default="", help="save the plan here (it is never run by this command)")
-    m = sub.add_parser("import", help="turn a Maestro flow (.yaml) into a Test Buddy plan")
-    m.add_argument("flow")
-    m.add_argument("--out", default="", help="plan file or folder to write (default: next to the flow, .json)")
+    m = sub.add_parser("import", help="turn an OpenAPI / Swagger file, a Postman collection or a Maestro flow "
+                                      "into Test Buddy plans")
+    m.add_argument("flow", help="the file to import")
+    m.add_argument("--out", default="", help="plan file or folder to write (default: next to the file, .json)")
+    m.add_argument("--url", default="", help="APIs: the address to test, instead of the one in the file")
     m.add_argument("--force", action="store_true", help="replace the file if it exists")
     sub.add_parser("devices", help="list connected Android emulators and phones, and what to fix")
     x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium or Python API test)")
