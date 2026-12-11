@@ -4,6 +4,40 @@ import { api } from '../api.js'
 import { can, useSession } from '../session.jsx'
 import { Badge, ErrorBox, PageTitle, usePoll, when } from '../ui.jsx'
 
+function MaestroImport({ onDone }) {
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [flow, setFlow] = useState('')
+  const [error, setError] = useState(null)
+  const [result, setResult] = useState(null)
+  const load = async (file) => { if (file) setFlow(await file.text()) }
+  const go = async () => {
+    setError(null); setResult(null)
+    try { const r = await api.post('/api/plans/import-maestro', { flow }); setResult(r); setFlow(''); onDone() } catch (e) { setError(e) }
+  }
+  if (!open) return <button className="btn-ghost" onClick={() => setOpen(true)}>Import a Maestro flow…</button>
+  return (
+    <div className="card">
+      <h2 className="mb-1 font-semibold">Import a Maestro flow</h2>
+      <p className="mb-3 text-sm muted">Paste a Maestro flow (.yaml) or choose the file. It becomes an Android plan you can edit and run. Commands Test Buddy has no step for are listed below, never dropped silently.</p>
+      <input type="file" accept=".yaml,.yml" aria-label="Maestro flow file" className="mb-2 text-sm" onChange={(e) => load(e.target.files[0])} />
+      <textarea className="input mono h-48" value={flow} onChange={(e) => setFlow(e.target.value)}
+        placeholder={'appId: com.example.app\n---\n- launchApp\n- tapOn: "Log In"'} aria-label="Maestro flow" />
+      <div className="mt-2"><ErrorBox error={error} /></div>
+      {result && (
+        <div role="status" className="mt-3 text-sm">
+          ✓ Imported {result.steps} steps. <button className="underline" onClick={() => navigate(`/plans/${result.id}`)}>Open the plan</button>
+          {result.notes.length > 0 && <ul className="mt-1 list-disc pl-5 muted">{result.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+        </div>
+      )}
+      <div className="mt-3 flex gap-2">
+        <button className="btn-primary" disabled={!flow.trim()} onClick={go}>Import</button>
+        <button className="btn-ghost" onClick={() => setOpen(false)}>Close</button>
+      </div>
+    </div>
+  )
+}
+
 export async function startRun(planId, navigate, setError) {
   try {
     const { run_id } = await api.post(`/api/plans/${planId}/run`)
@@ -70,6 +104,7 @@ export default function Plans() {
           </ul>
         )}
       </div>
+      {tester && <div className="mt-5"><MaestroImport onDone={reload} /></div>}
       {examples?.length > 0 && (
         <div className="card mt-5">
           <h2 className="mb-1 font-semibold">Examples</h2>

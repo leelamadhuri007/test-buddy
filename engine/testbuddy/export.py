@@ -3,7 +3,7 @@
     export_plan(plan, "playwright-python") -> ("test_log_in.py", "...code...")
 
 Formats (FORMATS): websites: playwright-python, selenium-python, selenium-java (TestNG); Android apps: appium-java
-(TestNG; checked with io.appium:java-client 11.1 and Selenium 4.54), appium-python; APIs: api-python (standard library only, no extra packages).
+(TestNG; checked with io.appium:java-client 11.1 and Selenium 4.54), appium-python, maestro (a Maestro flow, see maestro.py); APIs: api-python (standard library only, no extra packages).
 
 The exported test does what Test Buddy does, with the same locators, waits and checks. What stays the same:
 - Secrets are never written into the code: env:NAME and {{env:NAME}} read the environment variable when it runs.
@@ -20,7 +20,7 @@ from datetime import date
 
 from .drivers.selenium_web import _css_string, _xpath_literal
 from .locators import android_strategy, parse_locator
-from .plan import Plan, Step
+from .plan import GESTURES, Plan, Step
 from .safety import needs_approval
 
 FORMATS = {
@@ -30,6 +30,7 @@ FORMATS = {
     "appium-java": {"label": "Appium (Java, TestNG)", "platform": "android", "ext": "java"},
     "appium-python": {"label": "Appium (Python)", "platform": "android", "ext": "py"},
     "api-python": {"label": "API test (Python, no extra packages)", "platform": "api", "ext": "py"},
+    "maestro": {"label": "Maestro flow (YAML)", "platform": "android", "ext": "yaml"},
 }
 
 _ENV = re.compile(r"\{\{\s*env:([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -52,6 +53,12 @@ def export_plan(plan: Plan, fmt: str) -> tuple[str, str]:
         fits = ", ".join(f["id"] for f in formats_for(plan.platform))
         raise ExportError(f"'{fmt}' is for {info['platform']} plans; this is a {plan.platform} plan. Use: {fits}.")
     words = re.findall(r"[A-Za-z0-9]+", plan.name) or ["plan"]
+    if fmt == "maestro":
+        from .maestro import MaestroError, plan_to_flow
+        try:
+            return "_".join(w.lower() for w in words)[:60] + ".yaml", plan_to_flow(plan)
+        except MaestroError as e:
+            raise ExportError(str(e)) from None
     if info["ext"] == "py":
         name = "test_" + "_".join(w.lower() for w in words)[:60] + ("_selenium" if fmt == "selenium-python" else "")
         return f"{name}.py", {"playwright-python": _playwright_py, "selenium-python": _selenium_py,
@@ -352,16 +359,38 @@ def _appium_py(plan: Plan, name: str) -> str:
               "        return found[index - 1] if len(found) >= index else None",
               '    return until(f"{selector} is not on the screen", visible, timeout)', "", "",
               f"def {name}():", "    driver = open_app()", "    try:"]
+    if any(s.action in GESTURES for s in plan.steps):
+        at = lines.index(f"def {name}():")
+        lines[at:at] = _PY_GESTURES.strip("\n").split("\n") + ["", ""]
     ind = " " * 8
+
+    def finder(target: str) -> tuple[str, str, str]:
+        loc = parse_locator(target)
+        how, sel = android_strategy(loc, plan.app_package)
+        by = {"id": "ID", "-android uiautomator": "ANDROID_UIAUTOMATOR", "accessibility id": "ACCESSIBILITY_ID",
+              "xpath": "XPATH"}[how]
+        return f"find(driver, AppiumBy.{by}, {q(sel)}, {loc.index})", by, sel
+
     for i, s in enumerate(plan.steps, 1):
         a = s.action
-        if a in ("tap", "type", "check", "check_not_shown"):
-            loc = parse_locator(s.target)
-            how, sel = android_strategy(loc, plan.app_package)
-            by = {"id": "ID", "-android uiautomator": "ANDROID_UIAUTOMATOR", "accessibility id": "ACCESSIBILITY_ID",
-                  "xpath": "XPATH"}[how]
-            F = f"find(driver, AppiumBy.{by}, {q(sel)}, {loc.index})"
-        if a == "tap":
+        if s.target and a not in ("scroll_to", "request"):
+            F, by, sel = finder(s.target)
+        if a == "swipe":
+            body = [f"swipe(driver, {q(s.value)}" + (f", {F})" if s.target else ")")]
+        elif a == "long_press":
+            body = [f'driver.execute_script("mobile: longClickGesture", {{"elementId": {F}.id, '
+                    f'"duration": {int(float(s.value or 1) * 1000)}}})']
+        elif a == "double_tap":
+            body = [f'driver.execute_script("mobile: doubleClickGesture", {{"elementId": {F}.id}})']
+        elif a == "drag":
+            body = [f"drop = {finder(s.value)[0]}.rect",
+                    f'driver.execute_script("mobile: dragGesture", {{"elementId": {F}.id, '
+                    '"endX": drop["x"] + drop["width"] // 2, "endY": drop["y"] + drop["height"] // 2})']
+        elif a == "pinch":
+            where = f'{{"elementId": {F}.id}}' if s.target else "screen_area(driver)"
+            body = [f'driver.execute_script("mobile: {"pinchOpenGesture" if s.value == "out" else "pinchCloseGesture"}", '
+                    f'{{**{where}, "percent": 0.75}})']
+        elif a == "tap":
             body = [f"{F}.click()"]
         elif a == "type":
             body = [f"element = {F}", "element.clear()", f"element.send_keys({_py_value(s)})"]
@@ -646,6 +675,80 @@ def _java_method(plan: Plan) -> str:
     return name if name[0].isalpha() else "test" + name
 
 
+_PY_GESTURES = '''
+def screen_area(driver):
+    """The middle of the screen, away from the status bar and the navigation buttons."""
+    size = driver.get_window_size()
+    w, h = size["width"], size["height"]
+    return {"left": w // 10, "top": h // 5, "width": w * 8 // 10, "height": h * 3 // 5}
+
+
+def swipe(driver, direction, element=None):
+    """Swipe the way the finger moves ("up" shows what is further down), on the element or the screen."""
+    from selenium.webdriver.common.actions import interaction
+    from selenium.webdriver.common.actions.action_builder import ActionBuilder
+    from selenium.webdriver.common.actions.pointer_input import PointerInput
+    if element is not None:
+        r = element.rect
+        area = {"left": r["x"], "top": r["y"], "width": r["width"], "height": r["height"]}
+    else:
+        area = screen_area(driver)
+    cx, cy = area["left"] + area["width"] // 2, area["top"] + area["height"] // 2
+    dx, dy = int(area["width"] * 0.35), int(area["height"] * 0.35)
+    x1, y1, x2, y2 = {"up": (cx, cy + dy, cx, cy - dy), "down": (cx, cy - dy, cx, cy + dy),
+                      "left": (cx + dx, cy, cx - dx, cy), "right": (cx - dx, cy, cx + dx, cy)}[direction]
+    actions = ActionBuilder(driver, mouse=PointerInput(interaction.POINTER_TOUCH, "finger"))
+    actions.pointer_action.move_to_location(x1, y1).pointer_down().pause(0.1)
+    actions.pointer_action.move_to_location(x2, y2).pause(0.1).release()
+    actions.perform()
+'''
+
+_JAVA_GESTURES = '''
+    Map<String, Object> screenArea() {
+        Dimension size = driver.manage().window().getSize();
+        int w = size.getWidth(), h = size.getHeight();
+        return new HashMap<>(Map.of("left", w / 10, "top", h / 5, "width", w * 8 / 10, "height", h * 3 / 5));
+    }
+
+    /** Swipe the way the finger moves ("up" shows what is further down), on the element or the screen. */
+    void swipe(String direction, WebElement element) {
+        int left, top, width, height;
+        if (element != null) {
+            Rectangle r = element.getRect();
+            left = r.getX(); top = r.getY(); width = r.getWidth(); height = r.getHeight();
+        } else {
+            Map<String, Object> a = screenArea();
+            left = (int) a.get("left"); top = (int) a.get("top"); width = (int) a.get("width"); height = (int) a.get("height");
+        }
+        int cx = left + width / 2, cy = top + height / 2, dx = (int) (width * 0.35), dy = (int) (height * 0.35);
+        int[] p = switch (direction) {
+            case "up" -> new int[] {cx, cy + dy, cx, cy - dy};
+            case "down" -> new int[] {cx, cy - dy, cx, cy + dy};
+            case "left" -> new int[] {cx + dx, cy, cx - dx, cy};
+            default -> new int[] {cx - dx, cy, cx + dx, cy};
+        };
+        PointerInput finger = new PointerInput(PointerInput.Kind.TOUCH, "finger");
+        Sequence move = new Sequence(finger, 0)
+            .addAction(finger.createPointerMove(Duration.ZERO, PointerInput.Origin.viewport(), p[0], p[1]))
+            .addAction(finger.createPointerDown(PointerInput.MouseButton.LEFT.asArg()))
+            .addAction(new Pause(finger, Duration.ofMillis(100)))
+            .addAction(finger.createPointerMove(Duration.ofMillis(450), PointerInput.Origin.viewport(), p[2], p[3]))
+            .addAction(new Pause(finger, Duration.ofMillis(100)))
+            .addAction(finger.createPointerUp(PointerInput.MouseButton.LEFT.asArg()));
+        driver.perform(List.of(move));
+    }
+
+    /** The element's id for "mobile:" gestures (Appium java-client 11 elements are not RemoteWebElements). */
+    String idOf(WebElement e) {
+        try {
+            return (String) e.getClass().getMethod("getId").invoke(e);
+        } catch (ReflectiveOperationException ex) {
+            throw new IllegalStateException("Cannot read the element id of " + e, ex);
+        }
+    }
+'''
+
+
 def _appium_java(plan: Plan, cls: str) -> str:
     def by(target: str) -> tuple[str, int]:
         loc = parse_locator(target)
@@ -656,8 +759,25 @@ def _appium_java(plan: Plan, cls: str) -> str:
 
     def body(s: Step) -> list[str]:
         a = s.action
-        if a in ("tap", "type", "check", "check_not_shown"):
+        if s.target and a != "scroll_to":
             B, idx = by(s.target)
+        if a == "swipe":
+            return [f"swipe({q(s.value)}, " + (f"find({B}, {idx}));" if s.target else "null);")]
+        if a == "long_press":
+            return [f'driver.executeScript("mobile: longClickGesture", Map.of("elementId", idOf(find({B}, {idx})), '
+                    f'"duration", {int(float(s.value or 1) * 1000)}));']
+        if a == "double_tap":
+            return [f'driver.executeScript("mobile: doubleClickGesture", Map.of("elementId", idOf(find({B}, {idx}))));']
+        if a == "drag":
+            B2, idx2 = by(s.value)
+            return [f"Rectangle drop = find({B2}, {idx2}).getRect();",
+                    f'driver.executeScript("mobile: dragGesture", Map.of("elementId", idOf(find({B}, {idx})), '
+                    '"endX", drop.getX() + drop.getWidth() / 2, "endY", drop.getY() + drop.getHeight() / 2));']
+        if a == "pinch":
+            name = "pinchOpenGesture" if s.value == "out" else "pinchCloseGesture"
+            where = (f'new HashMap<>(Map.of("elementId", idOf(find({B}, {idx}))))' if s.target else "screenArea()")
+            return ["{", f"    Map<String, Object> args = {where};", '    args.put("percent", 0.75);',
+                    f'    driver.executeScript("mobile: {name}", args);', "}"]
         if a == "tap":
             return [f"find({B}, {idx}).click();"]
         if a == "type":
@@ -685,10 +805,15 @@ def _appium_java(plan: Plan, cls: str) -> str:
         "Run with TestNG and Appium (Maven: io.appium:java-client, checked with 11.1; org.testng:testng), with an Appium",
         "server running (appium) and an emulator or phone connected. TB_APPIUM (default http://127.0.0.1:4723),",
         "TB_UDID (a device id) and TB_APP (an .apk to install) can be set."])
-    lines += ["import java.net.URI;", "import java.time.Duration;", "import java.util.List;", "",
-              "import io.appium.java_client.AppiumBy;", "import io.appium.java_client.android.AndroidDriver;",
-              "import io.appium.java_client.android.options.UiAutomator2Options;", "",
-              "import org.openqa.selenium.By;", "import org.openqa.selenium.StaleElementReferenceException;",
+    gestures = any(s.action in GESTURES for s in plan.steps)
+    lines += ["import java.net.URI;", "import java.time.Duration;", "import java.util.List;"]
+    lines += ["import java.util.HashMap;", "import java.util.Map;"] if gestures else []
+    lines += ["", "import io.appium.java_client.AppiumBy;", "import io.appium.java_client.android.AndroidDriver;",
+              "import io.appium.java_client.android.options.UiAutomator2Options;", ""]
+    lines += ["import org.openqa.selenium.Dimension;", "import org.openqa.selenium.Rectangle;",
+              "import org.openqa.selenium.interactions.Pause;", "import org.openqa.selenium.interactions.PointerInput;",
+              "import org.openqa.selenium.interactions.Sequence;"] if gestures else []
+    lines += ["import org.openqa.selenium.By;", "import org.openqa.selenium.StaleElementReferenceException;",
               "import org.openqa.selenium.WebDriverException;", "import org.openqa.selenium.WebElement;",
               "import org.openqa.selenium.support.ui.WebDriverWait;", "",
               "import org.testng.annotations.AfterMethod;", "import org.testng.annotations.BeforeMethod;",
@@ -696,6 +821,8 @@ def _appium_java(plan: Plan, cls: str) -> str:
               f"public class {cls} {{", "", f"    static final String APP_PACKAGE = {q(plan.app_package)};",
               "    AndroidDriver driver;"]
     lines += _JAVA_HELPERS.rstrip("\n").split("\n")
+    if gestures:
+        lines += _JAVA_GESTURES.rstrip("\n").split("\n")
     lines += ["", "    static String shownText(WebElement e) {", "        return e.getText().trim();", "    }", "",
               "    void type(WebElement e, String text) {", "        e.clear();", "        e.sendKeys(text);", "    }", "",
               "    @BeforeMethod", "    public void openApp() throws Exception {",

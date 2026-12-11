@@ -17,6 +17,12 @@ export default function Devices() {
   const [saved, setSaved] = useState(false)
   const [checking, setChecking] = useState(false)
   const admin = can(useSession().user, 'admin')
+  const [devices, devicesError, reloadDevices] = usePoll(() => api.get('/api/devices'), 0)
+
+  const chooseDevice = async (udid) => {
+    setError(null)
+    try { setSettings(await api.put('/api/settings', { udid })); reloadDevices() } catch (e) { setError(e) }
+  }
 
   useEffect(() => { api.get('/api/settings').then(setSettings).catch(setError) }, [])
 
@@ -66,6 +72,36 @@ export default function Devices() {
         )}
       </div>
 
+      <div className="card mb-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-semibold">Phones and emulators</h2>
+          <button className="btn-ghost" onClick={reloadDevices}>Look again</button>
+        </div>
+        <ErrorBox error={devicesError} />
+        {devices?.help && <p className="text-sm muted">{devices.help}</p>}
+        {devices?.devices?.length > 0 && (
+          <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
+            {devices.devices.map((d) => {
+              const onlyReady = !devices.chosen && d.ready && devices.devices.filter((x) => x.ready).length === 1
+              const chosen = devices.chosen === d.udid || onlyReady
+              return (
+                <li key={d.udid} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
+                  <span className={`w-28 shrink-0 font-semibold ${d.ready ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>
+                    {d.ready ? '✓ Ready' : '✕ Not ready'}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="font-medium">{d.label}</span> <span className="mono muted">{d.udid}</span>
+                    {d.problem && <span className="block text-red-700 dark:text-red-400">{d.problem}</span>}
+                  </span>
+                  {chosen ? <span className="text-xs font-semibold">Tests run here</span>
+                    : admin && d.ready && <button className="btn-ghost" onClick={() => chooseDevice(d.udid)}>Use this device</button>}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        <p className="mt-3 text-xs muted">A real phone: turn on Developer options (Settings › About phone › tap Build number 7 times), then USB debugging; plug it in and tap Allow on the phone. Tests install the app and tap through it like a person would.</p>
+      </div>
+
       <div className="card">
         <h2 className="mb-3 font-semibold">Settings</h2>
         <ErrorBox error={error} />
@@ -73,7 +109,7 @@ export default function Devices() {
         {settings && (
           <div className="grid gap-4 md:grid-cols-2">
             {field('app_path', 'App file (.apk)', 'Installed before each run. Plans can set their own.', 'C:\\Users\\you\\Downloads\\mda-2.3.0-27.apk')}
-            {field('udid', 'Device', 'Leave empty to use the only connected device, or e.g. emulator-5554.', 'emulator-5554')}
+            {field('udid', 'Device', 'Leave empty to use the only connected device, or choose one above (Use this device).', 'emulator-5554')}
             {field('appium_url', 'Appium server', 'Where Appium is running.', 'http://127.0.0.1:4723')}
             {field('timeout', 'Wait for elements (seconds)', 'How long a step waits for an element to appear.', '10')}
             <label className="block text-sm font-medium">Website tests run with

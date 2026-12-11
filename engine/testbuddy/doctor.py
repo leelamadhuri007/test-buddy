@@ -24,10 +24,13 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
     """[{name, ok (True/False/None for optional), detail}]"""
     out = [{"name": "Python", "ok": sys.version_info >= (3, 9), "detail": sys.version.split()[0]}]
     if shutil.which("adb"):
-        devices = android_devices()
-        out.append({"name": "Android device", "ok": bool(devices),
-                    "detail": ", ".join(devices) or "none connected: start the emulator (Android Studio > Device "
-                                                     "Manager > Play) or plug in a phone with USB debugging"})
+        from .devices import NONE_CONNECTED, list_devices
+        devices = list_devices()
+        if not devices:
+            out.append({"name": "Android device", "ok": False, "detail": NONE_CONNECTED})
+        for n, d in enumerate(devices, 1):
+            out.append({"name": "Android device" + (f" {n}" if len(devices) > 1 else ""), "ok": d.ready,
+                        "detail": f"{d.label()}: {d.udid}" + (f". {d.problem}" if d.problem else "")})
     else:
         out.append({"name": "adb", "ok": False,
                     "detail": "not found: install Android Studio (platform-tools) and add it to PATH"})

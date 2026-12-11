@@ -21,7 +21,7 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: |
-          pip install -e "engine[visual,web,selenium,claude]" -e "web/backend[test]"
+          pip install -e "engine[visual,web,selenium,claude,maestro]" -e "web/backend[test]"
           python -m playwright install --with-deps chromium firefox
       - name: Start a Selenium Grid (for the Grid tests)
         run: |

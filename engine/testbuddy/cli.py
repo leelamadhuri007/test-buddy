@@ -30,6 +30,7 @@ import argparse
 import os
 import sys
 import json
+import shutil
 import threading
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -332,6 +333,50 @@ def cmd_export(a) -> int:
     return 0
 
 
+def cmd_import(a) -> int:
+    from .maestro import MaestroError, flow_to_plan
+    src = Path(a.flow)
+    if not src.is_file():
+        print(f"{src} was not found.")
+        return 3
+    try:
+        plan, notes = flow_to_plan(src.read_text(encoding="utf-8"), name=src.stem)
+    except MaestroError as e:
+        print(f"{src}: {e}")
+        return 3
+    out = Path(a.out) if a.out else src.with_suffix(".json")
+    if out.is_dir():
+        out = out / (src.stem + ".json")
+    if out.exists() and not a.force:
+        print(f"{out} already exists. Choose another --out, or add --force to replace it.")
+        return 3
+    out.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Wrote {out}: {len(plan['steps'])} steps.")
+    for n in notes:
+        print(f"  Note: {n}")
+    return 0
+
+
+def cmd_devices(a) -> int:
+    from .devices import NONE_CONNECTED, list_devices
+    if not shutil.which("adb"):
+        print("adb was not found: install Android Studio (platform-tools) and add it to PATH.")
+        return 2
+    devices = list_devices()
+    if not devices:
+        print(NONE_CONNECTED)
+        return 2
+    for d in devices:
+        mark = "ready    " if d.ready else "NOT READY"
+        print(f"[{mark}] {d.udid:24} {d.label()}")
+        if d.problem:
+            print(f"            {d.problem}")
+    ready = [d for d in devices if d.ready]
+    if len(ready) > 1:
+        print("Several devices are ready: choose one with  run ... --udid <id>")
+    return 0 if ready else 2
+
+
 def cmd_doctor(a) -> int:
     results = checks(a.appium)
     print("Test Buddy doctor")
@@ -412,6 +457,11 @@ def main(argv=None) -> int:
     ai_p.add_argument("--package", default="", help="Android: the app package")
     ai_p.add_argument("--app", default="", help="Android: the app file (.apk)")
     ai_p.add_argument("--out", default="", help="save the plan here (it is never run by this command)")
+    m = sub.add_parser("import", help="turn a Maestro flow (.yaml) into a Test Buddy plan")
+    m.add_argument("flow")
+    m.add_argument("--out", default="", help="plan file or folder to write (default: next to the flow, .json)")
+    m.add_argument("--force", action="store_true", help="replace the file if it exists")
+    sub.add_parser("devices", help="list connected Android emulators and phones, and what to fix")
     x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium or Python API test)")
     x.add_argument("plan")
     x.add_argument("--to", default="", help="playwright-python, selenium-python, selenium-java, appium-java, "
@@ -423,5 +473,5 @@ def main(argv=None) -> int:
     from .envfile import load_env
     load_env()
     a = p.parse_args(argv)
-    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site, "export": cmd_export,
+    return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site, "export": cmd_export, "devices": cmd_devices, "import": cmd_import,
             "notify": cmd_notify, "ai": cmd_ai}[a.cmd](a)

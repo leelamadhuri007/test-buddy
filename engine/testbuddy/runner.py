@@ -169,9 +169,20 @@ def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
         driver.open(step.value)
     elif step.action == "press":
         driver.press(step.value)
+    elif step.action == "swipe":
+        driver.swipe(step.value, parse_locator(step.target) if step.target else None, timeout)
+    elif step.action == "long_press":
+        driver.long_press(parse_locator(step.target), float(step.value or 1), timeout)
+    elif step.action == "double_tap":
+        driver.double_tap(parse_locator(step.target), timeout)
+    elif step.action == "drag":
+        driver.drag(parse_locator(step.target), parse_locator(step.value), timeout)
+    elif step.action == "pinch":
+        driver.pinch(step.value, parse_locator(step.target) if step.target else None, timeout)
 
 
-SETTLE_AFTER = ("tap", "type", "back", "hide_keyboard", "scroll_to", "open", "press")
+SETTLE_AFTER = ("tap", "type", "back", "hide_keyboard", "scroll_to", "open", "press", "swipe", "long_press",
+                "double_tap", "drag", "pinch")
 
 
 def _optional(driver, name: str, *args, default=None):

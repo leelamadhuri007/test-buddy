@@ -1,0 +1,18 @@
+{
+  "name": "Swipe through the products and long press one",
+  "instruction": "In the demo shop app, swipe down the product list and back up, then long press the first product to open it.",
+  "app": {"package": "com.saucelabs.mydemoapp.android"},
+  "steps": [
+    {"action": "check", "target": "id=productTV", "value": "Products", "description": "App opens on the Products page"},
+    {"action": "check", "target": "text=Sauce Labs Backpack", "description": "The first product is the backpack"},
+    {"action": "swipe", "value": "up", "description": "Swipe up to see more products"},
+    {"action": "swipe", "value": "up", "target": "id=productRV", "description": "Swipe up on the product list"},
+    {"action": "check_not_shown", "target": "text=Sauce Labs Backpack", "description": "The backpack has scrolled away"},
+    {"action": "swipe", "value": "down", "target": "id=productRV", "description": "Swipe back down on the list"},
+    {"action": "swipe", "value": "down", "description": "Swipe down"},
+    {"action": "swipe", "value": "down", "description": "Swipe down once more, to be sure it is at the top"},
+    {"action": "check", "target": "text=Sauce Labs Backpack", "description": "The backpack is back"},
+    {"action": "long_press", "target": "id=productIV", "value": "1", "description": "Long press the first product"},
+    {"action": "check", "target": "id=cartBt", "description": "Its page opens with Add to cart"}
+  ]
+}

@@ -59,6 +59,11 @@ class RecStart(BaseModel):
     url: str | None = None                     # set = record a website
 
 
+class MaestroImport(BaseModel):
+    flow: str = Field(min_length=1, max_length=200_000)
+    name: str = Field(default="", max_length=200)
+
+
 class RecAction(BaseModel):
     kind: str
     x: float | None = None
@@ -230,6 +235,25 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     def doctor_route():
         results = doctor(db.settings()["appium_url"])
         return {"ready": ready(results), "checks": results}
+
+    @app.get("/api/devices")
+    def devices_route():
+        """Connected Android emulators and phones (adb), with what to fix for ones that cannot be used."""
+        from testbuddy.devices import NONE_CONNECTED, list_devices
+        found = list_devices()
+        return {"devices": [d.to_dict() for d in found], "chosen": db.settings().get("udid", ""),
+                "help": "" if found else NONE_CONNECTED}
+
+    @app.post("/api/plans/import-maestro", status_code=201)
+    def import_maestro(body: MaestroImport):
+        from testbuddy.maestro import MaestroError, flow_to_plan
+        try:
+            plan, notes = flow_to_plan(body.flow, name=body.name)
+        except MaestroError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        plan_id = db.create_plan(plan, current_project(db))
+        audit(db, "plan.import", f"plan {plan_id}", f"Maestro flow, {len(plan['steps'])} steps")
+        return {"id": plan_id, "notes": notes, "steps": len(plan["steps"])}
 
     @app.get("/api/settings")
     def get_settings():

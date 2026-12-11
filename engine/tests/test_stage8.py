@@ -37,8 +37,11 @@ class ExportTests(unittest.TestCase):
                 self.assertIn(plan.steps[0].summary(), code)
                 if fmt["ext"] == "py":
                     compile(code, name, "exec")                       # valid Python
-                else:
+                elif fmt["ext"] == "java":
                     self.assertIn(f"public class {name[:-5]} ", code)
+                else:
+                    import yaml
+                    self.assertEqual(len(list(yaml.safe_load_all(code))), 2)   # Maestro: config + commands
                 count += 1
         self.assertGreaterEqual(count, 10)
 
@@ -50,7 +53,7 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ExportError):
             export_plan(plan, "cobol")
         self.assertEqual({f["id"] for f in formats_for("api")}, {"api-python"})
-        self.assertEqual(len(FORMATS), 6)
+        self.assertEqual(len(FORMATS), 7)
 
     def test_secrets_stay_in_the_environment(self):
         os.environ["TB_EXPORT_SECRET"] = "s3cret-value-123"

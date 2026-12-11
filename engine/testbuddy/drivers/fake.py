@@ -9,7 +9,9 @@
       }
     }
 "goto" = screen after a tap; "sets" = change element texts (on any screen) after a tap; "crash": true = the app
-crashes when tapped; "back" on a screen = where Back goes. Typed text is kept per element id. Optional "package"
+crashes when tapped; "back" on a screen = where Back goes. Gestures: "on": {"long_press": {...}, "double_tap": {...},
+"drop": {...} (something dragged onto it), "swipe_left": {...}, "pinch_out": {...}} on an element (or on a screen,
+for swipes and pinches without a target), each with optional "goto" and "sets". Typed text is kept per element id. Optional "package"
 (default com.example.shop) is used for element ids in the page source.
 """
 from __future__ import annotations
@@ -134,8 +136,38 @@ class FakeDriver:
     def settle(self, max_wait: float = 3.0) -> None:
         pass
 
-    def swipe(self, direction: str = "up") -> None:
-        self.actions.append(("swipe", direction))
+    def _react(self, where: dict, gesture: str) -> None:
+        what = where.get("on", {}).get(gesture, {})
+        self.texts.update(what.get("sets", {}))
+        if what.get("goto"):
+            self.history.append(self.screen)
+            self.screen = what["goto"]
+
+    def swipe(self, direction: str = "up", loc: Locator | None = None, timeout: float = 0) -> None:
+        where = self._find(loc) if loc else self.app["screens"][self.screen]
+        self.actions.append(("swipe", direction) + ((str(loc),) if loc else ()))
+        self._react(where, f"swipe_{direction}")
+
+    def long_press(self, loc: Locator, seconds: float, timeout: float) -> None:
+        el = self._find(loc)
+        self.actions.append(("long_press", str(loc), seconds))
+        self._react(el, "long_press")
+
+    def double_tap(self, loc: Locator, timeout: float) -> None:
+        el = self._find(loc)
+        self.actions.append(("double_tap", str(loc)))
+        self._react(el, "double_tap")
+
+    def drag(self, loc: Locator, to: Locator, timeout: float) -> None:
+        self._find(loc)
+        target = self._find(to)
+        self.actions.append(("drag", str(loc), str(to)))
+        self._react(target, "drop")
+
+    def pinch(self, direction: str, loc: Locator | None = None, timeout: float = 0) -> None:
+        where = self._find(loc) if loc else self.app["screens"][self.screen]
+        self.actions.append(("pinch", direction) + ((str(loc),) if loc else ()))
+        self._react(where, f"pinch_{direction}")
 
     def open(self, address: str) -> None:              # websites
         self.actions.append(("open", address))
