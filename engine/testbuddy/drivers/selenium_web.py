@@ -40,6 +40,17 @@ for (const r of performance.getEntriesByType('navigation').concat(performance.ge
 return out;
 """
 
+# Before a tap: scroll the element into view and start noting whether the page receives the click (see tap)
+_ARM_CLICK_JS = r"""
+arguments[0].scrollIntoView({block: 'center'});
+window.__tbClick = 0;
+if (!window.__tbClickWatch) {
+  window.__tbClickWatch = true;
+  for (const k of ['pointerdown', 'mousedown', 'mouseup', 'click'])
+    window.addEventListener(k, () => { window.__tbClick = 1; }, true);
+}
+"""
+
 # Key names as in plans (the same names Playwright uses) -> Selenium Keys attribute names
 _KEYS = {"enter": "ENTER", "tab": "TAB", "escape": "ESCAPE", "esc": "ESCAPE", "backspace": "BACKSPACE",
          "delete": "DELETE", "space": "SPACE", "arrowdown": "ARROW_DOWN", "arrowup": "ARROW_UP",
@@ -275,18 +286,38 @@ class SeleniumWebDriver:
         from selenium.common.exceptions import (ElementClickInterceptedException, ElementNotInteractableException,
                                                 StaleElementReferenceException)
         with self._lock:
-            end = time.monotonic() + max(timeout, 1)
+            end, dropped = time.monotonic() + max(timeout, 1), False
             while True:
                 el = self._find(loc, max(end - time.monotonic(), 0.1))
                 try:
-                    self._d.execute_script("arguments[0].scrollIntoView({block: 'center'})", el)
+                    self._d.execute_script(_ARM_CLICK_JS, el)
                     el.click()
-                    return
+                    if self._click_arrived():
+                        return
+                    dropped = True
                 except (ElementClickInterceptedException, ElementNotInteractableException,
                         StaleElementReferenceException):
-                    if time.monotonic() >= end:
-                        raise ElementNotFound(loc, timeout) from None
-                    time.sleep(0.2)
+                    dropped = False
+                if time.monotonic() >= end:
+                    if dropped:
+                        raise DriverError(f"The browser did not take the tap on {loc}: the page received none of "
+                                          f"the mouse events for {timeout:.0f}s (the browser may be too busy)")
+                    raise ElementNotFound(loc, timeout) from None
+                time.sleep(0.2)
+
+    def _click_arrived(self) -> bool:
+        """Whether the page received the click just sent. A browser that is busy (a slow CI machine) can drop the
+        mouse events WebDriver sends without any error, so the tap silently does nothing. Only when the page saw
+        none of them (no mousedown, no click) is the tap tried again, so a click is never done twice."""
+        for _ in range(3):                         # the events are normally there at once; allow a little lag
+            try:
+                seen = self._d.execute_script("return window.__tbClick")
+            except Exception:
+                return True                        # the page is busy loading after the click: it arrived
+            if seen is None or seen:               # None: a new page opened (the marker is gone)
+                return True
+            time.sleep(0.1)
+        return False
 
     def type(self, loc: Locator, text: str, timeout: float) -> None:
         with self._lock:

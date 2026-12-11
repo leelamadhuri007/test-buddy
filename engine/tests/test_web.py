@@ -224,6 +224,61 @@ class GridProblemTests(unittest.TestCase):
         self.assertEqual(driver_for(web_plan(ONE), web_engine="selenium", browser="firefox").browser_name, "firefox")
 
 
+@unittest.skipUnless("Chrome" in SELENIUM_BROWSERS, "Selenium with Chrome is not available")
+class SeleniumDroppedClickTests(unittest.TestCase):
+    """A busy browser (a slow CI machine) can drop the mouse events of a click without any error, so the tap did
+    nothing and the next step failed ("id=product-title is not on the screen"). Chrome's Input.setIgnoreInputEvents
+    drops them the same way, on purpose, so the case is the same on every machine."""
+
+    @classmethod
+    def setUpClass(cls):
+        from testbuddy.demo_site import start
+        cls.server, cls.url = start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        self.d = SeleniumWebDriver(self.url)
+        self.d.start()
+        self.addCleanup(self.d.stop)
+
+    def ignore_input(self, ignore: bool) -> None:
+        self.d._d.execute("executeCdpCommand", {"cmd": "Input.setIgnoreInputEvents", "params": {"ignore": ignore}})
+
+    def drop_clicks_for(self, seconds: float) -> None:
+        import threading
+        self.ignore_input(True)
+        timer = threading.Timer(seconds, self.ignore_input, (False,))
+        timer.start()
+        self.addCleanup(timer.cancel)
+
+    def test_a_dropped_click_is_sent_again(self):
+        from testbuddy.locators import Locator
+        self.drop_clicks_for(1.0)
+        self.d.tap(Locator("text", "Trail Backpack"), 10)
+        self.assertEqual(self.d.text_of(Locator("id", "product-title"), 5), "Trail Backpack")
+
+    def test_a_click_that_arrived_is_not_sent_twice(self):
+        from testbuddy.locators import Locator
+        self.d.open("#/product/1")
+        self.d.tap(Locator("id", "add-to-cart"), 5)                # arrives at once
+        self.drop_clicks_for(1.0)
+        self.d.tap(Locator("id", "add-to-cart"), 10)               # first try dropped, then sent once more
+        self.assertEqual(self.d.text_of(Locator("testid", "cart-count"), 5), "2")
+
+    def test_clicks_dropped_the_whole_time_are_a_device_problem(self):
+        from testbuddy.drivers import DriverError
+        from testbuddy.locators import Locator
+        self.drop_clicks_for(3.0)              # longer than the tap may take (a dropped click waits until then)
+        with self.assertRaises(DriverError) as e:
+            self.d.tap(Locator("text", "Trail Backpack"), 1)
+        self.assertIn("did not take the tap on text=Trail Backpack", str(e.exception))
+        self.assertEqual(self.d.current_url(), self.url)                 # never opened the product page
+
+
 class SeleniumHelperTests(unittest.TestCase):
     def test_xpath_text_with_quotes(self):
         from testbuddy.drivers.selenium_web import _xpath_literal
