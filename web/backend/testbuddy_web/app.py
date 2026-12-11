@@ -649,16 +649,30 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         from testbuddy.export import formats_for
         return formats_for(platform)
 
+    @app.get("/api/cucumber-styles")
+    def cucumber_styles():
+        from testbuddy.cucumber import BUILT_IN
+        return [{"id": k, "label": v["label"], "actor": v.get("actor", "")} for k, v in BUILT_IN.items()]
+
     @app.get("/api/plans/{plan_id}/export")
-    def export_route(plan_id: int, to: str):
-        """The plan as code, downloaded as a file (nothing is run)."""
+    def export_route(plan_id: int, to: str, style: str = "plain", actor: str = ""):
+        """The plan as code, downloaded as a file (nothing is run). Cucumber: a zip, in a built-in step style (a
+        team's own style file is used from the command line: the server never reads a path given here)."""
+        from testbuddy.cucumber import BUILT_IN
         from testbuddy.export import ExportError, export_plan
         p = _plan_or_404(plan_id)
+        if style not in BUILT_IN:
+            raise HTTPException(422, {"errors": [f"Unknown step style '{style}'. Use {' or '.join(BUILT_IN)}."]})
+        if len(actor) > 40:
+            raise HTTPException(422, {"errors": ["The actor is at most 40 characters."]})
         try:
-            name, code = export_plan(p["plan"], to)
+            name, code = export_plan(p["plan"], to, style=style, actor=actor.strip())
         except (ExportError, PlanError) as e:
             raise HTTPException(422, {"errors": [str(e)]}) from None
-        audit(db, "plan.export", f"plan {plan_id}", to)
+        audit(db, "plan.export", f"plan {plan_id}", to + (f" ({style} style)" if isinstance(code, bytes) else ""))
+        if isinstance(code, bytes):
+            return Response(code, media_type="application/zip",
+                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
         return PlainTextResponse(code, media_type="text/plain; charset=utf-8",
                                  headers={"Content-Disposition": f'attachment; filename="{name}"'})
 

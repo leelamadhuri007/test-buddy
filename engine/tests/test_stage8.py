@@ -36,6 +36,8 @@ class ExportTests(unittest.TestCase):
                     export_plan(plan, formats_for(plan.platform)[0]["id"])
                 continue
             for fmt in formats_for(plan.platform):
+                if fmt.get("styles"):
+                    continue                    # the Cucumber zips: tested in test_stage14_5
                 name, code = export_plan(plan, fmt["id"])
                 self.assertTrue(name.endswith("." + fmt["ext"]))
                 self.assertIn(plan.steps[0].summary(), code)
@@ -57,7 +59,7 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(ExportError):
             export_plan(plan, "cobol")
         self.assertEqual({f["id"] for f in formats_for("api")}, {"api-python"})
-        self.assertEqual(len(FORMATS), 9)              # Stage 14 added the two iPhone formats
+        self.assertEqual(len(FORMATS), 11)             # Stage 14: two iPhone formats; 14.5: two Cucumber
 
     def test_secrets_stay_in_the_environment(self):
         os.environ["TB_EXPORT_SECRET"] = "s3cret-value-123"

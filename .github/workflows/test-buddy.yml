@@ -28,6 +28,11 @@ jobs:
           curl -sSL -o "$RUNNER_TEMP/selenium-server.jar"             https://github.com/SeleniumHQ/selenium/releases/download/selenium-4.54.0/selenium-server-4.54.0.jar
           nohup java -jar "$RUNNER_TEMP/selenium-server.jar" standalone --port 4444 --host 127.0.0.1             > "$RUNNER_TEMP/grid.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:4444/status | grep -q '"ready": true' && break; sleep 1; done
+      - name: Get the Cucumber jars (for the Cucumber export check)
+        working-directory: engine/tests/cucumber-check
+        run: |
+          mvn -q -B dependency:build-classpath -Dmdep.outputFile=cp.txt
+          echo "TB_CUCUMBER_CLASSPATH=$(cat cp.txt)" >> "$GITHUB_ENV"
       - name: Engine tests
         working-directory: engine
         env:

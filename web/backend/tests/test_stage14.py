@@ -61,7 +61,7 @@ class IPhoneWebTests(unittest.TestCase):
         run = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
         self.assertEqual(run["status"], "PASSED", run.get("message"))
         self.assertEqual([f["id"] for f in self.c.get("/api/export-formats?platform=ios").json()],
-                         ["appium-java-ios", "appium-python-ios"])
+                         ["appium-java-ios", "appium-python-ios", "cucumber-java-ios"])
         caps = next(b for m, p, b in self.phone.calls if p == "/session")["capabilities"]["alwaysMatch"]
         self.assertEqual((caps["platformName"], caps["appium:bundleId"]), ("iOS", "com.example.shop"))
 

@@ -483,6 +483,19 @@ def _ai_failed_run(a, ai) -> int:
 def cmd_export(a) -> int:
     from .export import FORMATS, ExportError, export_plan, formats_for
     from .plan import read_plan_json
+    if a.show_style:
+        from .cucumber import STYLE_HELP, StyleError, load_style
+        try:
+            style = load_style(a.show_style, actor=a.actor)
+        except StyleError as e:
+            print(e)
+            return 3
+        print(json.dumps({k: v for k, v in style.items() if k not in ("label",)}, indent=2))
+        print("\n" + STYLE_HELP, file=sys.stderr)
+        return 0
+    if not a.plan:
+        print("Name the plan to export (or use --show-style).")
+        return 3
     try:
         plan = load_plan(a.plan)
         data = read_plan_json(a.plan)
@@ -491,10 +504,12 @@ def cmd_export(a) -> int:
         return 3
     fmt = a.to or (formats_for(plan.platform)[0]["id"])
     try:
-        name, code = export_plan(data, fmt, base_dir=Path(a.plan).parent)
+        name, code = export_plan(data, fmt, base_dir=Path(a.plan).parent, style=a.style, actor=a.actor)
     except ExportError as e:
         print(e)
         return 3
+    if isinstance(code, bytes):                    # Cucumber: several files, as a folder (or the zip itself)
+        return _write_files(name, code, a, FORMATS[fmt]["label"])
     out = Path(a.out) if a.out else Path(name)
     if out.is_dir():
         out = out / name
@@ -503,6 +518,35 @@ def cmd_export(a) -> int:
         return 3
     out.write_text(code, encoding="utf-8")
     print(f"Wrote {out} ({FORMATS[fmt]['label']}). Read the comment at the top for how to run it.")
+    return 0
+
+
+def _write_files(name: str, blob: bytes, a, label: str) -> int:
+    """A Cucumber export: --out x.zip writes the zip; otherwise its files go into a folder (default: the plan's)."""
+    import io
+    import zipfile
+    if a.out.lower().endswith(".zip"):
+        out = Path(a.out)
+        if out.exists() and not a.force:
+            print(f"{out} already exists. Choose another --out, or add --force to replace it.")
+            return 3
+        out.write_bytes(blob)
+        print(f"Wrote {out} ({label}). Unzip it and read HOW-TO-RUN.md.")
+        return 0
+    folder = Path(a.out) if a.out else Path(name[:-4])
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        files = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+    there = [p for p in files if (folder / p).exists()]
+    if there and not a.force:
+        print(f"{folder} already has {', '.join(there[:3])}{' ...' if len(there) > 3 else ''}. "
+              "Choose another --out, or add --force to replace them.")
+        return 3
+    for p, data in files.items():
+        (folder / p).parent.mkdir(parents=True, exist_ok=True)
+        (folder / p).write_bytes(data)
+    feature = next(p for p in files if p.endswith(".feature"))
+    print(f"Wrote {len(files)} files to {folder} ({label}): {feature} and the Java code that runs it.\n"
+          f"Read {folder / 'HOW-TO-RUN.md'} for how to add them to your project and run them.")
     return 0
 
 
@@ -761,12 +805,19 @@ def main(argv=None) -> int:
     m.add_argument("--appium", default="http://127.0.0.1:4723")
     m.add_argument("--udid", default="")
     sub.add_parser("devices", help="list connected Android emulators and phones, and what to fix")
-    x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium or Python API test)")
-    x.add_argument("plan")
+    x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium, Cucumber or a Python "
+                                      "API test)")
+    x.add_argument("plan", nargs="?", default="")
     x.add_argument("--to", default="", help="playwright-python, selenium-python, selenium-java, appium-java, "
-                                            "appium-python or api-python (default: the first that fits the plan)")
-    x.add_argument("--out", default="", help="file or folder to write (default: a name from the plan, here)")
+                                            "appium-python, api-python, maestro, appium-java-ios, appium-python-ios, "
+                                            "cucumber-java or cucumber-java-ios (default: the first that fits)")
+    x.add_argument("--out", default="", help="file or folder to write (default: a name from the plan, here); "
+                                             "Cucumber: a folder, or a name ending in .zip")
     x.add_argument("--force", action="store_true", help="replace the file if it exists")
+    x.add_argument("--style", default="plain", help="Cucumber step style: plain, actor, or a style file (JSON)")
+    x.add_argument("--actor", default="", help="Cucumber: who does the steps in the actor style, e.g. customer")
+    x.add_argument("--show-style", default="", metavar="STYLE",
+                   help="print a step style as JSON (a start for your own style file) and what each part means")
     s = sub.add_parser("demo-site", help="serve the Buddy Shop demo website")
     s.add_argument("--port", type=int, default=8765)
     from .envfile import load_env

@@ -102,6 +102,13 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
+Stage 14.5: **Export as code** offers **Cucumber feature + Java steps** for Android and iPhone plans: a zip with the
+feature file, the Java steps, hooks and runner, and HOW-TO-RUN.md, in a built-in **step style** (plain "I tap", or
+"the user clicks on" with a Scenario Outline and test-case id) and with the actor of your choice ("customer").
+A team's own style file is used from the command line (`testbuddy export --style`); the server never reads a style
+file named in a request. Checked in the browser: choosing Cucumber shows the style and actor, and Download gives the
+zip. 135 web app tests now (Stage 14.5 added 3).
+
 Stage 14: **iPhone apps** everywhere a plan is chosen (plan editor, recorder, AI plan writer and explorer: an iPhone
 app needs its bundle id), the gesture steps in the plan editor (saving a plan with gestures in the editor used to
 drop their values: fixed), iPhone plans labelled 📱 in the list, **Export as code** offers Appium iPhone (Java and
