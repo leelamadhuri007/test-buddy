@@ -496,6 +496,7 @@ public class LiveDevice {
 
         String generated = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
         Path pasteMe = generateCucumber(rows, scenario, method, generated);
+        Path plan = writePlan(rows, scenario, pkg);
 
         StringBuilder out = new StringBuilder();
         out.append("import io.appium.java_client.AppiumBy;\n")
@@ -549,7 +550,70 @@ public class LiveDevice {
         System.out.println("Cucumber package (feature, steps, actions, hooks, runner): "
                 + workDir.resolve("cucumber").toAbsolutePath());
         System.out.println("Everything in one file: " + pasteMe.toAbsolutePath());
+        System.out.println("Test Buddy plan: " + plan.toAbsolutePath());
+        System.out.println("  In your team's Cucumber wording: testbuddy export \"" + plan.toAbsolutePath()
+                + "\" --to cucumber-java --style your-style.json   (see LIVE-MODE.md)");
         if (open) openInEditor(pasteMe);
+    }
+
+    /**
+     * The recording as a Test Buddy plan (live-session/plan.json): Test Buddy runs it, and its Cucumber export
+     * writes it in any step style (built in, or the team's own style file). The password is never written: a
+     * hidden value becomes env:TEST_PASSWORD.
+     */
+    private static Path writePlan(List<String[]> rows, String scenario, String pkg) throws IOException {
+        List<String> steps = new ArrayList<>();
+        String note = "";
+        for (String[] r : rows) {
+            String action = r[0], loc = nz(r[1]), value = nz(r[2]);
+            if (action.equals("note")) {
+                note = value.replaceFirst("(?i)^scenario:\\s*", "").trim();
+                continue;
+            }
+            StringBuilder s = new StringBuilder("    {");
+            switch (action) {
+                case "tap" -> s.append("\"action\": \"tap\", \"target\": ").append(jsonStr(loc));
+                case "type" -> s.append("\"action\": \"type\", \"target\": ").append(jsonStr(loc)).append(", \"value\": ")
+                        .append(jsonStr(value.startsWith("(hidden") ? "env:TEST_PASSWORD" : value));
+                case "hide-keyboard" -> s.append("\"action\": \"hide_keyboard\"");
+                case "back" -> s.append("\"action\": \"back\"");
+                case "scroll" -> s.append("\"action\": \"scroll_to\", \"target\": ")
+                        .append(jsonStr(loc.startsWith("text=") ? loc.substring(5) : loc));
+                case "check" -> {
+                    s.append("\"action\": \"check\", \"target\": ").append(jsonStr(loc));
+                    if (!value.isEmpty()) s.append(", \"value\": ").append(jsonStr(value));
+                }
+                default -> {
+                    continue;
+                }
+            }
+            if (!note.isEmpty() && !note.equalsIgnoreCase(scenario)) s.append(", \"description\": ").append(jsonStr(note));
+            note = "";
+            steps.add(s.append("}").toString());
+        }
+        String json = "{\n  \"name\": " + jsonStr(capitalize(scenario)) + ",\n  \"platform\": \"android\",\n"
+                + "  \"app\": {\"package\": " + jsonStr(pkg) + "},\n  \"steps\": [\n" + String.join(",\n", steps) + "\n  ]\n}\n";
+        Path file = workDir.resolve("plan.json");
+        Files.writeString(file, json, StandardCharsets.UTF_8);
+        return file;
+    }
+
+    private static String jsonStr(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray()) {
+            switch (c) {
+                case '"' -> b.append("\\\"");
+                case '\\' -> b.append("\\\\");
+                case '\n' -> b.append("\\n");
+                case '\r' -> b.append("\\r");
+                case '\t' -> b.append("\\t");
+                default -> {
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+                }
+            }
+        }
+        return b.append('"').toString();
     }
 
     // ------------------------------------------------------------------ readable names

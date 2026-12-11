@@ -262,6 +262,8 @@ a plan as a normal test file your team can keep in its own project. Nothing is r
 | `appium-java-ios` | iPhone apps | TestNG + io.appium:java-client (checked with 11.1), Appium with XCUITest on a Mac |
 | `appium-python-ios` | iPhone apps | Appium-Python-Client, Appium with XCUITest on a Mac |
 | `api-python` | APIs | `python test_x.py`, Python standard library only |
+| `cucumber-java` | Android apps | a zip or folder: the feature file and the Java steps, hooks and runner (Cucumber 7 or 8, TestNG, java-client 11.1) |
+| `cucumber-java-ios` | iPhone apps | the same for iPhone apps (Appium with XCUITest on a Mac, or Perfecto) |
 
 The same rules come along: secrets are read from environment variables (the file lists which), risky steps stop
 unless `TB_APPROVE_RISKY=yes` is set (only in a test environment), `TB_START_URL` / `TB_BASE_URL` point the file at
@@ -276,6 +278,56 @@ Maestro** on the web app's Test plans page) turns a flow into a plan: tapOn, inp
 assertVisible / assertNotVisible, scroll, scrollUntilVisible, swipe, back, hideKeyboard, longPressOn, doubleTapOn
 and waitForAnimationToEnd; `${NAME}` becomes `env:NAME`. Other commands (runFlow, takeScreenshot...) are listed,
 never dropped silently. Reading flows needs PyYAML: `pip install -e engine[maestro]`.
+
+### Cucumber, in your team's wording
+
+`--to cucumber-java` (or `cucumber-java-ios`) writes a folder (or, with `--out name.zip`, a zip) to copy into a
+Maven project: the `.feature` file, `Steps.java` (one step definition per kind of step), `Elements.java` (each
+element the feature names, by a readable name such as "Login button", and its locator), `MobileActions.java`,
+`Hooks.java` (opens the app on a local Appium server or on Perfecto with `-Dtarget=perfecto`), a TestNG runner,
+the dependencies to add and `HOW-TO-RUN.md`. The wording of the steps comes from a **step style**:
+
+| Style | Reads like |
+|---|---|
+| `plain` (default) | `When I tap "Log In"`, `Then I see "Products" in "Title text"` (Cucumber expressions) |
+| `actor` | `When the user clicks on "Log In"`, `Then the user verifies "Title text" shows "<expectedTitleText>"` (regular expressions, a Scenario Outline with the values in an Examples table and a test-case id column). `--actor customer` changes who does the steps. |
+| a style file | your team's own sentences, title, tags and Java package |
+
+```powershell
+python -m testbuddy export examples/demo-cart.json --to cucumber-java --style actor --actor customer
+```
+
+A style file is JSON. `python -m testbuddy export --show-style actor` prints a complete one to start from (and what
+each part means); a file can also set `"based_on": "actor"` and give only the sentences it changes:
+
+```json
+{
+  "based_on": "actor",
+  "actor": "the shopper",
+  "title": "Case <tcId>: {plan} ({platform})",
+  "tags": ["@Regression"],
+  "package": "com.example.steps",
+  "steps": {"tap": "{actor} presses the {element} button", "type": "{actor} fills {element} with {value}"}
+}
+```
+
+```powershell
+python -m testbuddy export examples/demo-cart.json --to cucumber-java --style my-team.json
+```
+
+Each kind of step (`tap`, `type`, `type_secret`, `check_text`, `check_shown`, `check_not_shown`, `scroll_to`,
+`swipe`, `swipe_on`, `long_press`, `double_tap`, `back`, `hide_keyboard`, `wait`, `approve`, `open`) needs a
+sentence with exactly its placeholders (`{element}`, `{value}`, `{text}`, `{secret}`, `{seconds}`, `{direction}`);
+quoted values are added for you. A style is checked before anything is written: a missing sentence, a wrong
+placeholder, or two sentences that could match the same line ("ambiguous step") are refused with the reason. The
+step definitions are generated from the same sentences, so every line of the feature file has exactly one. Secrets
+stay environment variables (`enters the secret "TB_DEMO_PASSWORD"`), and a risky step is preceded by
+`a person approved the risky step ...`, which only passes with `TB_APPROVE_RISKY=yes`.
+
+Plans with drag, pinch, website or API steps are not exported to Cucumber yet (the message says which steps), and a
+value with a double quote is refused (a Cucumber step cannot hold one). The web app offers the built-in styles (and
+the actor); a style file is used from the command line, so the server never reads a file named in a request.
+Live mode also saves each recording as `live-session/plan.json`, so a recording can be exported in any style too.
 
 Try it with Buddy Shop, a small demo website in `examples/web-demo` with two deliberate bugs:
 
@@ -539,8 +591,16 @@ purpose: the demo shop's Cart link is named differently from its visible text, W
 python -m unittest discover -s tests -v
 ```
 
-298 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 33). Stage 14: iPhone locators
+316 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 33, Stage 14.5 added 18). Stage 14.5:
+the built-in step styles (complete, unambiguous), a style file based on a built-in one, every way a style can be
+wrong (refused with the reason, including two sentences that could match one line), the step patterns (Cucumber
+expressions and regular expressions, special characters escaped), element names, the app examples in every style
+(each feature line matching exactly one sentence), Scenario Outline columns, risky steps, secrets never written,
+test data notes, the zip through `export`, and live mode's `plan.json` (live mode run on a made-up recording). Where
+javac and the Cucumber 8.1, java-client 11.1 and TestNG jars are in `~/.m2`, the exported code is compiled and
+Cucumber's own dry run checks that every step is defined exactly once (Android and iPhone, both styles, a team style
+file, and a reworded line that the dry run catches). Stage 14: iPhone locators
 (accessibility id, predicate strings with quotes escaped, class chains, platform-only kinds), iPhone plans and their
 mistakes, reading an XCUITest screen (frames and hidden elements left out, passwords never read, best locators),
 Apple's 44 pt rule, the iPhone driver against a fake Appium XCUITest server (log in, cart, back by the navigation
@@ -603,7 +663,12 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 298 automated tests; Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
+Tested: the 316 automated tests; Stage 14.5: the exported Cucumber code compiled with the real jars and
+checked by Cucumber 8.1's dry run (above); the export from the command line (folder, zip, refusing to overwrite,
+unknown style) and in the web app's plan editor (format, style and actor, the zip downloaded). Not tested: an
+exported Cucumber scenario running on a real phone or on Perfecto (the same actions as the tested Appium exports,
+but this code has not tapped a device yet), and a real team project's own runner and Cucumber version (6 or 7).
+Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
 XCUITest server; the exported iPhone Java test compiled and run with TestNG and the real Appium Java client 11.1
 against that fake (passed: log in, cart, long press, back, swipe, secret typed from the environment); the Buddy Shop
 examples as an iPhone 15 in WebKit (13 of 13 steps, finger taps, the shop's phone layout in the screenshots) on the

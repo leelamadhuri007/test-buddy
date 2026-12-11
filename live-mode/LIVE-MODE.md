@@ -143,6 +143,20 @@ Without the prompt file, you can paste this into Agent mode:
 > screen list, `check` for each expected result, `config:testUsername` / `config:testPassword` for the test account, and always `stop` at the end.
 > Then read `log` and write the test in this project's style from the recording, and compile.
 
+### In your team's own Cucumber wording
+`code` also saves the recording as a Test Buddy plan, `live-session/plan.json` (the password stays out: it becomes
+`env:TEST_PASSWORD`). Test Buddy's Cucumber export writes that plan in any step style: a built-in one, or a style
+file with your team's sentences, title, tags and package (see "Cucumber, in your team's wording" in
+`engine/README.md`). Keep a team's style file on the computer you use for that project, not in this repository.
+
+```powershell
+python -m testbuddy export live-session/plan.json --to cucumber-java --style actor --actor customer
+```
+
+```powershell
+python -m testbuddy export live-session/plan.json --to cucumber-java --style C:\path\to\my-team-style.json
+```
+
 ## Use it in another project (for example a Cucumber project at work)
 1. Get approval first. Letting an AI drive a company app on the company's Perfecto account is a bigger step than
    letting it write code.

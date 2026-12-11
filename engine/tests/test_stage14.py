@@ -346,7 +346,7 @@ def _java_classpath() -> str:
 class ExportTests(unittest.TestCase):
     def test_formats_for_ios(self):
         from testbuddy.export import export_plan, formats_for
-        self.assertEqual([f["id"] for f in formats_for("ios")], ["appium-java-ios", "appium-python-ios"])
+        self.assertEqual([f["id"] for f in formats_for("ios")], ["appium-java-ios", "appium-python-ios", "cucumber-java-ios"])
         with self.assertRaisesRegex(Exception, "for android plans"):
             export_plan(ios_plan(LOGIN), "appium-java")
 

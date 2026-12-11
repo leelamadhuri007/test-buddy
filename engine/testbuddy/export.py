@@ -34,6 +34,10 @@ FORMATS = {
     "maestro": {"label": "Maestro flow (YAML)", "platform": "android", "ext": "yaml"},
     "appium-java-ios": {"label": "Appium iPhone (Java, TestNG)", "platform": "ios", "ext": "java"},
     "appium-python-ios": {"label": "Appium iPhone (Python)", "platform": "ios", "ext": "py"},
+    "cucumber-java": {"label": "Cucumber feature + Java steps (zip)", "platform": "android", "ext": "zip",
+                      "styles": True},
+    "cucumber-java-ios": {"label": "Cucumber feature + Java steps, iPhone (zip)", "platform": "ios", "ext": "zip",
+                          "styles": True},
 }
 
 _ENV = re.compile(r"\{\{\s*env:([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
@@ -47,9 +51,12 @@ def formats_for(platform: str) -> list[dict]:
     return [{"id": k, **v} for k, v in FORMATS.items() if v["platform"] == platform]
 
 
-def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
+def export_plan(plan, fmt: str, base_dir=None, style: str = "plain", actor: str = "",
+                _notes: list[str] | None = None) -> tuple[str, str | bytes]:
     """(file name, code). Raises ExportError when the format does not fit the plan. The plan may be a Plan or the
-    plan's JSON; JSON with test data or made-up values is written with its first row and values chosen now."""
+    plan's JSON; JSON with test data or made-up values is written with its first row and values chosen now.
+    The Cucumber formats give a zip (bytes) of several files, in the step style named (a built-in one or a style
+    file; see cucumber.py)."""
     if isinstance(plan, dict):
         from .plan import PlanError, plans_from_dict
         from .testdata import uses_test_data
@@ -57,11 +64,9 @@ def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
             plans = plans_from_dict(plan, base_dir)
         except PlanError as e:
             raise ExportError(str(e)) from None
-        name, code = export_plan(plans[0], fmt)
         if not uses_test_data(plan):
-            return name, code
+            return export_plan(plans[0], fmt, style=style, actor=actor)
         td = plans[0].extra.get("test_data") or {}
-        mark = "//" if name.endswith(".java") else "#"
         lines = []
         if td.get("of"):
             lines.append(f"Test data: this file uses row 1 of {td['of']} of the plan's test data "
@@ -70,10 +75,15 @@ def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
             lines.append("Made-up values were chosen when this file was written: "
                          + ", ".join(f"{k} = {v}" for k, v in td["made_up"].items())
                          + ". Export again for new ones.")
+        if FORMATS.get(fmt, {}).get("styles"):
+            return export_plan(plans[0], fmt, style=style, actor=actor, _notes=lines)
+        name, code = export_plan(plans[0], fmt)
+        mark = "//" if name.endswith(".java") else "#"
         return name, "".join(f"{mark} {line}\n" for line in lines) + code
     from .testdata import uses_test_data
     if plan.source and uses_test_data(plan.source) and "test_data" not in plan.extra:
-        return export_plan(plan.source, fmt, base_dir=plan.source_dir or base_dir)     # fill the data in first
+        return export_plan(plan.source, fmt, base_dir=plan.source_dir or base_dir,      # fill the data in first
+                           style=style, actor=actor)
     info = FORMATS.get(fmt)
     if not info:
         raise ExportError(f"Unknown format '{fmt}'. Use one of: {', '.join(FORMATS)}.")
@@ -89,10 +99,22 @@ def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
         if not rest.steps:
             raise ExportError("This plan has only accessibility, speed or load checks. They run only in Test "
                               "Buddy and are not exported.")
+        skipped = ("Not exported (they run only in Test Buddy): "
+                   + "; ".join(f"step {i} ({s.summary()})" for i, s in quality))
+        if info.get("styles"):
+            return export_plan(rest, fmt, style=style, actor=actor, _notes=(_notes or []) + [skipped])
         name, code = export_plan(rest, fmt)
         mark = "//" if name.endswith(".java") else "#"
         return name, (f"{mark} Not exported (they run only in Test Buddy): "
                       + "; ".join(f"step {i} ({s.summary()})" for i, s in quality) + "\n" + code)
+    if info.get("styles"):
+        from .cucumber import StyleError, export_cucumber, load_style, zip_files
+        from .locators import LocatorError
+        try:
+            folder, files = export_cucumber(plan, load_style(style, actor=actor), _notes)
+        except (StyleError, LocatorError) as e:
+            raise ExportError(str(e)) from None
+        return folder + ".zip", zip_files(folder, files)
     words = re.findall(r"[A-Za-z0-9]+", plan.name) or ["plan"]
     if fmt == "maestro":
         from .maestro import MaestroError, plan_to_flow

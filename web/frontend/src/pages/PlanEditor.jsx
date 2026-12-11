@@ -75,23 +75,45 @@ function clean(plan) {
   }
 }
 
-// Download the saved plan as code (Playwright, Selenium, Appium or a Python API test).
+// Download the saved plan as code (Playwright, Selenium, Appium, Cucumber or a Python API test).
 function ExportBox({ id, platform }) {
   const [formats, setFormats] = useState([])
   const [fmt, setFmt] = useState('')
+  const [styles, setStyles] = useState([])
+  const [style, setStyle] = useState('plain')
+  const [actor, setActor] = useState('')
   useEffect(() => {
     api.get(`/api/export-formats?platform=${platform || 'android'}`)
       .then((f) => { setFormats(f); setFmt(f[0]?.id || '') }).catch(() => setFormats([]))
   }, [platform])
+  useEffect(() => { api.get('/api/cucumber-styles').then(setStyles).catch(() => setStyles([])) }, [])
   if (!formats.length) return null
+  const cucumber = formats.find((f) => f.id === fmt)?.styles
+  const chosen = styles.find((s) => s.id === style)
+  const query = new URLSearchParams({ to: fmt, ...(cucumber ? { style, actor } : {}) })
   return (
     <div className="card mb-4 flex flex-wrap items-center gap-3 text-sm">
       <span className="font-semibold">Export as code</span>
       <select className="input w-auto" aria-label="Code format" value={fmt} onChange={(e) => setFmt(e.target.value)}>
         {formats.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
       </select>
-      <a className="btn-ghost" href={`/api/plans/${id}/export?to=${fmt}`} download>Download</a>
-      <span className="muted">The last saved version. Secrets stay in environment variables; risky steps only run with TB_APPROVE_RISKY=yes.</span>
+      {cucumber && (
+        <>
+          <select className="input w-auto" aria-label="Step style" value={style} onChange={(e) => setStyle(e.target.value)}>
+            {styles.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
+          {chosen?.actor !== '' && chosen && (
+            <input className="input w-40" aria-label="Who does the steps" placeholder={chosen.actor}
+                   maxLength={40} value={actor} onChange={(e) => setActor(e.target.value)} />
+          )}
+        </>
+      )}
+      <a className="btn-ghost" href={`/api/plans/${id}/export?${query}`} download>Download</a>
+      <span className="muted">
+        {cucumber
+          ? 'A zip: the feature file, the Java steps that run it, and HOW-TO-RUN.md. Your team\'s own wording: a style file, with testbuddy export --style.'
+          : 'The last saved version. Secrets stay in environment variables; risky steps only run with TB_APPROVE_RISKY=yes.'}
+      </span>
     </div>
   )
 }
