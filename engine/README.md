@@ -643,10 +643,13 @@ Stage 13 not tested: a real Microsoft Teams channel (only a fake webhook: the ca
 Card format, but how Teams draws it was not seen), a real GitLab or Jenkins server (the files were checked, not
 run there), the MCP server inside a real assistant such as Claude Code or Claude Desktop (only a test client
 speaking the protocol), analytics on months of real runs (only made-up runs and a few real ones).
-Stage 14 not tested: **a real iPhone and a real iPhone simulator** (no Mac here: the GitHub job
-`.github/workflows/ios.yml` runs the two iPhone examples on GitHub's macOS machines, but it has not run yet; its
-first run will be on the pull request, and the example plans' locators come from Sauce Labs' own UI tests, not
-from looking at the app), WebDriverAgent signing for a real iPhone, a device cloud, **Safari itself** (WebKit with
+Stage 14 on a **real iPhone simulator**: the GitHub job `.github/workflows/ios.yml` ran both iPhone examples on
+GitHub's Intel Mac (macos-26-intel, Xcode 26.6, iPhone 17 Pro with iOS 26.5, the Sauce Labs My Demo App 2.3.0)
+through Appium's XCUITest driver: 10 of 10 and 8 of 8 steps passed (tabs, the empty cart, scrolling both ways, the
+menu, a product page, its price, adding to the cart). Its first runs found three things, all fixed: a simulator app
+is a folder (.app), the first start builds WebDriverAgent for over 10 minutes on that Mac (now TB_IOS_START_TIMEOUT,
+with a plain message instead of a crash), and GitHub's Apple-chip Macs often had no free machine.
+Stage 14 not tested: **a real iPhone**, WebDriverAgent signing for a real iPhone, a device cloud, **Safari itself** (WebKit with
 an iPhone's size is an emulation on Windows, not Safari on iOS), the exported appium-python-ios file (the Appium
 Python client is not installed here), the iPhone recorder and explorer on a real device (only on the fake), **real Perfecto** (no access here: the
 first real run should be a short plan on the work laptop, after company approval).
