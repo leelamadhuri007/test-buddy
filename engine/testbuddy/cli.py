@@ -15,7 +15,9 @@
     python -m testbuddy export plan.json --to playwright-python [--out test_plan.py]
                                                     the plan as code (see export.py for the formats)
     python -m testbuddy notify runs/<run folder> --slack --jira     send an earlier run, after looking at it
-    python -m testbuddy notify --status             is Slack / Jira set up? (never shows keys)
+    python -m testbuddy notify --status             is Slack / Teams / Jira set up? (never shows keys)
+    python -m testbuddy stats runs --days 30        pass rate, flaky tests and why tests fail
+    python -m testbuddy mcp --root .                serve plans and runs to AI assistants (MCP, stdio)
     python -m testbuddy ai status                   which AI provider is set up (optional; never shows keys)
     python -m testbuddy ai prompt "..." --url ...   text to paste into GitHub Copilot Chat (nothing is sent)
     python -m testbuddy ai plan "..." --url ... --answer-file answer.txt --out plan.json   check the chat's answer
@@ -71,6 +73,12 @@ def _notify_after(a, entries) -> None:
             print("Slack: summary sent.")
         except notify.NotifyError as e:
             print(f"Slack: not sent. {e}")
+    if getattr(a, "teams", False) and results:
+        try:
+            notify.send_teams(notify.teams_card(results, a.title))
+            print("Teams: summary sent.")
+        except notify.NotifyError as e:
+            print(f"Teams: not sent. {e}")
     if a.jira:
         for r in results:
             if not notify.should_file(r):
@@ -191,15 +199,15 @@ def cmd_notify(a) -> int:
     from . import notify
     if a.status:
         st = notify.status()
-        for name in ("slack", "jira"):
+        for name in ("slack", "teams", "jira"):
             s = st[name]
             print(f"{name.title()}: " + ("set up" if s["configured"] else f"not set up (missing {', '.join(s['missing'])})"))
         if st["jira"]["configured"]:
             j = st["jira"]
             print(f"  Jira site {j['site']}, project {j['project']}, issue type {j['issue_type']}, login with {j['login']}")
         return 0
-    if not a.folder or not (a.slack or a.jira):
-        print("Give a run folder and --slack and/or --jira, or --status.")
+    if not a.folder or not (a.slack or a.teams or a.jira):
+        print("Give a run folder and --slack, --teams and/or --jira, or --status.")
         return 3
     code = 0
     try:
@@ -214,6 +222,14 @@ def cmd_notify(a) -> int:
             print("Slack: sent.")
         except notify.NotifyError as e:
             print(f"Slack: not sent. {e}")
+            code = 1
+    if a.teams:
+        try:
+            notify.send_teams(notify.teams_card([run], a.title))
+            notify.save_record(run, "teams", {"sent": True})
+            print("Teams: sent.")
+        except notify.NotifyError as e:
+            print(f"Teams: not sent. {e}")
             code = 1
     if a.jira:
         try:
@@ -554,6 +570,29 @@ def cmd_scan(a) -> int:
     return 0 if result.status == PASSED else 1
 
 
+def cmd_stats(a) -> int:
+    """Pass rate, flaky tests and why tests fail, from the run folders on this computer."""
+    import json as _json
+    from . import analytics
+    if not Path(a.folder).is_dir():
+        print(f"No folder {a.folder}. Give the folder that holds your run folders (default: runs).")
+        return 3
+    s = analytics.summarize(analytics.records_from_folder(a.folder), days=a.days)
+    print(_json.dumps(s, indent=2) if a.json else analytics.text_report(s))
+    return 0
+
+
+def cmd_mcp(a) -> int:
+    """Serve Test Buddy to AI assistants over MCP (stdio). Only JSON goes to standard output."""
+    from .mcp_server import Server, serve
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8")
+    server = Server(a.root, a.out, appium=a.appium, udid=a.udid)
+    print(f"Test Buddy MCP server: plans under {server.root}, runs in {server.out}", file=sys.stderr)
+    serve(server)
+    return 0
+
+
 def cmd_devices(a) -> int:
     from .devices import NONE_CONNECTED, list_devices
     if not shutil.which("adb"):
@@ -616,8 +655,9 @@ def main(argv=None) -> int:
     r.add_argument("--junit", default="", help="write JUnit XML results here (for CI)")
     r.add_argument("--summary", default="", help="write a Markdown summary here")
     r.add_argument("--slack", action="store_true", help="send a summary to Slack afterwards (TB_SLACK_WEBHOOK)")
+    r.add_argument("--teams", action="store_true", help="send a summary to Microsoft Teams afterwards (TB_TEAMS_WEBHOOK)")
     r.add_argument("--jira", action="store_true", help="file a Jira issue for each likely app bug or crash (TB_JIRA_*)")
-    r.add_argument("--title", default="", help="title of the Slack message, e.g. Nightly tests")
+    r.add_argument("--title", default="", help="title of the Slack / Teams message, e.g. Nightly tests")
     r.add_argument("--appium", default="http://127.0.0.1:4723")
     r.add_argument("--udid", default="")
     r.add_argument("--app", default="", help="app file (.apk) to install; default: the plan's app.path")
@@ -641,9 +681,10 @@ def main(argv=None) -> int:
     c.add_argument("--seed", default=None)
     d = sub.add_parser("doctor", help="check this computer is ready")
     d.add_argument("--appium", default="http://127.0.0.1:4723")
-    n = sub.add_parser("notify", help="send an earlier run to Slack or Jira")
+    n = sub.add_parser("notify", help="send an earlier run to Slack, Teams or Jira")
     n.add_argument("folder", nargs="?", default="")
     n.add_argument("--slack", action="store_true")
+    n.add_argument("--teams", action="store_true")
     n.add_argument("--jira", action="store_true")
     n.add_argument("--status", action="store_true", help="show whether Slack and Jira are set up")
     n.add_argument("--title", default="")
@@ -678,6 +719,15 @@ def main(argv=None) -> int:
     sc.add_argument("--appium", default="http://127.0.0.1:4723")
     sc.add_argument("--udid", default="")
     sc.add_argument("--out", default="runs")
+    st = sub.add_parser("stats", help="pass rate, flaky tests and why tests fail, from earlier runs")
+    st.add_argument("folder", nargs="?", default="runs", help="the folder with run folders (default: runs)")
+    st.add_argument("--days", type=int, default=30, choices=range(1, 366), metavar="1-365")
+    st.add_argument("--json", action="store_true", help="the numbers as JSON")
+    m = sub.add_parser("mcp", help="serve Test Buddy to AI assistants (Model Context Protocol over stdio)")
+    m.add_argument("--root", default=".", help="the project folder: plans are read only inside it (default: here)")
+    m.add_argument("--out", default="runs", help="where run folders go, inside --root (default: runs)")
+    m.add_argument("--appium", default="http://127.0.0.1:4723")
+    m.add_argument("--udid", default="")
     sub.add_parser("devices", help="list connected Android emulators and phones, and what to fix")
     x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium or Python API test)")
     x.add_argument("plan")
@@ -691,4 +741,4 @@ def main(argv=None) -> int:
     load_env()
     a = p.parse_args(argv)
     return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site, "export": cmd_export, "devices": cmd_devices, "import": cmd_import,
-            "notify": cmd_notify, "ai": cmd_ai, "scan": cmd_scan}[a.cmd](a)
+            "notify": cmd_notify, "ai": cmd_ai, "scan": cmd_scan, "stats": cmd_stats, "mcp": cmd_mcp}[a.cmd](a)

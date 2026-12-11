@@ -218,6 +218,29 @@ class Database:
         d["test_data"] = json.loads(d["test_data"]) if d.get("test_data") else None
         return d
 
+    def analytics_records(self, project_id: int | None, since: str, limit: int = 5000) -> list[dict]:
+        """Finished runs since a time, as run records for testbuddy.analytics (one key per plan and data row)."""
+        rows = self._exec("""SELECT r.id, r.plan_id, r.plan_name, r.status, r.started, r.created, r.seconds, r.steps,
+                             r.diagnosis, r.test_data, p.updated AS plan_updated FROM runs r
+                             LEFT JOIN plans p ON p.id = r.plan_id
+                             WHERE (? IS NULL OR r.project_id = ?) AND r.created >= ?
+                             AND r.status IN ('PASSED','FAILED','BLOCKED','ERROR') ORDER BY r.id DESC LIMIT ?""",
+                          (project_id, project_id, since, limit))
+        out = []
+        for r in rows:
+            steps = json.loads(r["steps"] or "[]")
+            failed = next((s for s in steps if s.get("status") == "FAILED"), None)
+            row = (json.loads(r["test_data"]) if r["test_data"] else {}).get("row")
+            key = f"plan {r['plan_id']}" if r["plan_id"] is not None else f"name {r['plan_name']}"
+            out.append({"id": r["id"], "plan_id": r["plan_id"], "key": key + (f" row {row}" if row else ""),
+                        "name": r["plan_name"] + (f" (data row {row})" if row else ""), "status": r["status"],
+                        "started": r["started"] or r["created"], "seconds": r["seconds"],
+                        "failed_step": failed.get("number") if failed else None,
+                        "failed_summary": failed.get("summary") if failed else "",
+                        "category": (json.loads(r["diagnosis"]) if r["diagnosis"] else {}).get("category", ""),
+                        "changed": r["plan_updated"] or ""})
+        return out[::-1]
+
     def get_run(self, run_id: int) -> dict | None:
         rows = self._exec("SELECT * FROM runs WHERE id=?", (run_id,))
         return self._run_dict(rows[0]) if rows else None

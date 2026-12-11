@@ -534,6 +534,18 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                 "by_status": {s: sum(1 for r in done if r["status"] == s) for s in ("PASSED", "FAILED", "BLOCKED",
                                                                                     "ERROR")}}
 
+    @app.get("/api/analytics")
+    def analytics_route(days: int = 30):
+        from datetime import date, timedelta
+        from testbuddy import analytics
+        days = max(1, min(int(days), 365))
+        since = (date.today() - timedelta(days=days + 90)).isoformat()    # older runs: flakiness since the last edit
+        s = analytics.summarize(db.analytics_records(current_project(db), since), days=days)
+        for row in s["tests"] + s["flaky"] + s["slowest"]:
+            key = row["key"]
+            row["plan_id"] = int(key.split()[1]) if key.startswith("plan ") else None
+        return s
+
     # ---------------------------------------------------------------- plans
 
     def _plan_or_404(plan_id: int) -> dict:
@@ -724,6 +736,27 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         notify.save_record(run, "slack", record)
         audit(db, "share.slack", f"run {run_id}")
         return record
+
+    @app.post("/api/runs/{run_id}/teams")
+    def run_to_teams(run_id: int):
+        run = _finished_run(run_id)
+        try:
+            notify.send_teams(notify.teams_card([run]))
+        except notify.NotifyError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        record = {"sent": now_text()}
+        notify.save_record(run, "teams", record)
+        audit(db, "share.teams", f"run {run_id}")
+        return record
+
+    @app.post("/api/integrations/teams/test")
+    def teams_test():
+        try:
+            notify.send_teams(notify.teams_card([], text="👋 Test Buddy is connected. Results you choose to share "
+                                                         "will appear here."))
+        except notify.NotifyError as e:
+            raise HTTPException(422, {"errors": [str(e)]}) from None
+        return {"ok": True}
 
     @app.post("/api/integrations/slack/test")
     def slack_test():

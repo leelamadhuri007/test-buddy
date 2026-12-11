@@ -1,0 +1,54 @@
+// Copy this file as Jenkinsfile into YOUR project and create a Pipeline job (or a Multibranch Pipeline) that reads
+// it. It runs your Test Buddy plans (here: test-plans/) on every build and every night, publishes the JUnit results
+// and keeps the reports.
+//
+// Needs: the Docker Pipeline plugin and Docker on the agent (or remove the docker block and install Python 3.12 on
+// the agent yourself), and the JUnit plugin.
+// Secrets: add them under Manage Jenkins > Credentials as "Secret text" with the ids used below. Jenkins hides them
+// in the log; plans read them with env:NAME (screens) or {{env:NAME}} (APIs), and they are never written to reports.
+//
+// Websites and APIs run as they are. Android tests need a device: use an agent with an emulator or a phone
+// connected, and Appium running.
+pipeline {
+    agent {
+        docker {
+            image 'python:3.12'
+            args '-u root'            // Playwright installs the browser's system libraries
+        }
+    }
+    triggers { cron('H 2 * * *') }      // every night, around 02:00
+    options { timeout(time: 30, unit: 'MINUTES') }
+    environment {
+        TB_WEB_PASSWORD = credentials('tb-web-password')
+        // Only needed if you add --slack, --teams or --jira below:
+        // TB_SLACK_WEBHOOK = credentials('tb-slack-webhook')
+        // TB_TEAMS_WEBHOOK = credentials('tb-teams-webhook')
+    }
+    stages {
+        stage('Install Test Buddy') {
+            steps {
+                sh 'pip install "testbuddy[visual,web] @ git+https://github.com/leelamadhuri007/test-buddy.git#subdirectory=engine"'
+                sh 'python -m playwright install --with-deps chromium'
+            }
+        }
+        stage('Run the plans') {
+            steps {
+                // --server: run the same plans against your staging server. Exit code 1 means a test failed: the
+                // build is marked unstable (not broken) so the results are still published.
+                sh '''
+                    set +e
+                    python -m testbuddy run test-plans/ --server https://staging.example.com \
+                        --junit results/junit.xml --summary results/summary.md --title "Test Buddy on ${BRANCH_NAME:-build $BUILD_NUMBER}"
+                    code=$?
+                    if [ $code -gt 1 ]; then exit $code; fi
+                '''
+            }
+        }
+    }
+    post {
+        always {
+            junit allowEmptyResults: true, testResults: 'results/junit.xml'
+            archiveArtifacts artifacts: 'runs/**, results/**', allowEmptyArchive: true
+        }
+    }
+}

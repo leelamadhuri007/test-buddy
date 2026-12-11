@@ -1,0 +1,37 @@
+# Copy this file to .gitlab-ci.yml in YOUR project (or include it) to run your Test Buddy plans on every merge
+# request, on a schedule and by hand. Put your plans in a folder (here: test-plans/).
+#
+# Secrets: add them under Settings > CI/CD > Variables, marked "Masked" (and "Protected" if only protected branches
+# may use them). GitLab gives them to the job as environment variables; plans read them with env:NAME (screens) or
+# {{env:NAME}} (APIs), and they are never written to reports.
+# Nightly runs: Build > Pipeline schedules > New schedule (e.g. 0 2 * * *).
+#
+# Websites and APIs run as they are. Android tests need a device: use your own runner with an emulator or a phone
+# connected, and Appium running.
+
+stages: [test]
+
+test-buddy:
+  stage: test
+  image: python:3.12
+  timeout: 30m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  cache:
+    paths: [.cache/pip]
+  script:
+    - pip install "testbuddy[visual,web] @ git+https://github.com/leelamadhuri007/test-buddy.git#subdirectory=engine"
+    - python -m playwright install --with-deps chromium
+    # --server: run the same plans against your staging server.
+    # Add --slack, --teams and/or --jira if you set TB_SLACK_WEBHOOK, TB_TEAMS_WEBHOOK or the TB_JIRA_ variables.
+    - python -m testbuddy run test-plans/ --server https://staging.example.com --junit results/junit.xml --summary results/summary.md --title "Test Buddy on $CI_COMMIT_REF_NAME"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [runs/, results/]
+    reports:
+      junit: results/junit.xml      # failed tests appear on the merge request and the pipeline's Tests tab
