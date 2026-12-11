@@ -1,0 +1,106 @@
+# The Buddy Shop demo API described as OpenAPI 3, for trying `python -m testbuddy import`.
+# Made up: no real accounts or payments. Run the demo with `python -m testbuddy demo-site`.
+openapi: 3.0.3
+info:
+  title: Buddy Shop API
+  version: "1.0"
+servers:
+  - url: http://127.0.0.1:8765/demo-shop/api
+tags:
+  - name: products
+  - name: cart
+paths:
+  /products:
+    get:
+      tags: [products]
+      summary: List the products
+      responses:
+        "200":
+          description: All products
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [products]
+                properties:
+                  products:
+                    type: array
+                    items: {$ref: "#/components/schemas/Product"}
+  /products/{productId}:
+    get:
+      tags: [products]
+      summary: One product
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: {type: integer, example: 2}
+      responses:
+        "200":
+          description: The product
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Product"
+                  - type: object
+                    properties:
+                      in_stock: {type: boolean}
+        "404":
+          description: No such product
+  /cart:
+    get:
+      tags: [cart]
+      summary: Show the cart
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: The cart
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Cart"}
+    post:
+      tags: [cart]
+      summary: Add to the cart
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id]
+              properties:
+                product_id: {type: integer, example: 1}
+                quantity: {type: integer, example: 1}
+      responses:
+        "201":
+          description: The cart after adding
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Cart"}
+    delete:
+      tags: [cart]
+      summary: Empty the cart
+      security: [{bearerAuth: []}]
+      responses:
+        "204":
+          description: Emptied
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  schemas:
+    Product:
+      type: object
+      required: [id, name, price]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        price: {type: number}
+    Cart:
+      type: object
+      required: [items, count, total]
+      properties:
+        items: {type: array, items: {type: object}}
+        count: {type: integer}
+        total: {type: number}

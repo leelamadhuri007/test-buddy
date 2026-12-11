@@ -1,0 +1,68 @@
+{
+  "info": {
+    "name": "Buddy Shop",
+    "description": "The Buddy Shop demo API as a Postman collection, for trying `python -m testbuddy import`. Made up: no real accounts or payments.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {"key": "baseUrl", "value": "http://127.0.0.1:8765/demo-shop/api"},
+    {"key": "email", "value": "demo@example.com"},
+    {"key": "password", "value": ""},
+    {"key": "qty", "value": "1"}
+  ],
+  "item": [
+    {
+      "name": "Shopping",
+      "item": [
+        {
+          "name": "Log in",
+          "request": {
+            "method": "POST",
+            "header": [{"key": "Content-Type", "value": "application/json"}],
+            "body": {"mode": "raw", "raw": "{\"email\": \"{{email}}\", \"password\": \"{{password}}\"}", "options": {"raw": {"language": "json"}}},
+            "url": {"raw": "{{baseUrl}}/login", "host": ["{{baseUrl}}"], "path": ["login"]}
+          },
+          "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+            "pm.test(\"Logged in\", function () {",
+            "    pm.response.to.have.status(200);",
+            "});",
+            "var jsonData = pm.response.json();",
+            "pm.environment.set(\"token\", jsonData.token);",
+            "pm.expect(jsonData.user.email).to.eql(\"demo@example.com\");"
+          ]}}]
+        },
+        {
+          "name": "List products",
+          "request": {"method": "GET", "url": "{{baseUrl}}/products"},
+          "event": [{"listen": "test", "script": {"exec": [
+            "pm.test(\"The first is the backpack\", function () {",
+            "    pm.expect(pm.response.json().products[0].name).to.eql(\"Trail Backpack\");",
+            "    pm.expect(pm.response.responseTime).to.be.below(2000);",
+            "});"
+          ]}}]
+        },
+        {
+          "name": "Add the backpack",
+          "request": {
+            "method": "POST",
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}", "type": "string"}]},
+            "body": {"mode": "raw", "raw": "{\"product_id\": 1, \"quantity\": {{qty}}}"},
+            "url": "{{baseUrl}}/cart"
+          },
+          "event": [{"listen": "test", "script": {"exec": [
+            "pm.response.to.have.status(201);",
+            "pm.expect(pm.response.json().total).to.eql(49.99);",
+            "pm.expect(pm.response.json().items.length).to.eql(1);",
+            "console.log(pm.response.text());"
+          ]}}]
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "item": [
+        {"name": "Stock", "request": {"method": "GET", "url": "{{baseUrl}}/stock?item={{$randomWord}}"}}
+      ]
+    }
+  ]
+}

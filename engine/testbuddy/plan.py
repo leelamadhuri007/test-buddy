@@ -146,6 +146,8 @@ class Plan:
     platform: str = "android"
     url: str = ""                                   # websites: the start page; APIs: the base address
     headers: dict = field(default_factory=dict)     # APIs: headers sent with every request
+    source: dict = field(default_factory=dict, repr=False)   # the JSON it came from (test data is filled from it)
+    source_dir: str = ""                            # the plan file's folder (for a data file next to it)
 
 
 def plan_from_dict(data: dict) -> Plan:
@@ -201,7 +203,7 @@ def plan_from_dict(data: dict) -> Plan:
             problems.append(f"step {i} ({action}): only for API tests.")
         if action in NEEDS_TARGET and not step.target:
             problems.append(f"step {i} ({action}): 'target' is missing.")
-        if action in (NEEDS_TARGET - {"scroll_to"} | {"swipe", "pinch"}) and step.target:
+        if action in (NEEDS_TARGET - {"scroll_to"} | {"swipe", "pinch"}) and step.target and "{{" not in step.target:
             try:
                 parse_locator(step.target)
             except LocatorError as e:
@@ -230,7 +232,7 @@ def plan_from_dict(data: dict) -> Plan:
     return Plan(name=name, steps=steps, app_package=str(app.get("package", "") or ""),
                 app_path=str(app.get("path", "") or ""), instruction=str(data.get("instruction", "") or ""),
                 extra={k: v for k, v in data.items() if k not in ("name", "app", "steps", "instruction", "platform")},
-                platform=platform, url=url, headers=dict(app_headers))
+                platform=platform, url=url, headers=dict(app_headers), source=data)
 
 
 def _check_gesture(i: int, step: Step, platform: str, problems: list[str]) -> None:
@@ -291,11 +293,32 @@ def _check_api_step(i: int, step: Step, problems: list[str]) -> None:
             problems.append(f"step {i} (wait): 'value' must be a number of seconds from 0 to {MAX_WAIT_SECONDS}.")
 
 
-def load_plan(path: str | Path) -> Plan:
+def read_plan_json(path: str | Path) -> dict:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raise PlanError(f"Plan file not found: {path}") from None
     except json.JSONDecodeError as e:
         raise PlanError(f"The plan is not valid JSON (line {e.lineno}, column {e.colno}): {e.msg}") from None
-    return plan_from_dict(data)
+
+
+def load_plan(path: str | Path) -> Plan:
+    """The plan as written (test data placeholders not filled in: use load_plans to run it)."""
+    plan = plan_from_dict(read_plan_json(path))
+    plan.source_dir = str(Path(path).parent)
+    return plan
+
+
+def plans_from_dict(data: dict, base_dir: str | Path | None = None, seed=None) -> list[Plan]:
+    """The plans to run: one per test data row (or just one), placeholders filled in (see testdata.py)."""
+    from .testdata import DataError, expand
+    plan_from_dict(data)                                     # the plan's own problems first
+    try:
+        filled = expand(data, base_dir, seed)
+    except DataError as e:
+        raise PlanError(str(e)) from None
+    return [plan_from_dict(d) for d in filled]
+
+
+def load_plans(path: str | Path, seed=None) -> list[Plan]:
+    return plans_from_dict(read_plan_json(path), Path(path).parent, seed)

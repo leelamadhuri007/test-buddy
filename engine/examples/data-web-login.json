@@ -1,0 +1,18 @@
+{
+  "name": "Website: who can log in",
+  "platform": "web",
+  "instruction": "The right email and password log in; a made-up email or a made-up password is refused. Each row is its own test.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/"},
+  "data": [
+    {"email": "demo@example.com", "password": "env:TB_WEB_PASSWORD", "shown": "id=welcome", "message": "Hi, demo"},
+    {"email": "{{fake:email}}", "password": "env:TB_WEB_PASSWORD", "shown": "id=login-error", "message": "Wrong email or password"},
+    {"email": "demo@example.com", "password": "{{fake:password}}", "shown": "id=login-error", "message": "Wrong email or password"}
+  ],
+  "steps": [
+    {"action": "tap", "target": "id=login-link", "description": "Open Log in"},
+    {"action": "type", "target": "id=email", "value": "{{email}}", "description": "Enter the email {{email}}"},
+    {"action": "type", "target": "id=password", "value": "{{password}}", "description": "Enter the password"},
+    {"action": "tap", "target": "id=login-button", "description": "Tap Log in"},
+    {"action": "check", "target": "{{shown}}", "value": "{{message}}", "description": "The shop says: {{message}}"}
+  ]
+}

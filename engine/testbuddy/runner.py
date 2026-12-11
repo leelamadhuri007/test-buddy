@@ -60,6 +60,7 @@ class RunResult:
     folder: str = ""
     app_package: str = ""
     diagnosis: dict = field(default_factory=dict)   # filled for failed / error runs (see diagnose.py)
+    test_data: dict = field(default_factory=dict)   # the data row and made-up values used (see testdata.py)
 
     def counts(self) -> dict:
         out = {s: 0 for s in (PASSED, FAILED, BLOCKED, SKIPPED)}
@@ -224,7 +225,8 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
             folder = Path(out_root) / f"{now:%Y%m%d-%H%M%S}-{safe_name}-{extra}"
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     result = RunResult(name=plan.name, instruction=plan.instruction, status=PASSED,
-                       started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package)
+                       started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package,
+                       test_data=dict(plan.extra.get("test_data") or {}))
     result.steps = [StepResult(number=i, action=s.action, target=s.target, value=shown_value(s), summary=s.summary())
                     for i, s in enumerate(plan.steps, 1)]
     screen = getattr(driver, "has_screen", True)

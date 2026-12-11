@@ -1,0 +1,18 @@
+{
+  "name": "API: cart totals for each product",
+  "platform": "api",
+  "instruction": "One test per row of data-api-prices.csv: add that product to a fresh cart and check the total. Rows 3 and 4 find the demo API's deliberate bugs (the quantity is ignored; the Broken Mug answers HTTP 500).",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/api/"},
+  "data": "data-api-prices.csv",
+  "steps": [
+    {"action": "request", "target": "POST /login", "body": {"email": "demo@example.com", "password": "{{env:TB_WEB_PASSWORD}}"}, "description": "Log in as the demo user"},
+    {"action": "check_status", "value": "200", "description": "Login works"},
+    {"action": "save", "target": "json=token", "value": "token", "description": "Keep the login token"},
+    {"action": "request", "target": "GET /products/{{product_id}}", "description": "Look up the {{name}}"},
+    {"action": "check", "target": "json=name", "value": "{{name}}", "description": "Product {{product_id}} is the {{name}}"},
+    {"action": "request", "target": "POST /cart", "headers": {"Authorization": "Bearer {{token}}"}, "body": {"product_id": "{{product_id}}", "quantity": "{{quantity}}"}, "description": "Add {{quantity}} x {{name}} to the cart"},
+    {"action": "check_status", "value": "201", "description": "It was added"},
+    {"action": "check", "target": "json=count", "value": "{{quantity}}", "description": "The cart counts {{quantity}}"},
+    {"action": "check", "target": "json=total", "value": "{{total}}", "description": "The total is {{total}}"}
+  ]
+}

@@ -106,7 +106,7 @@ class Database:
             c.executescript(SCHEMA)
             for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER"),
                                         ("plans", "project_id", "INTEGER"), ("runs", "project_id", "INTEGER"),
-                                        ("runs", "started_by", "TEXT")):
+                                        ("runs", "started_by", "TEXT"), ("runs", "test_data", "TEXT")):
                 if column not in [r[1] for r in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
             # projects arrived in version 0.7: everything made before belongs to the Default project
@@ -142,8 +142,9 @@ class Database:
         rows = self._exec("""SELECT p.id, p.name, p.updated, p.body,
                              (SELECT status FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_status,
                              (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run,
-                             (SELECT group_concat(DISTINCT status) FROM runs r WHERE r.plan_id = p.id
-                                AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')) AS outcomes,
+                             EXISTS (SELECT 1 FROM runs r WHERE r.plan_id = p.id AND r.created >= p.updated
+                                AND r.status IN ('PASSED','FAILED') GROUP BY COALESCE(json_extract(r.test_data, '$.row'), 0)
+                                HAVING COUNT(DISTINCT r.status) = 2) AS flaky,
                              p.baseline_run_id
                              FROM plans p WHERE (? IS NULL OR p.project_id = ?) ORDER BY p.updated DESC""",
                           (project_id, project_id))
@@ -154,7 +155,7 @@ class Database:
                         "app": (body.get("app") or {}).get("package", "") or (body.get("app") or {}).get("url", ""),
                         "platform": body.get("platform") or "android", "last_status": r["last_status"],
                         "last_run": r["last_run"], "baseline_run_id": r["baseline_run_id"],
-                        "flaky": set((r["outcomes"] or "").split(",")) == {"PASSED", "FAILED"}})
+                        "flaky": bool(r["flaky"])})
         return out
 
     def get_plan(self, plan_id: int) -> dict | None:
@@ -165,16 +166,18 @@ class Database:
         return {"id": r["id"], "name": r["name"], "created": r["created"], "updated": r["updated"],
                 "project_id": r["project_id"],
                 "baseline_run_id": r["baseline_run_id"], "plan": json.loads(r["body"]),
-                "flaky": self.outcomes_since_edit(plan_id) == {"PASSED", "FAILED"}}
+                "flaky": self.flaky(plan_id)}
 
     def set_baseline(self, plan_id: int, run_id: int | None) -> None:
         self._exec("UPDATE plans SET baseline_run_id=? WHERE id=?", (run_id, plan_id))
 
-    def outcomes_since_edit(self, plan_id: int) -> set[str]:
-        rows = self._exec("""SELECT DISTINCT r.status FROM runs r JOIN plans p ON p.id = r.plan_id
-                             WHERE p.id=? AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')""",
-                          (plan_id,))
-        return {r[0] for r in rows}
+    def flaky(self, plan_id: int) -> bool:
+        """Passed and failed since its last edit. With test data, per row: different rows may rightly differ."""
+        rows = self._exec("""SELECT 1 FROM runs r JOIN plans p ON p.id = r.plan_id
+                             WHERE p.id=? AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')
+                             GROUP BY COALESCE(json_extract(r.test_data, '$.row'), 0)
+                             HAVING COUNT(DISTINCT r.status) = 2""", (plan_id,))
+        return bool(rows)
 
     def create_plan(self, body: dict, project_id: int | None = None) -> int:
         t = now()
@@ -200,7 +203,7 @@ class Database:
     def update_run(self, run_id: int, **fields) -> None:
         if not fields:
             return
-        for k in ("device", "steps", "approval", "diagnosis"):
+        for k in ("device", "steps", "approval", "diagnosis", "test_data"):
             if k in fields and fields[k] is not None and not isinstance(fields[k], str):
                 fields[k] = json.dumps(fields[k])
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -212,6 +215,7 @@ class Database:
         d["steps"] = json.loads(d["steps"] or "[]")
         d["approval"] = json.loads(d["approval"]) if d["approval"] else None
         d["diagnosis"] = json.loads(d["diagnosis"]) if d.get("diagnosis") else None
+        d["test_data"] = json.loads(d["test_data"]) if d.get("test_data") else None
         return d
 
     def get_run(self, run_id: int) -> dict | None:
