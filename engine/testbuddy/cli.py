@@ -44,7 +44,7 @@ from pathlib import Path
 
 from .doctor import checks, ready
 from .drivers import driver_for
-from .plan import PlanError, Step, load_plan, load_plans
+from .plan import PlanError, Step, app_file_exists, load_plan, load_plans
 from .report import write_report
 from .runner import BLOCKED, ERROR, FAILED, PASSED, run_plan
 
@@ -128,7 +128,7 @@ def cmd_run(a) -> int:
         if a.server and plan.platform in ("web", "api"):
             plan.url = with_server(plan.url, a.server)
         app_path = a.app or plan.app_path
-        if app_path and not os.path.isfile(app_path) and not (cloud and is_repository_key(app_path)):
+        if app_path and not app_file_exists(app_path) and not (cloud and is_repository_key(app_path)):
             print(f"{path}: app file not found: {app_path}")
             entries[i] = {"file": str(path), "name": plan.name, "result": None,
                           "error": f"App file not found: {app_path}"}

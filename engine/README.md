@@ -539,8 +539,8 @@ purpose: the demo shop's Cart link is named differently from its visible text, W
 python -m unittest discover -s tests -v
 ```
 
-296 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 31). Stage 14: iPhone locators
+297 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26, Stage 12 added 30, Stage 13 added 19, Stage 14 added 32). Stage 14: iPhone locators
 (accessibility id, predicate strings with quotes escaped, class chains, platform-only kinds), iPhone plans and their
 mistakes, reading an XCUITest screen (frames and hidden elements left out, passwords never read, best locators),
 Apple's 44 pt rule, the iPhone driver against a fake Appium XCUITest server (log in, cart, back by the navigation
@@ -603,7 +603,7 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 296 automated tests; Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
+Tested: the 297 automated tests; Stage 14 (no Mac and no iPhone here): iPhone plans against a fake Appium
 XCUITest server; the exported iPhone Java test compiled and run with TestNG and the real Appium Java client 11.1
 against that fake (passed: log in, cart, long press, back, swipe, secret typed from the environment); the Buddy Shop
 examples as an iPhone 15 in WebKit (13 of 13 steps, finger taps, the shop's phone layout in the screenshots) on the

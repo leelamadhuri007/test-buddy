@@ -18,7 +18,7 @@ from testbuddy.doctor import checks, ready
 from testbuddy.cloud import CloudError, cloud_from, is_repository_key, status as cloud_status
 from testbuddy.drivers import driver_for
 from testbuddy import ai, notify
-from testbuddy.plan import Plan, PlanError, plan_from_dict
+from testbuddy.plan import Plan, PlanError, app_file_exists, plan_from_dict
 
 from . import accounts
 from .accounts import audit, can_see, current_project, me
@@ -175,7 +175,7 @@ def make_driver(plan: Plan, settings: dict):
                           grid=settings.get("selenium_grid") or "")
     cloud = cloud_from(settings)                 # None: this computer's Appium; CloudError: says what is missing
     app_path = plan.app_path or settings.get("app_path", "")
-    if app_path and not os.path.isfile(app_path) and not (cloud and is_repository_key(app_path)):
+    if app_path and not app_file_exists(app_path) and not (cloud and is_repository_key(app_path)):
         raise FileNotFoundError(f"App file not found: {app_path} (Settings > App file)")
     return driver_for(plan, appium_url=settings.get("appium_url") or "", udid=settings.get("udid", ""),
                       app_path=app_path, cloud=cloud)
@@ -533,7 +533,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                 cloud_from(merged, env={**os.environ, "TB_PERFECTO_TOKEN": os.environ.get("TB_PERFECTO_TOKEN") or "x"})
             except CloudError as e:
                 raise HTTPException(422, {"errors": [str(e)]}) from None
-        if values.get("app_path") and not os.path.isfile(values["app_path"]) and                 not (merged.get("cloud") and is_repository_key(values["app_path"])):
+        if values.get("app_path") and not app_file_exists(values["app_path"]) and                 not (merged.get("cloud") and is_repository_key(values["app_path"])):
             raise HTTPException(422, {"errors": [f"App file not found: {values['app_path']}"]})
         if "selenium_grid" in values:
             values["selenium_grid"] = values["selenium_grid"].strip()

@@ -58,6 +58,7 @@ written to results or reports (nor are tokens, passwords or saved values with su
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,6 +74,12 @@ MAX_LONG_PRESS = 10
 API_ACTIONS = {"request", "check_status", "check", "check_not_shown", "save", "check_time", "wait", "load_test"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 PLATFORMS = ("android", "ios", "web", "api")
+
+
+def app_file_exists(path: str) -> bool:
+    """An app to install is on this computer: an .apk/.ipa file, or an iPhone simulator app, which is a folder
+    ending in .app (macOS shows it as one file)."""
+    return os.path.isfile(path) or (os.path.isdir(path) and path.rstrip("/\\").lower().endswith(".app"))
 NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to", "long_press", "double_tap", "drag"}
 MAX_WAIT_SECONDS = 30
 

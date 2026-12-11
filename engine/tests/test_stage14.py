@@ -240,6 +240,33 @@ class DriverTests(unittest.TestCase):
             with self.assertRaisesRegex(DriverError, "Could not open the app on the iPhone.*Xcode"):
                 d.start()
 
+    def test_simulator_app_is_a_folder(self):
+        from testbuddy.plan import app_file_exists
+        with tempfile.TemporaryDirectory() as d:
+            app = Path(d, "My Demo App.app")                   # what Xcode builds for the simulator: a folder
+            app.mkdir()
+            other = Path(d, "not-an-app")
+            other.mkdir()
+            apk = Path(d, "shop.apk")
+            apk.write_bytes(b"x")
+            self.assertTrue(app_file_exists(str(app)))
+            self.assertTrue(app_file_exists(str(app) + "/"))
+            self.assertTrue(app_file_exists(str(apk)))
+            self.assertFalse(app_file_exists(str(other)))
+            self.assertFalse(app_file_exists(str(Path(d, "missing.app"))))
+            plan_file = Path(d, "p.json")
+            plan_file.write_text(json.dumps({"name": "iPhone test", "platform": "ios",
+                                             "app": {"bundle_id": "com.example.shop"},
+                                             "steps": LOGIN + [{"action": "check", "target": "id=title",
+                                                                "value": "Products"}]}), encoding="utf-8")
+            with FakeXCUITestServer(SHOP) as (url, phone):
+                from testbuddy.cli import main
+                code = main(["run", str(plan_file), "--appium", url, "--app", str(app), "--out", self.out.name,
+                             "--no-open"])
+            self.assertEqual(code, 0)
+            caps = next(b for m, p, b in phone.calls if p == "/session")["capabilities"]["alwaysMatch"]
+            self.assertEqual(caps["appium:app"], str(app))
+
     def test_hints(self):
         from testbuddy.drivers.ios import _hint
         self.assertIn("appium driver install xcuitest", _hint(
