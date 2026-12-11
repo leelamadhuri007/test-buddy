@@ -333,14 +333,56 @@ are listed and still ask for approval when the test runs. Keys are only read fro
 logged or stored. Token counts are recorded; a cost is shown only where the price is published (Claude), never
 guessed.
 
+## AI agents (optional)
+
+Three agents use the same provider settings as the plan writer. Each only suggests; a person decides.
+
+```powershell
+python -m testbuddy ai explore "add the Trail Backpack to the cart and check the cart shows 1" --url http://127.0.0.1:8765/demo-shop/ --out plan.json
+python -m testbuddy ai explain runs/20261211-101500-add-to-cart
+python -m testbuddy ai fix runs/20261211-101500-add-to-cart --plan plan.json
+```
+
+- **Explorer** (`ai explore`, websites with `--url`, Android apps with `--platform android --package ...`): the AI
+  sees the current screen (a screenshot and the list of elements with their locators), chooses one step, Test Buddy
+  checks and performs it, and so on until the goal is reached; then the AI names 1-3 checks, which must pass on the
+  last screen. The result is a plan to review (`--out`); it is not run again or saved anywhere else. A step on an
+  element that is not on the screen, or a real password typed into a password field, is refused and the AI is
+  told why; after 4 refused or failed steps, or `--max-steps` actions (default 20), it stops. Risky steps (pay,
+  order, delete...) ask you first; the button's visible text is part of that check and is written into the step,
+  so later runs ask too. Made-up values (`{{fake:email}}`) stay placeholders in the plan.
+- **Explainer** (`ai explain <run folder>`): the failed run's steps, the failure screen and screenshot, the request
+  and answer for APIs, and Test Buddy's own diagnosis go to the AI; it answers with a plain-language summary, the
+  likely cause, the evidence it is based on and what to do. It is labelled as written by AI and may disagree with the
+  rule-based diagnosis.
+- **Fixer** (`ai fix <run folder> --plan plan.json`): the AI first decides whether the test is out of date or the
+  app is wrong. For an app bug it proposes nothing. Otherwise it proposes the fewest changes (edit, add or remove
+  steps); you see them as before → after. A change to what a check expects, or removing a check, is flagged: it may
+  hide a real bug. Nothing is saved until you type yes; then the old plan is kept as `plan.json.bak` and the plan is
+  run again to check the fix.
+
+Rules for all three: screen text, page text and API answers are sent as data inside `<app_content>` and the AI is
+told never to follow instructions in them; password fields are never read; the AI never runs code and its answers
+are checked before anything happens. The screenshot is sent to Claude, OpenAI, Gemini and Ollama (use a model that
+can see images, e.g. `llava` for Ollama); the Copilot CLI gets the element list only. With `mock` nothing is AI:
+the explorer says it cannot explore, the explainer repeats the rule-based diagnosis, the fixer uses Test Buddy's
+own similar-element rule, all labelled MOCK. Each request's tokens are counted (and the cost, for Claude).
+
 ## Tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-190 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24). Stage 10: test data tables and CSV / JSON files (types, bad tables, secrets refused), filling every kind of
+216 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26). Stage 11, with a scripted stand-in for the AI: the explorer on a fake app (goal reached,
+secrets and made-up values kept as references, screen text sent as data and unable to close the data block, a
+password refused, steps on missing elements refused, risky steps asked and refused, final checks that must hold,
+step limit, text-only providers, the mock, AI errors) and on the demo website in a real browser (the plan it writes
+passes when run); the fixer (renamed element, flagged changes to checks, removed checks, inserted steps, one retry
+for a bad answer, app bugs get no changes, no passwords, the mock's similar-element rule, only files inside the
+run folder) including a real failed run on the demo website fixed and passing; the explainer; the screenshot sent
+in each provider's own format; an account without credit explained in plain words; `ai explain` and `ai fix` (nothing saved without yes). Stage 10: test data tables and CSV / JSON files (types, bad tables, secrets refused), filling every kind of
 placeholder (URL-encoded addresses, numbers in bodies, secret cells kept as references, made-up values: same,
 different, seeded, unknown), the data example against the demo API (4 tests, 2 deliberate bugs found, no password
 in any file) and the login example in a real browser, export with test data, OpenAPI 3 and Swagger 2 import
@@ -373,7 +415,7 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 190 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 216 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
 `--parallel 4` with 4 demo plans; the exported Playwright, Selenium (local, Edge and Grid) and API Python files
 against the demo; the Selenium Java exports run with TestNG on the local Grid (pass, and the deliberate bug found);

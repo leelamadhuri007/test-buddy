@@ -259,6 +259,8 @@ def cmd_ai(a) -> int:
         if s["note"]:
             print(f"  {s['note']}")
         return 0 if s["configured"] or not s["provider"] else 1
+    if a.what in ("explain", "fix"):
+        return _ai_failed_run(a, ai)
     if not a.request:
         print('Describe the test, for example:  testbuddy ai plan "log in and check the welcome text" --platform web --url https://...')
         return 3
@@ -266,6 +268,8 @@ def cmd_ai(a) -> int:
     if a.platform == "android" and a.app:
         app["path"] = a.app
     request = " ".join(a.request)
+    if a.what == "explore":
+        return _ai_explore(a, ai, request, app)
     if a.what == "prompt":                    # copy and paste: GitHub Copilot Chat or any AI chat; nothing is sent
         try:
             text = ai.paste_prompt(request, a.platform, app)
@@ -319,6 +323,130 @@ def cmd_ai(a) -> int:
     else:
         print("Not saved: add --out plan.json to save it. Nothing was run.")
     return 0
+
+
+def _usage_line(usage: list[dict]) -> str:
+    tokens = sum(u.get("input_tokens", 0) + u.get("output_tokens", 0) for u in usage)
+    cost = [u.get("cost_usd") for u in usage]
+    return f"AI requests: {len(usage)}, tokens: {tokens}" + (
+        f", about ${sum(cost):.4f}" if cost and None not in cost else ", cost unknown")
+
+
+def _ai_explore(a, ai, goal: str, app: dict) -> int:
+    from .ai.agents import explore
+    if a.platform == "api":
+        print("The explorer works on Android apps and websites. For APIs use: testbuddy ai plan ... --platform api")
+        return 3
+    if a.platform == "web" and not a.url.startswith(("http://", "https://")):
+        print("Give the website address with --url https://...")
+        return 3
+    if a.platform == "android" and not a.package:
+        print("Give the app package with --package (and --app for the .apk if it is not installed).")
+        return 3
+    try:
+        provider = ai.get_provider()
+    except ai.AIError as e:
+        print(e)
+        return 2
+    from .plan import Plan
+    plan = (Plan(name="Explore", steps=[], platform="web", url=a.url) if a.platform == "web"
+            else Plan(name="Explore", steps=[], app_package=a.package, app_path=app.get("path", "")))
+    driver = driver_for(plan, appium_url=a.appium, udid=a.udid, app_path=app.get("path", ""), headless=not a.headed)
+    if provider.mock:
+        print("MOCK: the mock provider is not AI and cannot explore an app; it only shows the screens work.")
+    print(f"Exploring with {provider.label} {provider.model}: {goal}")
+    shown = [0]
+
+    def progress(ex, png):
+        for e in ex.log[shown[0]:]:
+            if e.get("outcome"):
+                step = e.get("step") or {}
+                what = step.get("description") or step.get("action") or e.get("status")
+                if "checks" in step:
+                    what = "final checks: " + "; ".join(c.get("description") or c.get("target", "") for c in step["checks"])
+                print(f"  {e['turn']:>2}. {what}  ->  {e['outcome']}")
+                print(f"      AI: {e['thought']}")
+                shown[0] += 1
+    ex = explore(goal, a.platform, app, driver, provider, approve=ask_approval, max_steps=a.max_steps,
+                 on_update=progress)
+    print({"done": "Goal reached.", "stuck": "The AI could not reach the goal.", "limit": "Step limit reached.",
+           "blocked": "Stopped: a risky step was not approved.", "stopped": "Stopped.",
+           "error": "Stopped by a problem."}.get(ex.status, ex.status) + (f" {ex.message}" if ex.message else ""))
+    if ex.made_up:
+        print("Made-up values used: " + ", ".join(f"{k}={v}" for k, v in ex.made_up.items()))
+    print(_usage_line(ex.usage))
+    if not ex.steps:
+        print("No steps were recorded, so no plan was written.")
+        return 1
+    print(f"Plan '{ex.plan['name']}' ({len(ex.steps)} steps):")
+    for i, s in enumerate(ex.steps, 1):
+        print(f"  {i:>2}. {s.get('description') or s['action']}   [{s['action']} {s.get('target', '')}"
+              + (f" = {s['value']}" if s.get("value") else "") + "]")
+    if a.out:
+        Path(a.out).write_text(json.dumps(ex.plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"Saved: {Path(a.out).resolve()}  (review it, then: testbuddy run {a.out})")
+    else:
+        print("Not saved: add --out plan.json to save it.")
+    return 0 if ex.status == "done" else 1
+
+
+def _ai_failed_run(a, ai) -> int:
+    from .ai.agents import explain, load_failure, propose_fix
+    from .plan import read_plan_json
+    if not a.request:
+        print(f"Give the run folder, for example:  testbuddy ai {a.what} runs/20261210-160026-my-test --plan plan.json")
+        return 3
+    folder = Path(" ".join(a.request))
+    if a.what == "fix" and not a.plan:
+        print("Give the plan file the run used: --plan plan.json")
+        return 3
+    try:
+        plan = read_plan_json(a.plan) if a.plan else {}
+        failure = load_failure(folder, plan)
+        if a.what == "explain":
+            e = explain(failure)
+        else:
+            f = propose_fix(failure)
+    except (ai.AIError, PlanError) as e:
+        print(e)
+        return 2
+    if a.what == "explain":
+        print(("MOCK (not AI): " if e.mock else f"Written by AI ({e.provider} {e.model}); check it against the evidence.\n")
+              + f"{e.label}: {e.summary}\nWhy: {e.cause}")
+        for title, items in (("Evidence", e.evidence), ("What to do", e.next_steps)):
+            if items:
+                print(title + ":")
+                for x in items:
+                    print(f"  - {x}")
+        print(_usage_line(e.usage))
+        return 0
+    print(("MOCK (not AI): " if f.mock else f"Proposed by AI ({f.provider} {f.model}):\n") + f.explanation)
+    print(_usage_line(f.usage))
+    if not f.diff:
+        print("No change proposed" + (" (the AI thinks the app is wrong, not the test)." if f.kind == "app_bug" else "."))
+        return 1
+    for d in f.diff:
+        print(f"  Step {d['step']}: " + {"edit": f"{d['before']}  ->  {d['after']}",
+                                          "insert_before": f"add before it: {d['after']}",
+                                          "remove": f"remove: {d['before']}"}[d["change"]])
+        if d["why"]:
+            print(f"      because: {d['why']}")
+    for w in f.warnings:
+        print(f"  ! {w}")
+    out = Path(a.out or a.plan)
+    if not sys.stdin.isatty():
+        print("Nothing was saved: run this in a terminal to approve the change.")
+        return 1
+    if input(f"Save the fixed plan to {out} and run it? Type yes to approve: ").strip().lower() != "yes":
+        print("Not saved.")
+        return 1
+    if out.exists() and out.resolve() == Path(a.plan).resolve():
+        backup = out.with_name(out.name + ".bak")
+        backup.write_text(Path(a.plan).read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"The old plan is kept as {backup}")
+    out.write_text(json.dumps(f.plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Saved: {out.resolve()}. Running it again to check the fix ...")
+    return main(["run", str(out), "--appium", a.appium] + (["--udid", a.udid] if a.udid else []))
 
 
 def cmd_export(a) -> int:
@@ -481,14 +609,19 @@ def main(argv=None) -> int:
     n.add_argument("--status", action="store_true", help="show whether Slack and Jira are set up")
     n.add_argument("--title", default="")
     ai_p = sub.add_parser("ai", help="AI: provider status, or write a plan from a description")
-    ai_p.add_argument("what", choices=("status", "plan", "prompt"))
+    ai_p.add_argument("what", choices=("status", "plan", "prompt", "explore", "explain", "fix"))
     ai_p.add_argument("--answer-file", default="", help="plan: check an answer pasted from Copilot Chat (or any AI chat)")
     ai_p.add_argument("request", nargs="*", help="what to test, in words")
     ai_p.add_argument("--platform", choices=("android", "web", "api"), default="web")
     ai_p.add_argument("--url", default="", help="websites and APIs: the start address")
     ai_p.add_argument("--package", default="", help="Android: the app package")
     ai_p.add_argument("--app", default="", help="Android: the app file (.apk)")
-    ai_p.add_argument("--out", default="", help="save the plan here (it is never run by this command)")
+    ai_p.add_argument("--out", default="", help="save the plan here (plan, explore: it is never run by them)")
+    ai_p.add_argument("--plan", default="", help="explain, fix: the plan file the failed run used")
+    ai_p.add_argument("--max-steps", type=int, default=20, help="explore: stop after this many actions")
+    ai_p.add_argument("--appium", default="http://127.0.0.1:4723")
+    ai_p.add_argument("--udid", default="")
+    ai_p.add_argument("--headed", action="store_true", help="explore: show the browser window")
     m = sub.add_parser("import", help="turn an OpenAPI / Swagger file, a Postman collection or a Maestro flow "
                                       "into Test Buddy plans")
     m.add_argument("flow", help="the file to import")
