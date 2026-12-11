@@ -193,6 +193,9 @@ class ClaudeProvider(Provider):
         except anthropic.RateLimitError:
             raise AIError("Claude is busy or the account has no credit left. Try again later.") from None
         except anthropic.APIStatusError as e:
+            if "credit balance" in str(e.message).lower():
+                raise AIError("The Claude account has no credit left: add credits in the Claude Console "
+                              "(Settings > Billing), or use another provider.") from None
             raise AIError(f"Claude answered HTTP {e.status_code}: {e.message}") from None
         except anthropic.APIConnectionError:
             raise AIError("Could not reach Claude: check the internet connection.") from None

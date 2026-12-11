@@ -420,6 +420,21 @@ class ImagesReachEachProvider(Base):
                 self.assertNotIn(KEY_TEXT, body)
 
 
+    def test_an_account_without_credit_is_explained_in_plain_words(self):
+        from testbuddy.ai import get_provider
+
+        def no_credit(handler):
+            handler.rfile.read(int(handler.headers.get("Content-Length") or 0))
+            handler._send(400, {"type": "error", "error": {"type": "invalid_request_error", "message":
+                          "Your credit balance is too low to access the Anthropic API."}})
+        self.use("claude", key="ANTHROPIC_API_KEY")
+        failure = agents.load_failure(failed_run(tempfile.mkdtemp(), STEPS, SCREEN), PLAN)
+        with mock.patch.object(FakeAI, "do_POST", no_credit):
+            with self.assertRaises(AIError) as e:
+                agents.explain(failure, get_provider())
+        self.assertIn("no credit left", str(e.exception))
+
+
 KEY_TEXT = "sk-fake-secret-key-999"
 
 

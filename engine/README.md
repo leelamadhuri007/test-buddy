@@ -374,15 +374,15 @@ own similar-element rule, all labelled MOCK. Each request's tokens are counted (
 python -m unittest discover -s tests -v
 ```
 
-215 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 25). Stage 11, with a scripted stand-in for the AI: the explorer on a fake app (goal reached,
+216 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26). Stage 11, with a scripted stand-in for the AI: the explorer on a fake app (goal reached,
 secrets and made-up values kept as references, screen text sent as data and unable to close the data block, a
 password refused, steps on missing elements refused, risky steps asked and refused, final checks that must hold,
 step limit, text-only providers, the mock, AI errors) and on the demo website in a real browser (the plan it writes
 passes when run); the fixer (renamed element, flagged changes to checks, removed checks, inserted steps, one retry
 for a bad answer, app bugs get no changes, no passwords, the mock's similar-element rule, only files inside the
 run folder) including a real failed run on the demo website fixed and passing; the explainer; the screenshot sent
-in each provider's own format; `ai explain` and `ai fix` (nothing saved without yes). Stage 10: test data tables and CSV / JSON files (types, bad tables, secrets refused), filling every kind of
+in each provider's own format; an account without credit explained in plain words; `ai explain` and `ai fix` (nothing saved without yes). Stage 10: test data tables and CSV / JSON files (types, bad tables, secrets refused), filling every kind of
 placeholder (URL-encoded addresses, numbers in bodies, secret cells kept as references, made-up values: same,
 different, seeded, unknown), the data example against the demo API (4 tests, 2 deliberate bugs found, no password
 in any file) and the login example in a real browser, export with test data, OpenAPI 3 and Swagger 2 import
@@ -415,7 +415,7 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 215 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 216 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
 `--parallel 4` with 4 demo plans; the exported Playwright, Selenium (local, Edge and Grid) and API Python files
 against the demo; the Selenium Java exports run with TestNG on the local Grid (pass, and the deliberate bug found);
