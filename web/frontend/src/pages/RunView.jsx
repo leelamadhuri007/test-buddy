@@ -6,6 +6,7 @@ import { Badge, ErrorBox, FINISHED, PageTitle, usePoll, when } from '../ui.jsx'
 import { startRun } from './Plans.jsx'
 import { Baseline, Diagnosis, Share, Visual } from './RunExtras.jsx'
 import { AiHelp } from './AiHelp.jsx'
+import { StepDetails } from './StepDetails.jsx'
 
 function ApprovalCard({ run, onDone }) {
   const [busy, setBusy] = useState(false)
@@ -61,6 +62,7 @@ function StepRow({ step, runId, current, live }) {
         )}
         {step.message && <div className={`mt-1 text-sm wrap-any ${step.status === 'FAILED' ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{step.message}</div>}
         {step.page_errors?.map((e, i) => <div key={i} className="mt-1 text-sm wrap-any text-amber-800 dark:text-amber-300">⚠ {e}</div>)}
+        <StepDetails details={step.details} />
         {step.crash_log && <a className="mr-3 text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.crash_log)} target="_blank" rel="noreferrer">Crash log</a>}
         {step.response && <Exchange runId={runId} file={step.response} />}
         {step.page_source && <a className="text-xs text-indigo-600 underline dark:text-indigo-400" href={fileUrl(runId, step.page_source)} target="_blank" rel="noreferrer">Screen source (XML)</a>}

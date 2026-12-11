@@ -61,11 +61,11 @@ from .locators import API_ONLY, WEB_ONLY, LocatorError, parse_locator
 
 GESTURES = {"swipe", "long_press", "double_tap", "drag", "pinch"}
 ACTIONS = {"tap", "type", "check", "check_not_shown", "scroll_to", "back", "hide_keyboard", "wait", "open", "press",
-           "request", "check_status", "save", "check_time"} | GESTURES
+           "request", "check_status", "save", "check_time"} | GESTURES | {"check_accessibility", "check_speed", "load_test"}
 WEB_ACTIONS = {"open", "press"}
 DIRECTIONS = ("up", "down", "left", "right")
 MAX_LONG_PRESS = 10
-API_ACTIONS = {"request", "check_status", "check", "check_not_shown", "save", "check_time", "wait"}
+API_ACTIONS = {"request", "check_status", "check", "check_not_shown", "save", "check_time", "wait", "load_test"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 PLATFORMS = ("android", "web", "api")
 NEEDS_TARGET = {"tap", "type", "check", "check_not_shown", "scroll_to", "long_press", "double_tap", "drag"}
@@ -86,12 +86,12 @@ class Step:
 
     @property
     def method(self) -> str:
-        return self.target.split(None, 1)[0].upper() if self.action == "request" and self.target else ""
+        return self.target.split(None, 1)[0].upper() if self.action in ("request", "load_test") and self.target else ""
 
     @property
     def path(self) -> str:
         parts = self.target.split(None, 1)
-        return parts[1].strip() if self.action == "request" and len(parts) > 1 else ""
+        return parts[1].strip() if self.action in ("request", "load_test") and len(parts) > 1 else ""
 
     @property
     def secret(self) -> bool:
@@ -112,6 +112,17 @@ class Step:
             return f"Save {self.target} as {{{{{self.value}}}}}"
         if self.action == "check_time":
             return f"Check the answer took at most {self.value} ms"
+        if self.action == "check_accessibility":
+            from .quality import QualityError, parse_a11y_value
+            try:
+                level = parse_a11y_value(self.value)[0]
+            except QualityError:
+                level = self.value
+            return f"Check accessibility ({level} or worse fails)" + (f" in {self.target}" if self.target else "")
+        if self.action == "check_speed":
+            return f"Check the page speed: {self.value}"
+        if self.action == "load_test":
+            return f"Load test {self.target}" + (f": {self.value}" if self.value else "")
         if self.action == "swipe":
             return f"Swipe {self.value}" + (f" on {self.target}" if self.target else "")
         if self.action == "pinch":
@@ -199,8 +210,10 @@ def plan_from_dict(data: dict) -> Plan:
             _check_api_step(i, step, problems)
             steps.append(step)
             continue
-        if action in ("request", "check_status", "save", "check_time"):
+        if action in ("request", "check_status", "save", "check_time", "load_test"):
             problems.append(f"step {i} ({action}): only for API tests.")
+        if action in ("check_accessibility", "check_speed"):
+            _check_quality(i, step, platform, problems)
         if action in NEEDS_TARGET and not step.target:
             problems.append(f"step {i} ({action}): 'target' is missing.")
         if action in (NEEDS_TARGET - {"scroll_to"} | {"swipe", "pinch"}) and step.target and "{{" not in step.target:
@@ -259,6 +272,20 @@ def _check_gesture(i: int, step: Step, platform: str, problems: list[str]) -> No
                 problems.append(f"step {i} (drag): where to drop it: {e}")
 
 
+def _check_quality(i: int, step: Step, platform: str, problems: list[str]) -> None:
+    from .quality import QualityError, parse_a11y_value, parse_speed_value
+    a = step.action
+    if a == "check_speed" and platform != "web":
+        problems.append(f"step {i} (check_speed): only for websites.")
+    if a == "check_accessibility" and step.target and (platform != "web" or not step.target.startswith("css=")):
+        problems.append(f"step {i} (check_accessibility): 'target' is empty (the whole screen) or, on websites, "
+                        "css=... for a part of the page.")
+    try:
+        (parse_a11y_value if a == "check_accessibility" else parse_speed_value)(step.value)
+    except QualityError as e:
+        problems.append(f"step {i} ({a}): {e}.")
+
+
 def _check_api_step(i: int, step: Step, problems: list[str]) -> None:
     a = step.action
     if a not in API_ACTIONS:
@@ -282,6 +309,15 @@ def _check_api_step(i: int, step: Step, problems: list[str]) -> None:
             problems.append(f"step {i} ({a}): 'target' must be json=path (e.g. json=items[0].name) or header=Name.")
         if a == "save" and not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,40}$", step.value):
             problems.append(f"step {i} (save): 'value' must be a name (letters, digits, _), used later as {{{{name}}}}.")
+    elif a == "load_test":
+        if step.method not in ("GET", "HEAD") or not step.path:
+            problems.append(f"step {i} (load_test): 'target' must be GET or HEAD and a path, like \"GET /products\" "
+                            "(load tests only read, so they cannot create or change anything).")
+        from .quality import QualityError, parse_load_value
+        try:
+            parse_load_value(step.value)
+        except QualityError as e:
+            problems.append(f"step {i} (load_test): {e}.")
     elif a == "check_time":
         if not step.value.strip().isdigit() or not 0 < int(step.value) <= 600000:
             problems.append(f"step {i} (check_time): 'value' must be a number of milliseconds.")

@@ -20,6 +20,9 @@ const ACTIONS = {
   wait: { label: 'Wait (seconds)', target: false, value: true, valueHint: 'seconds, at most 30' },
   open: { label: 'Open address', target: false, value: true, on: ['web'], valueHint: 'a full address, or a path like /cart or #/cart' },
   press: { label: 'Press key', target: false, value: true, on: ['web'], valueHint: 'Enter, Tab, Escape, ArrowDown…' },
+  check_accessibility: { label: 'Check accessibility', target: true, value: true, on: UI, hint: 'empty = the whole screen; websites: css=main for a part of the page', valueHint: 'lowest problem level that fails: critical, serious (default), moderate or minor; optional ignore:rule-id' },
+  check_speed: { label: 'Check page speed', target: false, value: true, on: ['web'], valueHint: 'limits for the last page load: load<3000 lcp<2500 cls<0.1 tbt<300 (ms; cls has no unit)' },
+  load_test: { label: 'Load test', target: true, value: true, on: ['api'], hint: 'GET or HEAD and a path: GET /products', valueHint: 'requests=50 at_once=5 p95<800 avg<400 errors=0 (test servers only; at most 500 requests, 10 at once)' },
 }
 const API_CHECK_HINT = 'json=items[0].name · json=items.length · header=Content-Type'
 const WEB_HINT = 'id=login · text=Log in · desc=Search (label, placeholder or alt text) · testid=cart-count · css=.card a · add |2 for the 2nd match'
@@ -282,8 +285,8 @@ export default function PlanEditor() {
                       <select aria-label={`Step ${i + 1} action`} className="input w-44" value={s.action} onChange={(e) => setStep(i, { action: e.target.value })}>
                         {Object.entries(ACTIONS).filter(([k, v]) => !v.on || v.on.includes(platform) || k === s.action).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                       </select>
-                      {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={{ scroll_to: 'text to scroll to', request: 'GET /products', save: 'json=token' }[s.action] || (platform === 'api' ? 'json=items[0].name' : 'id=loginBtn')} onChange={(e) => setStep(i, { target: e.target.value })} />}
-                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter', request: '{"product_id": 1}', check_status: '200', save: 'token', check_time: '2000' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
+                      {a.target && <input aria-label={`Step ${i + 1} element`} className="input mono min-w-48 flex-1" value={s.target} placeholder={{ scroll_to: 'text to scroll to', request: 'GET /products', save: 'json=token', check_accessibility: platform === 'web' ? 'empty, or css=main' : 'leave empty', load_test: 'GET /products' }[s.action] || (platform === 'api' ? 'json=items[0].name' : 'id=loginBtn')} onChange={(e) => setStep(i, { target: e.target.value })} />}
+                      {a.value && <input aria-label={`Step ${i + 1} value`} className="input mono min-w-40 flex-1" value={s.value} placeholder={{ wait: '2', open: '/cart', press: 'Enter', request: '{"product_id": 1}', check_status: '200', save: 'token', check_time: '2000', check_accessibility: 'serious', check_speed: 'load<3000 lcp<2500 cls<0.1', load_test: 'requests=50 at_once=5 p95<800' }[s.action] || 'value'} onChange={(e) => setStep(i, { value: e.target.value })} />}
                       <div className="flex gap-1">
                         <button className="btn-ghost px-2" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
                         <button className="btn-ghost px-2" aria-label="Move down" disabled={i === plan.steps.length - 1} onClick={() => move(i, 1)}>↓</button>

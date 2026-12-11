@@ -382,6 +382,21 @@ class SeleniumWebDriver:
             out, self._errors = self._errors, []
             return out
 
+    def run_js(self, script: str) -> None:
+        with self._lock:
+            self._d.execute_script(script)
+
+    def eval_js(self, fn: str):
+        """Call an async JavaScript function (source text) in the page and return its JSON result."""
+        with self._lock:
+            self._d.set_script_timeout(120)
+            out = self._d.execute_async_script(
+                "const done = arguments[arguments.length - 1];"
+                f"Promise.resolve(({fn})()).then(r => done({{ok: r}}), e => done({{error: String(e)}}));")
+        if isinstance(out, dict) and "error" in out:
+            raise DriverError(f"script failed in the page: {out['error'][:300]}")
+        return out.get("ok") if isinstance(out, dict) else out
+
     def current_url(self) -> str:
         with self._lock:
             return str(self._d.current_url)

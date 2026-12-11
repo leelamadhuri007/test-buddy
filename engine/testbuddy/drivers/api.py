@@ -210,6 +210,37 @@ class ApiDriver:
                      "request_body": data.decode("utf-8", errors="replace") if data else "",
                      "status": status, "headers": resp_headers, "body": text, "json": parsed, "ms": ms}
 
+    def url_for(self, path: str) -> str:
+        return urljoin(self.base_url, self.fill(path).lstrip("/")) if not re.match(r"^https?://", path)             else self.fill(path)
+
+    def sender(self, method: str, path: str, headers: dict | None = None, body: str = ""):
+        """A function that sends this request once and returns (status or None, ms): for load tests. Saved values
+        and secrets are filled in once; answers are not kept."""
+        url = self.url_for(path)
+        sent = {k: self.fill(v) for k, v in {**self.headers, **(headers or {})}.items()}
+        sent.setdefault("Accept", "application/json")
+        sent.setdefault("User-Agent", "TestBuddy (load test)")
+        data = self.fill(body).encode("utf-8") if body else None
+        if data:
+            sent.setdefault("Content-Type", "application/json")
+        target, host = _fast_local(url)
+        if host:
+            sent["Host"] = host
+
+        def send():
+            req = urllib.request.Request(target, data=data, method=method, headers=sent)
+            t0 = time.monotonic()
+            try:
+                with urllib.request.urlopen(req, timeout=self.request_timeout) as r:
+                    r.read(MAX_BODY)
+                    status = r.status
+            except urllib.error.HTTPError as e:
+                status = e.code
+            except (urllib.error.URLError, OSError):
+                status = None
+            return status, (time.monotonic() - t0) * 1000
+        return send
+
     def _need_answer(self) -> dict:
         if not self.last:
             raise StepFailed("no request has been sent yet: add a request step first")

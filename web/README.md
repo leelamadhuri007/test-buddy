@@ -101,6 +101,14 @@ cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 
 ## Status
 
+Stage 12: the plan editor offers **Check accessibility** and **Check page speed** for websites (accessibility for
+Android apps too) and **Load test** for APIs, each with a hint for its value; the run page shows each step's
+details: the page speed numbers next to their limits, each accessibility problem with its impact, WCAG rule, where
+it is and how to fix it, and the load test's numbers. In the browser, a demo-shop plan (speed, then accessibility)
+ran: speed passed with all 7 numbers shown, accessibility failed with the Cart link problem listed and the
+diagnosis "Accessibility problems on the screen", with no console errors. 122 web app tests now (Stage 12 added 3:
+an accessibility run's problems reach the run page, wrong checks are explained, load tests may only read).
+
 Stage 11, in the browser (mock provider, demo website): an exploration ran live and its plan was shown with Save
 buttons; this found the screenshot staying hidden after the first moment of an exploration (fixed). On a failed run
 (`id=add-l` instead of `id=add-1`), Explain and Suggest a fix showed MOCK-labelled answers; this found the fix showing

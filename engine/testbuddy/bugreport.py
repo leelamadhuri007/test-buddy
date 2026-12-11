@@ -55,6 +55,27 @@ def bug_report(result, diagnosis: dict | None = None) -> str:
     web_errors = [f"- Step {s.number}: {e}" for s in steps[:n] for e in (getattr(s, "page_errors", None) or [])]
     if web_errors:
         lines += ["## Website errors", "", *web_errors[:20], ""]
+    d = (getattr(failed, "details", None) or {}) if failed else {}
+    if d.get("kind") == "accessibility":
+        lines += [f"## Accessibility problems ({d.get('engine', '')})", ""]
+        for i in d.get("issues", [])[:30]:
+            lines.append(f"- **{i.get('impact')}**: {i.get('help')} ({i.get('rule')}, {i.get('standard', '')}, "
+                         f"{i.get('count')} place(s)){' ' + i['url'] if i.get('url') else ''}")
+            lines += [f"  - `{x.get('target')}`: {x.get('fix', '')}".rstrip() for x in i.get("nodes", [])[:3]]
+        lines.append("")
+    elif d.get("kind") == "speed":
+        from .quality import SPEED_METRICS
+        lines += ["## Speed (measured by the browser)", ""]
+        lines += [f"- {label}: {d.get(k)}{'' if k == 'cls' or d.get(k) is None else ' ms'}"
+                  + (f" (limit {d['limits'][k]:g})" if k in d.get("limits", {}) else "")
+                  for k, label in SPEED_METRICS.items()]
+        lines.append("")
+    elif d.get("kind") == "load":
+        lines += ["## Load test", "", f"- {d.get('requests')} requests to {d.get('method')} {d.get('url')}, "
+                  f"{d.get('at_once')} at a time, in {d.get('seconds')}s",
+                  f"- average {d.get('avg')} ms, median {d.get('p50')} ms, 95% within {d.get('p95')} ms, "
+                  f"slowest {d.get('max')} ms",
+                  "- answers: " + ", ".join(f"{k}: {v}" for k, v in (d.get("statuses") or {}).items()), ""]
     files = [f for f in ([failed.screenshot, failed.page_source, failed.crash_log, failed.response] if failed else [])
              if f]
     files = list(dict.fromkeys(files))

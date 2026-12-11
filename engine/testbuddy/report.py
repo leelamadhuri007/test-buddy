@@ -37,6 +37,47 @@ def data_html(td: dict) -> str:
     return "".join(f'<div class="muted">{esc(p)}</div>' for p in parts)
 
 
+def details_html(d: dict) -> str:
+    """Accessibility problems, speed measurements or load test numbers of a step."""
+    if not d:
+        return ""
+    kind = d.get("kind")
+    if kind == "accessibility":
+        rows = []
+        for i in d.get("issues", []):
+            where = "".join(f"<div><code>{esc(n.get('target'))}</code> {esc(n.get('fix', ''))[:300]}</div>"
+                            for n in i.get("nodes", [])[:3])
+            link = f' <a href="{esc(i["url"])}" target="_blank" rel="noreferrer">how to fix</a>' if i.get("url") else ""
+            rows.append(f"<tr><td>{esc(i.get('impact'))}</td><td>{esc(i.get('help'))}{link}<div class=muted>"
+                        f"{esc(i.get('rule'))} &middot; {esc(i.get('standard', ''))} &middot; {i.get('count')} "
+                        f"place(s)</div></td><td>{where}</td></tr>")
+        notes = "".join(f"<div class=muted>{esc(x)}</div>" for x in d.get("notes", []))
+        head = (f"<div class=muted>{esc(d.get('engine'))}"
+                + (f" &middot; {d.get('rules_passed')} rules passed" if d.get("rules_passed") is not None else "")
+                + (f" &middot; {d.get('needs_review')} need a person to check" if d.get("needs_review") else "")
+                + "</div>")
+        if not rows:
+            return f'<div class="details">{head}<div>No accessibility problems found.</div>{notes}</div>'
+        return (f'<div class="details">{head}<table class="issues"><tr><th>Impact</th><th>Problem</th>'
+                f'<th>Where</th></tr>{"".join(rows)}</table>{notes}</div>')
+    if kind == "speed":
+        from .quality import SPEED_METRICS
+        cells = "".join(f"<tr><td>{esc(label)}</td><td>{'not measured' if d.get(k) is None else esc(d.get(k))}"
+                        f"{'' if k == 'cls' or d.get(k) is None else ' ms'}</td><td>"
+                        f"{('limit ' + format(d['limits'][k], 'g')) if k in d.get('limits', {}) else ''}</td></tr>"
+                        for k, label in SPEED_METRICS.items())
+        return (f'<div class="details"><table class="issues">{cells}</table><div class=muted>{d.get("requests")} '
+                f'requests, {d.get("kilobytes")} KB, {esc(d.get("url", ""))}</div></div>')
+    if kind == "load":
+        st = ", ".join(f"{esc(k)}: {v}" for k, v in (d.get("statuses") or {}).items())
+        return (f'<div class="details"><div>{d.get("requests")} requests to {esc(d.get("method"))} '
+                f'{esc(d.get("url"))}, {d.get("at_once")} at a time, in {d.get("seconds")}s '
+                f'({d.get("per_second")} per second)</div><div>Average {d.get("avg")} ms &middot; median '
+                f'{d.get("p50")} ms &middot; 95% within {d.get("p95")} ms &middot; slowest {d.get("max")} ms</div>'
+                f'<div>Answers: {st} &middot; failed: {d.get("errors")}</div></div>')
+    return ""
+
+
 def write_report(result: RunResult) -> Path:
     folder = Path(result.folder)
     c = result.counts()
@@ -66,7 +107,8 @@ def write_report(result: RunResult) -> Path:
             f'<div class="meta">{esc(s.action)} {esc(s.target)}{(" = " + esc(s.value)) if s.value else ""}'
             f'{f" &middot; {s.seconds:.1f}s" if s.seconds else ""}{src}</div>'
             f'{check}{f"<div class=msg>{esc(s.message)}</div>" if s.message else ""}'
-            + "".join(f"<div class=msg>⚠ {esc(e)}</div>" for e in (s.page_errors or [])) + '</div>'
+            + "".join(f"<div class=msg>⚠ {esc(e)}</div>" for e in (s.page_errors or []))
+            + details_html(getattr(s, "details", {}) or {}) + '</div>'
             f'<div class="shot">{shot if s.status != SKIPPED else ""}</div></li>')
     diag = ""
     d = result.diagnosis or {}
@@ -109,6 +151,8 @@ ol{{list-style:none;padding:0;margin:0}}
 .meta{{color:var(--muted);font-size:12px;font-family:ui-monospace,Consolas,monospace;word-break:break-all}}
 .kv{{font-size:13px}}.kv span{{display:inline-block;width:70px;color:var(--muted)}}
 .msg{{margin-top:4px;font-size:13px}}
+.details{{margin-top:6px;font-size:13px}} .details .muted,.muted{{color:#777;font-size:12px}}
+table.issues{{border-collapse:collapse;margin-top:4px;width:100%}} table.issues td,table.issues th{{border:1px solid #ddd;padding:4px 6px;text-align:left;vertical-align:top}}
 .failed .msg{{color:#dc3c3d;font-weight:600}}
 .shot img,.start img{{width:140px;border:1px solid var(--line);border-radius:6px;display:block}}
 .noshot{{font-size:12px;color:var(--muted)}}

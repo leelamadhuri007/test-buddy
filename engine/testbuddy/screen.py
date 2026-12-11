@@ -26,6 +26,7 @@ class Element:
     editable: bool
     scrollable: bool
     testid: str = ""            # websites: data-testid
+    hint: str = ""              # text fields: the hint shown while empty (Android 8+)
 
     @property
     def short_id(self) -> str:
@@ -69,7 +70,8 @@ def parse(xml: str) -> list[Element]:
                            desc=node.get("content-desc", ""), x1=x1, y1=y1, x2=x2, y2=y2,
                            clickable=node.get("clickable") == "true", password=password,
                            editable="EditText" in node.get("class", node.tag) or node.get("editable") == "true",
-                           scrollable=node.get("scrollable") == "true", testid=node.get("testid", "")))
+                           scrollable=node.get("scrollable") == "true", testid=node.get("testid", ""),
+                           hint=node.get("hint", "")))
     return out
 
 
