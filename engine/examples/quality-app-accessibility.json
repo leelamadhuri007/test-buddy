@@ -1,0 +1,9 @@
+{
+  "name": "App: accessibility of the products screen",
+  "instruction": "The demo shop app's first screen has no serious accessibility problems; smaller ones (small touch targets) are listed.",
+  "app": {"package": "com.saucelabs.mydemoapp.android"},
+  "steps": [
+    {"action": "check", "target": "id=productTV", "value": "Products", "description": "App opens on the Products page"},
+    {"action": "check_accessibility", "value": "serious", "description": "No serious accessibility problems"}
+  ]
+}

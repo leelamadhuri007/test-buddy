@@ -77,6 +77,19 @@ def export_plan(plan, fmt: str, base_dir=None) -> tuple[str, str]:
     if info["platform"] != plan.platform:
         fits = ", ".join(f["id"] for f in formats_for(plan.platform))
         raise ExportError(f"'{fmt}' is for {info['platform']} plans; this is a {plan.platform} plan. Use: {fits}.")
+    quality = [(i, s) for i, s in enumerate(plan.steps, 1)
+               if s.action in ("check_accessibility", "check_speed", "load_test")]
+    if quality:                                  # these run only in Test Buddy: leave them out and say so
+        import dataclasses
+        rest = dataclasses.replace(plan, steps=[s for s in plan.steps if s.action not in
+                                                ("check_accessibility", "check_speed", "load_test")])
+        if not rest.steps:
+            raise ExportError("This plan has only accessibility, speed or load checks. They run only in Test "
+                              "Buddy and are not exported.")
+        name, code = export_plan(rest, fmt)
+        mark = "//" if name.endswith(".java") else "#"
+        return name, (f"{mark} Not exported (they run only in Test Buddy): "
+                      + "; ".join(f"step {i} ({s.summary()})" for i, s in quality) + "\n" + code)
     words = re.findall(r"[A-Za-z0-9]+", plan.name) or ["plan"]
     if fmt == "maestro":
         from .maestro import MaestroError, plan_to_flow

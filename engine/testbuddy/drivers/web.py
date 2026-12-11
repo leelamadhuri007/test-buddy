@@ -270,6 +270,14 @@ class WebDriver:
     def current_url(self) -> str:
         return str(self._run(lambda: self._page.url))
 
+    def run_js(self, script: str) -> None:
+        """Run a script in the page (e.g. load axe-core). Not subject to the page's content security policy."""
+        self._run(lambda: self._page.evaluate(script))
+
+    def eval_js(self, fn: str):
+        """Call an async JavaScript function (source text) in the page and return its JSON result."""
+        return self._run(lambda: self._page.evaluate(fn), timeout=120)
+
     def swipe(self, direction: str = "up") -> None:
         dy = 600 if direction == "up" else -600
         self._run(lambda: (self._page.mouse.wheel(0, dy), self._page.wait_for_timeout(300)))

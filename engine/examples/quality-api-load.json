@@ -1,0 +1,10 @@
+{
+  "name": "API: the product list under load",
+  "platform": "api",
+  "instruction": "The Buddy Shop demo API answers 100 product list requests, 5 at a time, with 95% under 500 ms; then /fail, which always answers HTTP 500, fails the load test on purpose.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/api/"},
+  "steps": [
+    {"action": "load_test", "target": "GET /products", "value": "requests=100 at_once=5 p95<500 errors=0", "description": "100 product lists, 5 at a time"},
+    {"action": "load_test", "target": "GET /fail", "value": "requests=10 at_once=2", "description": "The broken address fails under load"}
+  ]
+}

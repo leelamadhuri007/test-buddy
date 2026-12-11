@@ -94,6 +94,9 @@ def diagnose(result, plan=None) -> dict:
                     [{"text": "Download the bug report below; it includes the crash log."}],
                     [shot, failed.crash_log], n, "certain")
 
+    if failed.action in ("check_accessibility", "check_speed", "load_test"):
+        return _quality(failed, shot)
+
     if "environment variable" in failed.message and "is not set" in failed.message:
         name = re.search(r"variable (\w+)", failed.message)
         var = name.group(1) if name else "it"
@@ -317,3 +320,38 @@ def _diagnose_api(result, failed, plan) -> dict:
 
 def _norm(s: str) -> str:
     return " ".join(s.split()).lower()
+
+
+def _quality(failed, shot) -> dict:
+    """Accessibility, speed and load checks: the numbers are the evidence; no 'use this value' fix is offered,
+    because accepting the result would hide the problem."""
+    n, d, msg = failed.number, getattr(failed, "details", {}) or {}, failed.message
+    if failed.action == "check_accessibility":
+        if not d.get("issues"):
+            return _out("ENVIRONMENT", f"The accessibility check could not run at step {n}", msg, [], [shot], n)
+        rules = ", ".join(sorted({i["rule"] for i in d["issues"]})[:5])
+        return _out("APP_BUG", f"Accessibility problems on the screen at step {n}",
+                    f"{msg}. People who use a screen reader, a keyboard or large text may not be able to use "
+                    "this part of the app. Each problem below says where it is and how to fix it.",
+                    [{"text": "Send the list to the developers (the bug report includes it)."},
+                     {"text": f"Only if a rule really does not apply to this app, add ignore:rule to the step "
+                              f"(rules found: {rules})."}], [shot], n, "certain")
+    if failed.action == "check_speed":
+        if "did not report" in msg:
+            return _out("ENVIRONMENT", f"The browser could not measure the speed at step {n}", msg, [], [shot], n)
+        return _out("SLOW", f"The page was slower than the limit at step {n}",
+                    f"{msg}. Measured by the browser on this computer: networks, computers and the server's load "
+                    "change the numbers, so run it again before reporting it.",
+                    [{"text": "Run the test again to see whether it is always slow."},
+                     {"text": "If it is, send the numbers to the developers (the bug report includes them)."}],
+                    [shot], n, "likely")
+    if "does not look like a test server" in msg:
+        return _out("ENVIRONMENT", f"Load test refused at step {n}", msg,
+                    [{"text": "Point the plan at a test server, or add the host to TB_LOAD_TEST_HOSTS if you run it."}],
+                    [], n, "certain")
+    failed_requests = d.get("errors", 0)
+    return _out("APP_BUG" if failed_requests else "SLOW",
+                f"The API {'failed' if failed_requests else 'was too slow'} under load at step {n}",
+                f"{msg}. {d.get('requests', 0)} requests were sent, {d.get('at_once', 0)} at a time.",
+                [{"text": "Run it again with fewer requests at once to see where it starts to fail."},
+                 {"text": "Send the numbers to the developers."}], [], n, "likely")

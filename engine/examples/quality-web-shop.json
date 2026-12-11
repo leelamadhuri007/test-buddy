@@ -1,0 +1,12 @@
+{
+  "name": "Website: speed and accessibility of the shop",
+  "platform": "web",
+  "instruction": "The Buddy Shop demo website loads fast enough and has no serious accessibility problems. It finds one: the Cart link's spoken name does not contain its visible text (WCAG 2.5.3), so this test fails on purpose.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/"},
+  "steps": [
+    {"action": "check_speed", "value": "load<3000 lcp<2500 cls<0.1 tbt<300", "description": "The first page loads within Google's 'good' limits"},
+    {"action": "check", "target": "text=Products", "description": "The shop opens on the Products page"},
+    {"action": "check_accessibility", "target": "css=main", "value": "serious", "description": "The product list has no serious accessibility problems"},
+    {"action": "check_accessibility", "value": "serious", "description": "The whole page has no serious accessibility problems"}
+  ]
+}

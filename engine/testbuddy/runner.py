@@ -44,6 +44,7 @@ class StepResult:
     page_errors: list = field(default_factory=list)   # websites: JavaScript errors and server errors during the step
     response: str = ""              # APIs: the request and answer (secrets masked), file inside the run folder
     foreground: str = ""            # app in front when the step failed
+    details: dict = field(default_factory=dict)       # accessibility problems, speed measurements, load test numbers
 
 
 @dataclass
@@ -103,6 +104,13 @@ def shown_value(step: Step) -> str:
 
 
 def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
+    if step.action in ("check_accessibility", "check_speed", "load_test"):
+        from .quality import run_step
+
+        def fail(message: str):
+            raise _StepFailed(message)
+        run_step(step, driver, res, fail)
+        return
     if step.action in ("tap", "type", "check", "check_not_shown", "save"):
         loc = parse_locator(step.target)
     api = loc.kind in ("json", "header") if step.action in ("check", "check_not_shown", "save") else False

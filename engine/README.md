@@ -48,6 +48,7 @@ It proves the engine reports real failures instead of passing them.
 | `... run plans/ --slack --jira --title "Nightly"` | Afterwards: a summary to Slack, and a Jira issue for each likely app bug or crash. Only with these flags |
 | `python -m testbuddy notify <run folder> --slack --jira` | Sends an earlier run, after a person has looked at it (Jira: any failure) |
 | `python -m testbuddy notify --status` | Is Slack / Jira set up? Never shows keys |
+| `python -m testbuddy scan https://staging.example.com/ [--level serious] [--speed "lcp<4000"] [--engine selenium]` | Speed and accessibility of one web page, no plan needed. `scan --package com.x.app` checks an Android app's first screen. A report like a run's |
 
 ## Plans
 
@@ -368,14 +369,66 @@ can see images, e.g. `llava` for Ollama); the Copilot CLI gets the element list 
 the explorer says it cannot explore, the explainer repeats the rule-based diagnosis, the fixer uses Test Buddy's
 own similar-element rule, all labelled MOCK. Each request's tokens are counted (and the cost, for Claude).
 
+## Accessibility, speed and load checks
+
+Three more steps. They run only in Test Buddy: exported code leaves them out and says so in its first line.
+
+| Step | Where | value |
+|---|---|---|
+| `check_accessibility` | websites and Android apps; target empty (the whole screen) or, on websites, `css=main` for a part | the lowest impact that fails the test: `critical`, `serious` (default), `moderate` or `minor`; then optionally `ignore:rule-a,rule-b` |
+| `check_speed` | websites: the page load the test is on | limits, e.g. `load<3000 lcp<2500 cls<0.1 tbt<300` (milliseconds; `cls` has no unit) |
+| `load_test` | APIs; target `GET /path` or `HEAD /path` (it only reads, so it can never create or change data) | `requests=50 at_once=5 p95<800 avg<400 max<2000 errors=0`; all optional (default 20 requests, 5 at once, no failures); at most 500 requests, 10 at once |
+
+```json
+{"action": "check_speed", "value": "load<3000 lcp<2500 cls<0.1"},
+{"action": "check_accessibility", "value": "serious ignore:color-contrast"},
+{"action": "load_test", "target": "GET /products", "value": "requests=100 at_once=5 p95<500"}
+```
+
+- **Websites: accessibility** uses [axe-core](https://github.com/dequelabs/axe-core) 4.14.1, the open-source engine
+  behind most accessibility tools, shipped inside Test Buddy (`testbuddy/vendor/`, MPL-2.0 licence). It checks the
+  WCAG 2.0-2.2 A and AA rules and axe's best practices, in the page itself; nothing leaves the computer. Each problem
+  names the WCAG rule, how many places, the first 5 with their CSS selector and how to fix them, and a link to
+  axe's explanation. Typed values (`value="..."`) are cut out of the reported HTML. axe only reports what it can
+  prove; it says how many checks "need a person to check" (for example colour contrast on pictures).
+- **Android: accessibility** uses Test Buddy's own rules on the screen's elements: buttons without a name a screen
+  reader can say (critical), text fields without a label or hint (serious), touch targets under 48 × 48 dp
+  (moderate; the screen density comes from Appium) and images without a description (minor). This is fewer
+  rules than Google's Accessibility Scanner; it does not check colour contrast or text size.
+- **Speed** is measured by the browser itself: page load, page ready, first byte, first and largest content
+  shown (LCP), layout shift (CLS) and the time the page was blocked by long scripts (TBT, during the page load).
+  Use it right after the page opens. Chromium (Playwright) measures everything; Chrome and Edge in Selenium
+  measure most; a limit on something the browser did not measure fails the step with a clear message. Speed
+  depends on the computer and network: set limits with room, and run again before calling it a bug.
+  `scan` uses Google's "poor" marks by default (`lcp<4000 cls<0.25 tbt<600`).
+- **Load test** sends the request many times, a few at once, and reports the average, median, 95% and slowest
+  time and every answer's status. It is a small load test to find slow or failing endpoints, not a stress test.
+  It refuses any address that is not a test server: this computer (`localhost`, `127.x`), names ending in `.test`,
+  `.localhost` or `.local`, names with a test label below the main name (`staging.example.com`,
+  `qa-api.example.com`; not `dev.to`), or hosts in `TB_LOAD_TEST_HOSTS` (comma separated, only for servers you run).
+  Saved values and secrets (`{{env:NAME}}`) are filled in, and masked in the report.
+
+The diagnosis treats an accessibility failure as an app bug, a broken speed limit as "too slow" (run it again
+first) and failures under load as an app bug; it never offers to "accept" the measured value, since that would hide
+the problem. The bug report lists the problems or the numbers. Examples: `examples/quality-web-shop.json` (fails on
+purpose: the demo shop's Cart link is named differently from its visible text, WCAG 2.5.3),
+`examples/quality-api-load.json` (the second step fails on purpose) and `examples/quality-app-accessibility.json`
+(My Demo App: passes, with 3 small touch targets reported).
+
 ## Tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-216 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
-24, Stage 11 added 26). Stage 11, with a scripted stand-in for the AI: the explorer on a fake app (goal reached,
+246 tests in all (the counts below are from earlier stages; Stage 8 added 28, Stage 9 added 25, Stage 10 added
+24, Stage 11 added 26, Stage 12 added 30). Stage 12: the values of the three steps, the test-server rule for load
+tests (public sites refused before any request), WCAG names, typed values cut from reported HTML, load numbers
+and that no more than `at_once` requests are in flight, each Android rule on hand-written screens, plan checks and
+export, a failed run on the fake phone (diagnosis, report, bug report); on the demo website with Playwright and with
+Selenium + Chrome: speed within and over a limit, axe on part of the page, the whole page (the real Cart-link
+problem found) and with that rule ignored, a missing part; against the demo API: 40 requests passing, a failing
+endpoint, secrets masked. Stage 11, with a scripted stand-in for the AI: the explorer on a fake app (goal reached,
 secrets and made-up values kept as references, screen text sent as data and unable to close the data block, a
 password refused, steps on missing elements refused, risky steps asked and refused, final checks that must hold,
 step limit, text-only providers, the mock, AI errors) and on the demo website in a real browser (the plan it writes
@@ -415,7 +468,9 @@ errors, not installed) and copy and paste (from the module, the command line, a 
 
 ## Status
 
-Tested: the 216 automated tests; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
+Tested: the 246 automated tests; Stage 12: `scan` on the demo website (Playwright) and on My Demo App on the
+Android 11 emulator (3 touch targets of 24-30 dp found, matching the app's small menu, sort and cart icons), the
+quality plans run in the web app and shown on the run page; on an Android 11 emulator the demo plans (pass and deliberate failure), a real app
 crash, healing and visual comparison; websites with Playwright (Chromium) and Selenium (Chrome, Edge, locally and on a local Selenium Grid 4.54) against the demo website;
 `--parallel 4` with 4 demo plans; the exported Playwright, Selenium (local, Edge and Grid) and API Python files
 against the demo; the Selenium Java exports run with TestNG on the local Grid (pass, and the deliberate bug found);
@@ -437,5 +492,9 @@ Not tested on this laptop: Firefox (it will not start here; tested only on GitHu
 another computer, the exported appium-python files on a device (only checked: the Appium Python client is not
 installed here), a real phone (only the emulator and adb output from fakes; no phone was connected), whether
 double tap, drag and pinch have the intended effect in a real app (the demo app does not react to them).
+Stage 12 not tested: accessibility and speed on real-world websites (only the demo shop), the Android rules on
+apps other than My Demo App and on a real phone, load tests against a server on another computer (only the demo
+API here), Edge for the new checks (Chrome and Chromium only). The Android rules have not been compared with
+Google's Accessibility Scanner.
 Not yet: AI that looks at the app while writing or fixing a test, device clouds and several phones at once, iOS,
 Safari, real-world websites beyond the demo.

@@ -31,6 +31,10 @@ class ExportTests(unittest.TestCase):
         count = 0
         for f in sorted(EXAMPLES.glob("*.json")):
             plan = load_plan(f)
+            if all(s.action in ("check_accessibility", "check_speed", "load_test") for s in plan.steps):
+                with self.assertRaises(ExportError, msg=f.name):            # only Test Buddy runs these
+                    export_plan(plan, formats_for(plan.platform)[0]["id"])
+                continue
             for fmt in formats_for(plan.platform):
                 name, code = export_plan(plan, fmt["id"])
                 self.assertTrue(name.endswith("." + fmt["ext"]))

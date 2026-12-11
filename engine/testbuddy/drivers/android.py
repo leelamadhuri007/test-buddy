@@ -190,6 +190,10 @@ class AndroidDriver:
     def page_source(self) -> str:
         return str(self._call("GET", self._s("/source")))
 
+    def display_density(self) -> int:
+        """Dots per inch class of the screen (160 = 1 dp per pixel), for touch-target sizes."""
+        return int(self._call("POST", self._s("/execute/sync"), {"script": "mobile: getDisplayDensity", "args": []}))
+
     # ------------------------------------------------------------------ extras (optional for drivers)
 
     def settle(self, max_wait: float = 3.0) -> None:

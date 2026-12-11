@@ -515,6 +515,45 @@ def cmd_import(a) -> int:
     return 0
 
 
+def cmd_scan(a) -> int:
+    """Accessibility and speed of one web page, or accessibility of an Android app's first screen."""
+    from .plan import plan_from_dict
+    if a.package:
+        body = {"name": f"Scan {a.package}", "app": {"package": a.package},
+                "steps": [{"action": "check_accessibility", "value": a.level}]}
+    elif a.url.startswith(("http://", "https://")):
+        body = {"name": f"Scan {a.url}", "platform": "web", "app": {"url": a.url},
+                "steps": [{"action": "check_speed", "value": a.speed},            # first: the scan adds its own work
+                          {"action": "check_accessibility", "value": a.level}]}
+    else:
+        print("Give a web address (https://...) or --package for an Android app.")
+        return 3
+    try:
+        plan = plan_from_dict(body)
+    except PlanError as e:
+        print(e)
+        return 3
+    driver = driver_for(plan, appium_url=a.appium, udid=a.udid, headless=not a.headed, web_engine=a.engine)
+    print(f"Scanning {a.package or a.url} ...")
+    result = run_plan(plan, driver, a.out)
+    for s in result.steps:
+        d = s.details or {}
+        print(f"  [{MARK.get(s.status, s.status):>5}] {s.summary}")
+        if s.message:
+            print(f"          {s.message}")
+        if d.get("kind") == "speed":
+            from .quality import SPEED_METRICS
+            print("          " + ", ".join(f"{k} {d.get(k)}" for k in SPEED_METRICS if d.get(k) is not None))
+        for i in d.get("issues", [])[:15]:
+            print(f"          {i['impact']:>8}: {i['help']} ({i['count']}x, {i.get('standard', '')}) "
+                  f"e.g. {i['nodes'][0]['target'] if i.get('nodes') else ''}")
+        for note in d.get("notes", []):
+            print(f"          {note}")
+    report = write_report(result)
+    print(f"Report: {report}")
+    return 0 if result.status == PASSED else 1
+
+
 def cmd_devices(a) -> int:
     from .devices import NONE_CONNECTED, list_devices
     if not shutil.which("adb"):
@@ -628,6 +667,17 @@ def main(argv=None) -> int:
     m.add_argument("--out", default="", help="plan file or folder to write (default: next to the file, .json)")
     m.add_argument("--url", default="", help="APIs: the address to test, instead of the one in the file")
     m.add_argument("--force", action="store_true", help="replace the file if it exists")
+    sc = sub.add_parser("scan", help="accessibility and speed of a web page, or accessibility of an Android app")
+    sc.add_argument("url", nargs="?", default="", help="the web page address")
+    sc.add_argument("--package", default="", help="Android: scan this app's first screen instead")
+    sc.add_argument("--level", default="serious", help="lowest accessibility impact that fails (default serious)")
+    sc.add_argument("--speed", default="lcp<4000 cls<0.25 tbt<600",
+                    help="speed limits (default: the 'poor' marks of Google's Core Web Vitals)")
+    sc.add_argument("--engine", choices=("playwright", "selenium"), default="playwright")
+    sc.add_argument("--headed", action="store_true")
+    sc.add_argument("--appium", default="http://127.0.0.1:4723")
+    sc.add_argument("--udid", default="")
+    sc.add_argument("--out", default="runs")
     sub.add_parser("devices", help="list connected Android emulators and phones, and what to fix")
     x = sub.add_parser("export", help="write a plan as code (Playwright, Selenium, Appium or Python API test)")
     x.add_argument("plan")
@@ -641,4 +691,4 @@ def main(argv=None) -> int:
     load_env()
     a = p.parse_args(argv)
     return {"run": cmd_run, "check": cmd_check, "doctor": cmd_doctor, "demo-site": cmd_demo_site, "export": cmd_export, "devices": cmd_devices, "import": cmd_import,
-            "notify": cmd_notify, "ai": cmd_ai}[a.cmd](a)
+            "notify": cmd_notify, "ai": cmd_ai, "scan": cmd_scan}[a.cmd](a)
