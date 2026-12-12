@@ -1,11 +1,15 @@
 """Website testing: plans, locators, and real runs in a headless browser against the local Buddy Shop demo.
 The browser tests are skipped when Playwright or its Chromium browser is not installed."""
+import importlib.util
+import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from testbuddy.doctor import selenium_check, web_check
 from testbuddy.locators import LocatorError, android_strategy, parse_locator
@@ -277,6 +281,103 @@ class SeleniumDroppedClickTests(unittest.TestCase):
             self.d.tap(Locator("text", "Trail Backpack"), 1)
         self.assertIn("did not take the tap on text=Trail Backpack", str(e.exception))
         self.assertEqual(self.d.current_url(), self.url)                 # never opened the product page
+
+
+LEAK_CHECK_OFF = {"profile.password_manager_leak_detection": False}
+
+
+@unittest.skipUnless(importlib.util.find_spec("selenium"), "Selenium is not installed")
+class SeleniumPasswordCheckOptionsTests(unittest.TestCase):
+    """Chrome's breached-password check is off in the test browser, and nothing else changes. No browser is started."""
+
+    def options_for(self, browser, grid=""):
+        """The options Test Buddy starts this browser with."""
+        from selenium.common.exceptions import WebDriverException
+        from testbuddy.drivers import DriverError
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        launcher = "Remote" if grid else browser.capitalize()
+        with mock.patch(f"selenium.webdriver.{launcher}", side_effect=WebDriverException("not started")) as launch:
+            with self.assertRaises(DriverError):
+                SeleniumWebDriver("http://127.0.0.1:1/", browser=browser, grid=grid).start()
+        return launch.call_args_list[0].kwargs["options"]
+
+    def test_chrome_has_only_this_setting(self):
+        self.assertEqual(self.options_for("chrome").experimental_options, {"prefs": LEAK_CHECK_OFF})
+
+    def test_chrome_on_a_grid_has_it_too(self):
+        opts = self.options_for("chrome", grid="http://127.0.0.1:9")
+        self.assertEqual(opts.experimental_options, {"prefs": LEAK_CHECK_OFF})
+
+    def test_edge_and_firefox_are_unchanged(self):
+        self.assertEqual(self.options_for("edge").experimental_options, {})
+        self.assertNotIn("password_manager_leak_detection", str(self.options_for("firefox").to_capabilities()))
+
+    def test_the_other_chrome_options_are_still_there(self):
+        chrome, edge = self.options_for("chrome"), self.options_for("edge")
+        self.assertEqual(chrome.to_capabilities()["goog:loggingPrefs"], {"browser": "ALL"})
+        for arg in ("--headless=new", "--window-size=1280,920", "--proxy-bypass-list=<-loopback>",
+                    "--disable-background-networking", "--disable-sync", "--no-first-run"):
+            self.assertIn(arg, chrome.arguments)
+        self.assertTrue(any(a.startswith("--proxy-server=http://127.0.0.1:") for a in chrome.arguments))
+
+        def without_port(opts):                # each start has its own proxy port
+            return [a.split("=")[0] if a.startswith("--proxy-server=") else a for a in opts.arguments]
+        self.assertEqual(without_port(chrome), without_port(edge))         # the same list for both, as before
+
+    def test_no_profile_of_the_user_is_opened(self):
+        for grid in ("", "http://127.0.0.1:9"):
+            for arg in self.options_for("chrome", grid=grid).arguments:
+                self.assertNotRegex(arg, r"^--(user-data-dir|profile-directory)")
+
+
+@unittest.skipUnless("Chrome" in SELENIUM_BROWSERS, "Selenium with Chrome is not available")
+class SeleniumPasswordCheckTests(unittest.TestCase):
+    """The same in a real Chrome. Every connection that is not to this computer is refused, so Google is never reached."""
+
+    @classmethod
+    def setUpClass(cls):
+        from testbuddy.demo_site import start
+        cls.server, cls.url = start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        from testbuddy import netpolicy
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        self.hosts = []
+        real = netpolicy._connect_checked
+
+        def this_computer_only(host, *args, **kwargs):
+            self.hosts.append(host)
+            if host != "127.0.0.1":
+                raise netpolicy.NetworkPolicyError("refused by the test")
+            return real(host, *args, **kwargs)
+        patch = mock.patch.object(netpolicy, "_connect_checked", this_computer_only)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.d = SeleniumWebDriver(self.url)
+        self.d.start()
+        self.addCleanup(self.d.stop)
+
+    def test_set_in_a_temporary_profile(self):
+        profile = Path(self.d._d.capabilities["chrome"]["userDataDir"]).resolve()
+        self.assertIn(Path(tempfile.gettempdir()).resolve(), profile.parents)      # not the user's own Chrome
+        prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+        self.assertIs(prefs["profile"]["password_manager_leak_detection"], False)
+
+    def test_login_does_not_ask_google_about_the_password(self):
+        from testbuddy.locators import Locator
+        self.d.tap(Locator("id", "login-link"), 10)
+        self.d.type(Locator("desc", "you@example.com"), "demo@example.com", 10)
+        self.d.type(Locator("id", "password"), "buddy123", 10)
+        self.d.tap(Locator("id", "login-button"), 10)
+        self.assertEqual(self.d.text_of(Locator("id", "welcome"), 10), "Hi, demo")
+        time.sleep(2)                          # with the check on, Chrome asks within half a second of the login
+        self.assertEqual([h for h in self.hosts if "leakcheck" in h], [])
+        self.d.tap(Locator("text", "Trail Backpack"), 10)
+        self.assertEqual(self.d.text_of(Locator("id", "product-title"), 10), "Trail Backpack")
 
 
 class SeleniumHelperTests(unittest.TestCase):
