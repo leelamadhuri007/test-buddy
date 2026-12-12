@@ -112,6 +112,11 @@ class SeleniumWebDriver:
                     opts.add_argument("--headless=new")
                 opts.add_argument(f"--window-size={self.width},{self.height + 120}")
                 opts.set_capability("goog:loggingPrefs", {"browser": "ALL"})
+                if name == "chrome":
+                    # After a login Chrome asks Google whether the password was in a data breach. If it was, the page
+                    # stops receiving clicks, so the next tap failed at random. Off only in the temporary profile
+                    # ChromeDriver makes for this test browser (also on a Grid), never in the user's own Chrome.
+                    opts.add_experimental_option("prefs", {"profile.password_manager_leak_detection": False})
 
             # every page and request goes through the checking proxy (netpolicy.EgressProxy). A Grid's browsers
             # run on other computers and cannot reach it: refused when Test Buddy is shared (hosted mode).
