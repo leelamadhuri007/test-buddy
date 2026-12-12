@@ -18,7 +18,7 @@ from typing import Callable
 
 from testbuddy.drivers import DriverError, ElementNotFound
 from testbuddy.locators import parse_locator
-from testbuddy.plan import Plan, Step, app_file_exists
+from testbuddy.plan import Plan, Step
 from testbuddy.safety import needs_approval
 from testbuddy.screen import Element, best_locator, element_at, locator_matches, parse
 
@@ -65,8 +65,7 @@ class Recorder:
             if not url and not package.strip() and not (ios and app_path):
                 raise RecorderError("Enter the app's bundle id (for example com.saucelabs.mydemo.app.ios)." if ios
                                     else "Enter the app package (for example com.saucelabs.mydemoapp.android).")
-            if not url and app_path and not app_file_exists(app_path):
-                raise RecorderError(f"App file not found: {app_path}")
+            # the app file itself is checked where the driver is made (appfiles.guard): only the app folders
             if not self._device_lock.acquire(blocking=False):
                 raise RecorderError("The device is busy with a test run. Wait for it to finish.")
             try:

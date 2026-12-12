@@ -33,6 +33,10 @@ jobs:
         run: |
           mvn -q -B dependency:build-classpath -Dmdep.outputFile=cp.txt
           echo "TB_CUCUMBER_CLASSPATH=$(cat cp.txt)" >> "$GITHUB_ENV"
+      - name: Security tests, with Python's internet access cut off (approvals, network policy, browser traffic, masking, logins, roles, projects, app files)
+        run: |
+          (cd engine && python tests/offline_guard.py test_security.py)
+          (cd web/backend && python ../../engine/tests/offline_guard.py test_security.py)
       - name: Engine tests
         working-directory: engine
         env:
@@ -44,14 +48,34 @@ jobs:
       - name: Exported Java code compiles
         working-directory: engine
         run: |
-          mkdir -p tests/java-export/src/test/java
-          for f in examples/*.json; do
-            for fmt in selenium-java appium-java appium-java-ios; do
-              python -m testbuddy export "$f" --to $fmt --out tests/java-export/src/test/java || true
-            done
-          done
+          # each example only in the Java formats of its own platform; any export error fails the build
+          python tests/export_java_examples.py tests/java-export/src/test/java
           ls tests/java-export/src/test/java
           cd tests/java-export && mvn -q -B test-compile
+
+  dependency-audit:
+    # Known vulnerabilities in the packages Test Buddy actually uses. A finding fails this job (failures are never hidden);
+    # nothing is upgraded automatically: read the report, check whether Test Buddy uses the affected part, then
+    # upgrade that package on purpose. The scanners are run with pipx / npm and are not added to Test Buddy.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Test Buddy (as the tests job does)
+        run: pip install -e "engine[visual,web,selenium,claude,maestro]" -e "web/backend[test]"
+      - name: Python packages (pip-audit; any known vulnerability fails)
+        run: |
+          pip freeze --exclude-editable > "$RUNNER_TEMP/installed.txt"
+          pipx run pip-audit -r "$RUNNER_TEMP/installed.txt" --no-deps --disable-pip --desc on --format columns
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: JavaScript packages (npm audit of the lockfile; high or critical fails, all are listed)
+        working-directory: web/frontend
+        run: npm audit --package-lock-only --audit-level=high
 
   demo-plans:
     runs-on: ubuntu-latest
@@ -74,7 +98,7 @@ jobs:
         working-directory: engine
         env:
           TB_WEB_PASSWORD: buddy123        # the demo shop's public dummy password; use a secret for a real app
-        run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --parallel 2 --junit results/junit.xml
+        run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --parallel 2 --approve-api-changes --junit results/junit.xml
       - name: Keep the reports
         if: always()
         uses: actions/upload-artifact@v4

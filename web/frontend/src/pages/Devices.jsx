@@ -108,7 +108,7 @@ export default function Devices() {
         {errors.length > 0 && <div role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{errors.join(' ')}</div>}
         {settings && (
           <div className="grid gap-4 md:grid-cols-2">
-            {field('app_path', 'App file (.apk)', 'Installed before each run. Plans can set their own.', 'C:\\Users\\you\\Downloads\\mda-2.3.0-27.apk')}
+            {field('app_path', 'App file (.apk)', 'Installed before each run. Plans can set their own. Only apps in web/data/apps/shared/ (for everyone) or web/data/apps/<project id>/ on the computer that runs Test Buddy: give the file name.', 'mda-2.3.0-27.apk')}
             {field('udid', 'Device', 'Leave empty to use the only connected device, or choose one above (Use this device).', 'emulator-5554')}
             {field('appium_url', 'Appium server', 'Where Appium is running.', 'http://127.0.0.1:4723')}
             {field('timeout', 'Wait for elements (seconds)', 'How long a step waits for an element to appear.', '10')}

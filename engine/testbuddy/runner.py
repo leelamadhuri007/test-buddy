@@ -21,6 +21,7 @@ from typing import Callable
 from .drivers import DriverError, ElementNotFound, StepFailed
 from .locators import parse_locator
 from .plan import Plan, Step
+from .redact import mask_known, mask_text
 from .safety import needs_approval
 
 PASSED, FAILED, SKIPPED, BLOCKED, ERROR = "PASSED", "FAILED", "SKIPPED", "BLOCKED", "ERROR"
@@ -104,6 +105,25 @@ def shown_value(step: Step) -> str:
         except ValueError:
             return step.value
     return step.shown_value()
+
+
+def shown_target(step: Step, text: str) -> str:
+    """A request's address with secret query values masked (other targets are locators, shown as written)."""
+    return mask_text(text) if step.action == "request" else text
+
+
+def _mask_result(result: "RunResult", known) -> None:
+    """Last pass before anything is saved: secrets the run read from the environment never reach results."""
+    known = {k for k in known or () if k}
+    if not known:
+        return
+    result.message = mask_known(result.message, known)
+    for s in result.steps:
+        for name in ("target", "value", "summary", "expected", "actual", "message"):
+            setattr(s, name, mask_known(getattr(s, name) or "", known))
+        s.page_errors = [mask_known(e, known) for e in s.page_errors or []]
+    if isinstance(result.diagnosis, dict):
+        result.diagnosis = json.loads(mask_known(json.dumps(result.diagnosis), known))
 
 
 def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
@@ -238,7 +258,8 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     result = RunResult(name=plan.name, instruction=plan.instruction, status=PASSED,
                        started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package,
                        test_data=dict(plan.extra.get("test_data") or {}))
-    result.steps = [StepResult(number=i, action=s.action, target=s.target, value=shown_value(s), summary=s.summary())
+    result.steps = [StepResult(number=i, action=s.action, target=shown_target(s, s.target), value=shown_value(s),
+                               summary=shown_target(s, s.summary()))
                     for i, s in enumerate(plan.steps, 1)]
     screen = getattr(driver, "has_screen", True)
 
@@ -315,7 +336,9 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
             except Exception as e:                          # never lose the result because of the diagnosis
                 result.diagnosis = {"category": "UNKNOWN", "title": "Could not analyse this failure",
                                     "explanation": str(e), "suggestions": [], "evidence": []}
+        known = set(getattr(driver, "secret_values", ()) or ())
         driver.stop()
+        _mask_result(result, known)
         result.seconds = round(time.monotonic() - start, 1)
         result.finished = dt.datetime.now().isoformat(timespec="seconds")
         (folder / "results.json").write_text(result.to_json(), encoding="utf-8")

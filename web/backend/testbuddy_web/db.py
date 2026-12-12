@@ -3,6 +3,7 @@ One file, no server to install."""
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -86,6 +87,16 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    kind TEXT NOT NULL,              -- name (a username with no account) or client (the connection's address)
+    key TEXT NOT NULL,               -- keyed hash (HMAC-SHA256) of the name or address, never the value itself
+    at REAL NOT NULL                 -- rows older than the waiting time are deleted
+);
+CREATE INDEX IF NOT EXISTS login_attempts_by_key ON login_attempts (kind, key, at);
+CREATE TABLE IF NOT EXISTS server_secrets (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL              -- random, made on first use; never shown in the page or the API
 );
 """
 
@@ -289,6 +300,61 @@ class Database:
 
     def list_users(self) -> list[dict]:
         return [self.get_user(r["id"]) for r in self._exec("SELECT id FROM users ORDER BY username")]
+
+    # ---------------------------------------------------------------- login limits (see auth.LoginLimiter)
+
+    def server_secret(self, name: str) -> bytes:
+        """A random secret kept in this database (made on first use; the same in every server process)."""
+        with self._lock, self._conn() as c:
+            c.execute("INSERT OR IGNORE INTO server_secrets (name, value) VALUES (?,?)",
+                      (name, secrets.token_bytes(32).hex()))
+            return bytes.fromhex(c.execute("SELECT value FROM server_secrets WHERE name=?", (name,)).fetchone()[0])
+
+    def reserve_login(self, user_id: int | None, keys: list[tuple[str, str, int]], t: float, window: float,
+                      max_failures: int, lock_seconds: float) -> tuple[float, list[int]]:
+        """Count one login attempt before its password is checked, in one write transaction (BEGIN IMMEDIATE: other
+        threads and other server processes wait), so attempts sent at the same moment cannot all get through.
+        keys: (kind, hashed key, limit) for login_attempts; user_id: an account, whose failures and locked_until are
+        counted the same way (the fifth failure locks it). Returns (seconds to wait, nothing counted) when a limit
+        is reached, else (0, the login_attempts rows counted, which a successful login gives back)."""
+        with self._lock, closing(sqlite3.connect(self.path, timeout=10, isolation_level=None)) as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                c.execute("DELETE FROM login_attempts WHERE at <= ?", (t - window,))      # expired: cleaned up
+                waits = []
+                for kind, key, limit in keys:
+                    recent = c.execute("SELECT at FROM login_attempts WHERE kind=? AND key=? ORDER BY at DESC "
+                                       "LIMIT ?", (kind, key, limit)).fetchall()
+                    if len(recent) >= limit:
+                        waits.append(recent[-1][0] + window - t)
+                account = None
+                if user_id is not None:
+                    account = c.execute("SELECT failures, locked_until FROM users WHERE id=?", (user_id,)).fetchone()
+                    if account and account[1] > t:
+                        waits.append(account[1] - t)
+                if waits:
+                    c.execute("COMMIT")
+                    return max(waits), []
+                ids = [c.execute("INSERT INTO login_attempts (kind, key, at) VALUES (?,?,?)", (kind, key, t)).lastrowid
+                       for kind, key, _ in keys]
+                if account:
+                    failures = (0 if account[1] else account[0]) + 1          # a lock that ran out starts over
+                    c.execute("UPDATE users SET failures=?, locked_until=? WHERE id=?",
+                              (failures, t + lock_seconds if failures >= max_failures else 0, user_id))
+                c.execute("COMMIT")
+                return 0.0, ids
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+
+    def login_succeeded(self, user_id: int, attempt_ids: list[int]) -> None:
+        """The password was right: this attempt does not count, and the account's failures start over."""
+        with self._lock, self._conn() as c:
+            c.executemany("DELETE FROM login_attempts WHERE rowid=?", [(i,) for i in attempt_ids])
+            c.execute("UPDATE users SET failures=0, locked_until=0, last_login=? WHERE id=?", (now(), user_id))
+
+    def login_attempt_rows(self) -> int:
+        return self._exec("SELECT COUNT(*) n FROM login_attempts")[0]["n"]
 
     def update_user(self, user_id: int, **fields) -> None:
         allowed = {"display_name", "role", "active", "password_hash", "failures", "locked_until", "last_login"}

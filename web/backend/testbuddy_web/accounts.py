@@ -3,8 +3,15 @@
 Every /api/ request passes one guard (install()):
 - Requests that change something must carry the header X-TestBuddy: 1. Browsers do not let other websites add
   it, so a malicious page cannot make your browser act in Test Buddy (cross-site request forgery). The session
-  cookie is also SameSite=Strict and HttpOnly.
-- Apart from /api/auth/*, a logged-in session is required, and the role must allow the route (auth.needed_role).
+  cookie is also SameSite=Strict and HttpOnly. As further layers, such a request is refused when the browser says
+  it comes from another site: an Origin header that is not this server's own address (the Host the browser used;
+  forwarded headers are never trusted; TB_TRUSTED_ORIGINS adds addresses, e.g. behind a proxy that changes the
+  Host), or Sec-Fetch-Site other than same-origin / none.
+- Every API route has an explicit lowest role in auth.ROUTE_ROLES, found by the route's path template (so
+  /api/runs/7 is checked as /api/runs/{run_id}). A route missing from that table is refused for everyone; an
+  address that is no route answers 404, but only after login, so it reveals nothing.
+- Logging in is limited per username (known or not, so the answers do not reveal who has an account) and per
+  client address. Logging in and changing the password start a new session; the old one stops working.
 Plans and runs belong to a project. Admins see all projects; others see the projects they are members of.
 Something in a project you cannot see answers "not found", so its existence is not revealed either.
 """
@@ -16,12 +23,15 @@ from contextvars import ContextVar
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
+from starlette.routing import Match
 
 from . import auth
 from .db import Database, now
 
 CURRENT_USER: ContextVar[dict | None] = ContextVar("tb_user", default=None)
+_TRUSTED_ORIGINS_ENV = "TB_TRUSTED_ORIGINS"
 REQUESTED_PROJECT: ContextVar[str] = ContextVar("tb_project", default="")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 LOCAL_HOSTS = ("127.0.0.1", "::1", "localhost", "testclient")
@@ -75,10 +85,13 @@ def visible_projects(db: Database) -> list[dict]:
 
 
 def current_project(db: Database) -> int:
-    """The project chosen in the page (X-Project header) if this person may see it, else their first one."""
-    wanted = REQUESTED_PROJECT.get()
-    if wanted.isdigit() and can_see(int(wanted)) and db.get_project(int(wanted)):
-        return int(wanted)
+    """The project chosen in the page (X-Project header), else this person's first one. A project they cannot see,
+    or one that does not exist, is refused with the same answer (so it does not reveal which projects exist)."""
+    wanted = REQUESTED_PROJECT.get().strip()
+    if wanted:
+        if wanted.isdigit() and can_see(int(wanted)) and db.get_project(int(wanted)):
+            return int(wanted)
+        raise HTTPException(403, "You cannot use this project. Choose one of your projects.")
     mine = visible_projects(db)
     if not mine:
         raise HTTPException(403, "You are not in any project yet. Ask an admin to add you to one.")
@@ -97,15 +110,54 @@ def _public_user(u: dict | None) -> dict | None:
 
 # ---------------------------------------------------------------- the guard and the routes
 
+def cross_site_problem(request: Request) -> str | None:
+    """Why a request that changes something looks like it comes from another website, or None. Browsers always
+    send Origin on such requests and modern ones send Sec-Fetch-Site; other clients (scripts, tests) send neither
+    and still need the X-TestBuddy header and a session."""
+    import os
+    site = (request.headers.get("sec-fetch-site") or "").lower()
+    if site and site not in ("same-origin", "none"):
+        return f"the browser says this request comes from another site ({site})"
+    origin = (request.headers.get("origin") or "").rstrip("/").lower()
+    if not origin:
+        return None
+    host = (request.headers.get("host") or "").lower()
+    own = {f"{request.url.scheme}://{host}"} if host else set()
+    own |= {o.strip().rstrip("/").lower() for o in os.environ.get(_TRUSTED_ORIGINS_ENV, "").split(",") if o.strip()}
+    if origin not in own:
+        return f"it comes from {origin}, not from this Test Buddy page"
+    return None
+
+
+def route_template(app: FastAPI, scope) -> tuple[str | None, bool]:
+    """(the path template of the /api/ route this request is for, or None; whether some route has this path but
+    not this method)."""
+    other_method = False
+    for r in app.router.routes:
+        if isinstance(r, APIRoute) and r.path.startswith("/api/"):
+            match, _ = r.matches(scope)
+            if match == Match.FULL:
+                return r.path, False
+            if match == Match.PARTIAL:
+                other_method = True
+    return None, other_method
+
+
 def install(app: FastAPI, db: Database) -> None:
+    limiter = app.state.login_limiter = auth.LoginLimiter(db)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
         if not path.startswith("/api/"):
             return await call_next(request)
-        if request.method not in SAFE_METHODS and request.headers.get("x-testbuddy") != "1":
-            return JSONResponse({"detail": "Refused: changes must come from the Test Buddy page."}, status_code=403)
+        if request.method not in SAFE_METHODS:
+            if request.headers.get("x-testbuddy") != "1":
+                return JSONResponse({"detail": "Refused: changes must come from the Test Buddy page."},
+                                    status_code=403)
+            why = cross_site_problem(request)
+            if why:
+                return JSONResponse({"detail": f"Refused: {why}."}, status_code=403)
         token = request.cookies.get(auth.COOKIE)
         user = None
         if token:
@@ -113,16 +165,27 @@ def install(app: FastAPI, db: Database) -> None:
                                            auth.SESSION_MAX)
         CURRENT_USER.set(user)
         REQUESTED_PROJECT.set(request.headers.get("x-project", ""))
-        if not path.startswith("/api/auth/"):
-            if not user:
-                return JSONResponse({"detail": "Please log in."}, status_code=401)
-            need = auth.needed_role(request.method, path)
-            if auth.RANK[user["role"]] < auth.RANK[need]:
-                return JSONResponse({"detail": f"Your role ({user['role']}) cannot do this: it needs {need}."},
-                                    status_code=403)
+        template, other_method = route_template(app, request.scope)
+        need = auth.needed_role(request.method, template) if template else None
+        if need == auth.PUBLIC:
+            return await call_next(request)
+        if not user:
+            return JSONResponse({"detail": "Please log in."}, status_code=401)
+        if template is None:
+            if other_method:
+                return JSONResponse({"detail": "Method Not Allowed"}, status_code=405)
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        if need is None:                               # a route nobody gave a role: closed until someone does
+            return JSONResponse({"detail": "This part of Test Buddy is not open to anyone."}, status_code=403)
+        if auth.RANK[user["role"]] < auth.RANK[need]:
+            return JSONResponse({"detail": f"Your role ({user['role']}) cannot do this: it needs {need}."},
+                                status_code=403)
         return await call_next(request)
 
     def start_session(request: Request, response: Response, user_id: int) -> None:
+        old = request.cookies.get(auth.COOKIE)
+        if old:                                         # a new login never keeps using an earlier token
+            db.delete_session(auth.token_hash(old))
         token = auth.new_token()
         db.create_session(auth.token_hash(token), user_id)
         response.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_MAX, httponly=True, samesite="strict",
@@ -161,21 +224,22 @@ def install(app: FastAPI, db: Database) -> None:
     @app.post("/api/auth/login")
     def auth_login(body: LoginBody, request: Request, response: Response):
         username = auth.clean_username(body.username) or ""
+        name_key = username or body.username.strip().lower()[:100]
+        client = request.client.host if request.client else ""   # forwarded only via TB_TRUSTED_PROXIES
         row = db.user_row(username) if username else None
         t = time.time()
-        if row and row["locked_until"] > t:
-            db.add_audit(username, "login.locked")
-            minutes = max(1, round((row["locked_until"] - t) / 60))
+        # The attempt is counted before the password is checked (see auth.LoginLimiter): a locked unknown name
+        # answers exactly like a locked account, and attempts sent at the same moment cannot all get through.
+        wait, attempt = limiter.reserve(row["id"] if row else None, "" if row else name_key, client, t)
+        if wait > 0:
+            db.add_audit(username or "?", "login.locked")
+            minutes = max(1, round(wait / 60))
             raise HTTPException(429, f"Too many wrong passwords. Try again in {minutes} minute(s), or ask an admin.")
         good = auth.verify_password(body.password, row["password_hash"] if row else auth.DUMMY_HASH)
         if not (row and good and row["active"]):
-            if row:
-                failures = (0 if row["locked_until"] else row["failures"]) + 1      # a lock that ran out starts over
-                db.update_user(row["id"], failures=failures,
-                               locked_until=t + auth.LOCK_SECONDS if failures >= auth.MAX_FAILURES else 0)
-            db.add_audit(username or "?", "login.failed")
+            db.add_audit(username or "?", "login.failed")                   # already counted above
             raise HTTPException(401, "Wrong username or password.")
-        db.update_user(row["id"], failures=0, locked_until=0, last_login=now())
+        limiter.succeeded(row["id"], attempt)                                # failures start over
         start_session(request, response, row["id"])
         CURRENT_USER.set(db.get_user(row["id"]))
         audit(db, "login")
@@ -192,7 +256,7 @@ def install(app: FastAPI, db: Database) -> None:
         return state()
 
     @app.post("/api/auth/password")
-    def auth_password(body: PasswordBody, request: Request):
+    def auth_password(body: PasswordBody, request: Request, response: Response):
         user = me()
         row = db.user_row(user["username"])
         if not auth.verify_password(body.current, row["password_hash"]):
@@ -201,7 +265,8 @@ def install(app: FastAPI, db: Database) -> None:
         if problem:
             raise HTTPException(422, {"errors": [problem]})
         db.update_user(user["id"], password_hash=auth.hash_password(body.new))
-        db.delete_user_sessions(user["id"], keep=auth.token_hash(request.cookies.get(auth.COOKIE, "")))
+        db.delete_user_sessions(user["id"])             # every session ends, this one too ...
+        start_session(request, response, user["id"])    # ... and this browser gets a fresh one
         audit(db, "password.change", user["username"])
         return {"ok": True}
 

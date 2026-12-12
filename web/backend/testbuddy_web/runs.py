@@ -14,6 +14,7 @@ from testbuddy.plan import Plan, Step, plan_from_dict
 from testbuddy.report import write_report
 from testbuddy.runner import run_plan
 
+from .appfiles import AppFileError
 from .db import Database, now
 
 APPROVAL_TIMEOUT = 600          # seconds: no answer in 10 minutes = not approved
@@ -113,7 +114,8 @@ class RunManager:
 
     def _run(self, run_id: int, plan: Plan, done: Callable[[], None]) -> None:
         try:
-            settings = self.db.settings()
+            settings = {**self.db.settings(),                # the run's project decides which app folder
+                        "_project_id": (self.db.get_run(run_id) or {}).get("project_id")}
             opening = {"web": "Opening the browser...", "api": "Starting..."}.get(
                 plan.platform, "Opening the app on the device (installing it can take a minute)...")
             self.db.update_run(run_id, status="STARTING", started=now(), message=opening)
@@ -155,6 +157,9 @@ class RunManager:
                                seconds=result.seconds, folder=result.folder, device=result.device,
                                steps=[asdict(s) for s in result.steps], current_step=None, approval=None,
                                diagnosis=result.diagnosis or None)
+        except AppFileError as e:                            # a setup problem the person can fix
+            self.db.update_run(run_id, status="ERROR", message=str(e), finished=now(), approval=None,
+                               current_step=None)
         except Exception as e:                               # never leave a run "running" forever
             self.db.update_run(run_id, status="ERROR", message=f"Test Buddy problem: {e}", finished=now(),
                                approval=None, current_step=None)

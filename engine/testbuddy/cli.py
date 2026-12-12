@@ -47,6 +47,7 @@ from .drivers import driver_for
 from .plan import PlanError, Step, app_file_exists, load_plan, load_plans
 from .report import write_report
 from .runner import BLOCKED, ERROR, FAILED, PASSED, run_plan
+from .safety import preapproved_api_change
 
 MAX_PARALLEL = 8
 MARK = {PASSED: "PASS", FAILED: "FAIL", BLOCKED: "BLOCK", "SKIPPED": "skip", ERROR: "ERROR"}
@@ -56,7 +57,11 @@ def ask_approval(step: Step, reason: str) -> bool:
     if not sys.stdin.isatty():
         print(f"  ! Step '{step.summary()}' {reason}. No one to approve it here, so it is blocked.")
         return False
-    answer = input(f"  ? Step '{step.summary()}' {reason}. Run it? Type yes to approve: ").strip().lower()
+    try:
+        answer = input(f"  ? Step '{step.summary()}' {reason}. Run it? Type yes to approve: ").strip().lower()
+    except EOFError:                         # stdin closed: no one can answer, so it is not approved
+        print(f"\n  ! No answer, so step '{step.summary()}' is blocked.")
+        return False
     return answer == "yes"
 
 
@@ -154,6 +159,9 @@ def cmd_run(a) -> int:
                 say(f"          {res.message}")
 
         def approve(step, reason):
+            if getattr(a, "approve_api_changes", False) and preapproved_api_change(step, reason):
+                say(f"          approved up front (--approve-api-changes): {step.summary()}")
+                return True
             with printing:                   # one question at a time
                 return ask_approval(step, reason)
         result = run_plan(plan, driver, out_root=a.out, timeout=a.timeout, approve=approve, on_step=show)
@@ -719,6 +727,9 @@ def main(argv=None) -> int:
     r.add_argument("--server", default="", help="websites and APIs: test on this server instead, keeping each "
                    "plan's path, e.g. https://staging.example.com")
     r.add_argument("--junit", default="", help="write JUnit XML results here (for CI)")
+    r.add_argument("--approve-api-changes", action="store_true",
+                   help="APIs: approve POST, PUT and PATCH requests without asking (for CI against a test server). "
+                        "Deleting, paying, ordering and confirming still need a person")
     r.add_argument("--summary", default="", help="write a Markdown summary here")
     r.add_argument("--slack", action="store_true", help="send a summary to Slack afterwards (TB_SLACK_WEBHOOK)")
     r.add_argument("--teams", action="store_true", help="send a summary to Microsoft Teams afterwards (TB_TEAMS_WEBHOOK)")

@@ -9,7 +9,9 @@ maestro.py); iPhone apps: appium-java-ios, appium-python-ios (XCUITest); APIs: a
 The exported test does what Test Buddy does, with the same locators, waits and checks. What stays the same:
 - Secrets are never written into the code: env:NAME and {{env:NAME}} read the environment variable when it runs.
 - Steps Test Buddy asks a person about (pay, order, delete...) are marked RISKY and refuse to run unless the
-  environment variable TB_APPROVE_RISKY is "yes". Set it only in a test environment.
+  environment variable TB_APPROVE_RISKY is "yes". Set it only in a test environment. API requests that can change
+  data (POST, PUT, PATCH) are asked about too; TB_APPROVE_API_CHANGES=yes allows just those (deleting, paying and
+  ordering still need TB_APPROVE_RISKY=yes).
 What is not exported: screenshots, reports, the bug detective and healing (they belong to Test Buddy itself).
 Python files work with pytest and also run on their own: python test_file.py
 """
@@ -22,7 +24,7 @@ from datetime import date
 from .drivers.selenium_web import _css_string, _xpath_literal
 from .locators import android_strategy, ios_strategy, parse_locator, predicate_string
 from .plan import GESTURES, Plan, Step
-from .safety import needs_approval
+from .safety import API_CHANGE, needs_approval
 
 FORMATS = {
     "playwright-python": {"label": "Playwright (Python)", "platform": "web", "ext": "py"},
@@ -164,6 +166,8 @@ def _header(plan: Plan, how_to_run: list[str], comment: str) -> list[str]:
         lines.append(f"Secrets are read from environment variables (never written here): {', '.join(secrets)}.")
     if any(needs_approval(s) for s in plan.steps):
         lines.append("Steps marked RISKY only run when TB_APPROVE_RISKY=yes. Set it only in a test environment.")
+        if any(needs_approval(s) == API_CHANGE for s in plan.steps):
+            lines.append("API requests that can change data also run with TB_APPROVE_API_CHANGES=yes (test servers only).")
     return [comment + (" " + x if x else "") for x in lines]
 
 
@@ -226,9 +230,13 @@ def secret(name):
 
 
 def approve(step, why):
-    """Test Buddy asks a person before this step. Here: only with TB_APPROVE_RISKY=yes (test environments only)."""
+    """Test Buddy asks a person before this step. Here: only with TB_APPROVE_RISKY=yes (test environments only).
+    A request that only can change data (POST, PUT, PATCH) is also allowed by TB_APPROVE_API_CHANGES=yes."""
+    if why == "@API_CHANGE@" and os.environ.get("TB_APPROVE_API_CHANGES", "").lower() == "yes":
+        return
     if os.environ.get("TB_APPROVE_RISKY", "").lower() != "yes":
-        raise RuntimeError(f"RISKY step '{step}' {why}. It was not run. Set TB_APPROVE_RISKY=yes to allow it, "
+        also = " (or TB_APPROVE_API_CHANGES=yes for plain API changes)" if why == "@API_CHANGE@" else ""
+        raise RuntimeError(f"RISKY step '{step}' {why}. It was not run. Set TB_APPROVE_RISKY=yes{also} to allow it, "
                            "only in a test environment.")
 
 
@@ -245,7 +253,7 @@ def until(what, check, timeout=TIMEOUT):
         if time.monotonic() >= end:
             raise AssertionError(str(last) if last else what)
         time.sleep(0.2)
-'''
+'''.replace("@API_CHANGE@", API_CHANGE)
 
 
 def _py_value(step: Step) -> str:

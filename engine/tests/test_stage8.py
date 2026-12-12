@@ -127,16 +127,19 @@ class ExportedCodeRunsTests(unittest.TestCase):
         name, code = export_plan(plan, fmt)
         path = Path(self.out) / name
         path.write_text(code, encoding="utf-8")
-        base = {k: v for k, v in os.environ.items() if k != "TB_APPROVE_RISKY"}
+        base = {k: v for k, v in os.environ.items() if k not in ("TB_APPROVE_RISKY", "TB_APPROVE_API_CHANGES")}
         base.update({"TB_WEB_PASSWORD": "buddy123", "TB_START_URL": self.url, "TB_BASE_URL": self.url + "api/", **env})
         return subprocess.run([sys.executable, "-I", str(path)], capture_output=True, text=True, env=base,
                               timeout=180)
 
     def test_api_export_passes_and_finds_the_bug(self):
-        good = self.run_export("api-demo-cart.json", "api-python")
+        refused = self.run_export("api-demo-cart.json", "api-python")
+        self.assertNotEqual(refused.returncode, 0)                       # its POST needs permission
+        self.assertIn("TB_APPROVE_API_CHANGES", refused.stderr)
+        good = self.run_export("api-demo-cart.json", "api-python", TB_APPROVE_API_CHANGES="yes")
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn("PASSED", good.stdout)
-        bug = self.run_export("api-demo-quantity-bug.json", "api-python")
+        bug = self.run_export("api-demo-quantity-bug.json", "api-python", TB_APPROVE_API_CHANGES="yes")
         self.assertNotEqual(bug.returncode, 0)
         self.assertIn("json=total is '24.5'", bug.stderr)
 
@@ -187,7 +190,7 @@ class ParallelTests(unittest.TestCase):
         copy = Path(self.out) / "copy-of-cart.json"                  # the same plan (same name) twice
         shutil.copy(EXAMPLES / "api-demo-cart.json", copy)
         runs = Path(self.out) / "runs"
-        args = ["run", str(EXAMPLES / "api-demo-cart.json"), str(EXAMPLES / "api-demo-quantity-bug.json"),
+        args = ["run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), str(EXAMPLES / "api-demo-quantity-bug.json"),
                 str(copy), "--server", self.url, "--out", str(runs), "--junit", str(junit), "--no-open"]
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
         try:
@@ -216,7 +219,7 @@ class ParallelTests(unittest.TestCase):
 
     def test_parallel_is_limited(self):
         with contextlib.redirect_stdout(io.StringIO()) as text:
-            main(["run", str(EXAMPLES / "api-demo-cart.json"), "--server", self.url, "--out", self.out,
+            main(["run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), "--server", self.url, "--out", self.out,
                   "--parallel", "50", "--no-open"])
         self.assertIn("Running up to 8 tests", text.getvalue())
 

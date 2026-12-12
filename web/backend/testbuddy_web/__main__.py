@@ -10,6 +10,20 @@ import webbrowser
 from pathlib import Path
 
 
+def server_options(env=None) -> dict:
+    """How the web server treats X-Forwarded-For / X-Forwarded-Proto. Off unless TB_TRUSTED_PROXIES names the
+    reverse proxies (IP addresses, comma-separated) that terminate HTTPS in front of Test Buddy. Then, and only for
+    connections from those addresses, the client address and https come from the proxy's headers (so HSTS is sent,
+    the session cookie is Secure, and login limits count the real client). Without it nobody can fake them: the
+    server's own default would trust any program on this computer."""
+    import os
+    env = os.environ if env is None else env
+    trusted = [p.strip() for p in (env.get("TB_TRUSTED_PROXIES") or "").split(",") if p.strip()]
+    if not trusted:
+        return {"proxy_headers": False, "forwarded_allow_ips": ""}
+    return {"proxy_headers": True, "forwarded_allow_ips": ",".join(trusted)}
+
+
 def reset_password(username: str, data_dir: str | None) -> int:
     from . import auth
     from .app import DEFAULT_DATA
@@ -53,7 +67,8 @@ def main() -> None:
     print(f"Test Buddy is starting at {url}  (press Ctrl+C to stop)")
     if not a.no_open:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    uvicorn.run(create_app(a.data_dir), host="127.0.0.1", port=a.port, log_level="warning")   # this computer only
+    uvicorn.run(create_app(a.data_dir), host="127.0.0.1", port=a.port, log_level="warning",   # this computer only
+                **server_options())
 
 
 if __name__ == "__main__":
