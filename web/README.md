@@ -8,13 +8,15 @@ not reachable from other computers: hosting it for a team (HTTPS, a server) come
 
 ## One-time setup
 
-Needs Python 3.10+ and Node.js 20+. From the repository folder:
+Needs Python 3.10+ and Node.js 20+; use Python 3.11 or newer (3.10 is a legacy compatibility environment with known
+unresolved vulnerabilities, not recommended for production or hosted use). From the repository folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File web\setup.ps1
 ```
 
-This creates `.venv` (Python packages), downloads the test browser for website tests (Chromium from Playwright,
+This creates `.venv` (Python packages, the exact hash-checked versions from the lockfile for your Python; see
+[requirements/README.md](../requirements/README.md)), downloads the test browser for website tests (Chromium from Playwright,
 about 150 MB, once) and builds the web interface. Nothing is installed system-wide. If that browser download is
 blocked (some work networks), setup continues: choose **Selenium** in Devices & settings to test websites with the
 Chrome or Edge already on the computer.

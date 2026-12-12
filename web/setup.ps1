@@ -1,13 +1,14 @@
 # One-time setup of the Test Buddy web app. Run from the repository folder:
 #   powershell -ExecutionPolicy Bypass -File web\setup.ps1
-# Needs Python 3.10+ and Node.js 20+. Installs only into this folder (.venv and web\frontend\node_modules).
+# Needs Python 3.10+ (use 3.11+: 3.10 is a legacy environment with known vulnerabilities) and Node.js 20+. Installs only into this folder (.venv and web\frontend\node_modules).
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 Write-Host "1/4 Python environment (.venv)..."
 if (-not (Test-Path "$root\.venv")) { python -m venv "$root\.venv" }
-& "$root\.venv\Scripts\python.exe" -m pip install --quiet --upgrade pip
-& "$root\.venv\Scripts\python.exe" -m pip install --quiet -e "$root\engine" -e "$root\web\backend[test]"
+# Exact, hash-checked versions from the lockfile for this Python (requirements\README.md), pip itself included;
+# refuses Python below 3.10.
+& "$root\.venv\Scripts\python.exe" "$root\requirements\install.py" web
 if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed." }
 
 Write-Host "2/4 Test browser for website testing (Chromium from Playwright, about 150 MB, once)..."

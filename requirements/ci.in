@@ -1,0 +1,10 @@
+# Input for requirements/ci.lock: what the "tests" and "dependency-audit" jobs (and web\setup.ps1) install.
+# The packages and their ranges come from engine/pyproject.toml and web/backend/pyproject.toml; do not list them
+# here. Regenerate the lock as described in requirements/README.md.
+-e ./engine[visual,web,selenium,claude,maestro]
+-e ./web/backend[test]
+# Build backend, so our own packages are installed with --no-build-isolation from a pinned, hashed setuptools.
+setuptools>=68
+# pip itself, pinned and hashed: install.py installs it in the same hash-checked step as everything else, so no
+# unpinned "pip install --upgrade pip" is needed (a new venv's bundled pip can have known vulnerabilities).
+pip>=26.3.1

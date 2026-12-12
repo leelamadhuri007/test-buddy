@@ -1,0 +1,12 @@
+# Input for requirements/demo.lock: what the "demo-plans" job installs (a minimal customer-style install of the
+# engine with only the visual and web extras). Regenerate the lock as described in requirements/README.md.
+-e ./engine[visual,web]
+# Lock-only limit (Playwright's greenlet): greenlet 3.2.5 has no Windows wheel for Python 3.9; 3.2.4 is the last that has.
+greenlet<3.2.5 ; python_version < "3.10"
+# Build backend, so the engine is installed with --no-build-isolation from a pinned, hashed setuptools.
+setuptools>=68
+# pip itself, pinned and hashed: install.py installs it in the same hash-checked step as everything else, so no
+# unpinned "pip install --upgrade pip" is needed (a new venv's bundled pip can have known vulnerabilities).
+# pip 26.1+ needs Python 3.10: the Python 3.9 lock gets 26.0.1, whose known advisories the legacy audit reports.
+pip>=26.3.1 ; python_version >= "3.10"
+pip>=26.0.1 ; python_version < "3.10"
