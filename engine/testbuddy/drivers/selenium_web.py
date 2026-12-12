@@ -17,6 +17,7 @@ import threading
 import time
 from urllib.parse import urljoin
 
+from .. import netpolicy
 from ..locators import Locator
 from . import DriverError, ElementNotFound
 from .web import _SCREEN_JS
@@ -86,6 +87,7 @@ class SeleniumWebDriver:
         self._d = None
         self._lock = threading.RLock()            # one WebDriver command at a time
         self._errors: list[str] = []
+        self._proxy = None                       # netpolicy.EgressProxy (not with a Grid)
 
     # ------------------------------------------------------------------ session
 
@@ -111,6 +113,36 @@ class SeleniumWebDriver:
                 opts.add_argument(f"--window-size={self.width},{self.height + 120}")
                 opts.set_capability("goog:loggingPrefs", {"browser": "ALL"})
 
+            # every page and request goes through the checking proxy (netpolicy.EgressProxy). A Grid's browsers
+            # run on other computers and cannot reach it: refused when Test Buddy is shared (hosted mode).
+            from .web import CHROMIUM_PROXY_ARGS, firefox_proxy_prefs
+            if self.grid:
+                if netpolicy.hosted():
+                    raise DriverError("A Selenium Grid cannot be used when Test Buddy is shared (TB_DEPLOYMENT="
+                                      "hosted): its browsers run on other computers, where Test Buddy cannot check "
+                                      "which addresses they reach. Leave the Grid address empty to use the "
+                                      "browsers on this server.")
+            else:
+                self._proxy = netpolicy.EgressProxy(blocked=self._blocked)
+                if name == "firefox":
+                    for k, v in firefox_proxy_prefs(self._proxy.url).items():
+                        opts.set_preference(k, v)
+                else:
+                    opts.add_argument(f"--proxy-server={self._proxy.url}")
+                    for arg in CHROMIUM_PROXY_ARGS:
+                        opts.add_argument(arg)
+            if name != "firefox":                       # only the test's own requests (as Playwright does):
+                for arg in ("--disable-background-networking", "--disable-component-update",   # no updates,
+                            "--disable-sync", "--no-first-run", "--no-default-browser-check",  # sign-in or sync
+                            "--disable-component-extensions-with-background-pages", "--disable-default-apps",
+                            "--disable-client-side-phishing-detection", "--disable-domain-reliability",
+                            "--metrics-recording-only", "--no-service-autorun", "--no-pings",
+                            "--disable-search-engine-choice-screen",
+                            "--disable-features=OptimizationHints,MediaRouter,DialMediaRouteProvider,Translate,"
+                            "CertificateTransparencyComponentUpdater,NetworkTimeServiceQuerying,SigninInterceptBubble,"
+                            "ChromeSignin,OptimizationGuideModelDownloading,AutofillServerCommunication"):
+                    opts.add_argument(arg)
+
             def launch():
                 if self.grid:
                     return webdriver.Remote(command_executor=self.grid, options=opts)
@@ -128,10 +160,12 @@ class SeleniumWebDriver:
                     opts.add_argument("--disable-dev-shm-usage")
                     self._d = launch()
             except WebDriverException as e:
+                self._close_proxy()
                 first = (str(e).splitlines() or [type(e).__name__])[0][:200]
                 raise DriverError(f"Could not open the website {self.url}: could not start {NAMES[name]}{where} "
                                   f"({first})") from None
             except Exception as e:                      # e.g. the Grid address cannot be reached
+                self._close_proxy()
                 if not self.grid:
                     raise
                 raise DriverError(f"Could not reach the Selenium Grid at {self.grid} ({type(e).__name__}: "
@@ -139,8 +173,10 @@ class SeleniumWebDriver:
             try:
                 self._size_page()
                 self._d.set_page_load_timeout(60)
+                self._check_address(self.url)
                 self._d.get(self.url)
                 self._wait_loaded()
+                self._check_landed()
                 self._check_reached(self.url)
                 self._collect_errors()
             except DriverError:
@@ -167,6 +203,15 @@ class SeleniumWebDriver:
                 except Exception:
                     pass
                 self._d = None
+            self._close_proxy()
+
+    def _close_proxy(self) -> None:
+        if self._proxy is not None:
+            self._proxy.close()
+            self._proxy = None
+
+    def _blocked(self, url: str, why: str) -> None:
+        self._errors.append(f"Blocked a request to {netpolicy._shown(url)}: {why}"[:300])
 
     # ------------------------------------------------------------------ helpers
 
@@ -354,14 +399,35 @@ class SeleniumWebDriver:
     def hide_keyboard(self) -> None:
         pass                                                   # no on-screen keyboard in a desktop browser
 
+    def _check_address(self, url: str) -> None:
+        why = netpolicy.browser_problem(url)
+        if why:
+            raise DriverError(f"Could not open {netpolicy._shown(url)}: {why}")
+
+    def _check_landed(self) -> None:
+        """Where the browser ended up (after any redirects) must be allowed too; otherwise leave the page. (Every
+        connection, redirect hops and background requests included, is already checked by the proxy; this gives a
+        clear message. A Grid in local mode has no proxy: then this is the only check.)"""
+        url = self._d.current_url or ""
+        why = netpolicy.browser_problem(url, resolve=False)
+        if why:
+            try:
+                self._d.get("about:blank")
+            except Exception:
+                pass
+            raise DriverError(f"The website sent the browser to {netpolicy._shown(url)}, which is not allowed: {why}")
+
     def open(self, address: str) -> None:
         from selenium.common.exceptions import WebDriverException
         with self._lock:
+            target = urljoin(self._d.current_url or self.url, address)
+            self._check_address(target)
             try:
-                self._d.get(urljoin(self._d.current_url or self.url, address))
+                self._d.get(target)
             except WebDriverException as e:
                 raise DriverError(f"Could not open {address}: {str(e).splitlines()[0][:200]}") from None
             self._wait_loaded()
+            self._check_landed()
             self._check_reached(address)
             self._collect_errors()                     # Firefox and Grid: watch the new page too
 

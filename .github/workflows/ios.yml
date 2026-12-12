@@ -85,7 +85,10 @@ jobs:
 
       - name: Check the setup
         working-directory: engine
-        run: python -m testbuddy doctor || true
+        # a report for people reading the log: a problem shows as a failed step (not hidden), and the plan run
+        # below fails by itself if the setup cannot run the plans
+        continue-on-error: true
+        run: python -m testbuddy doctor
 
       - name: Run the iPhone plans
         working-directory: engine

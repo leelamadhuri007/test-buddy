@@ -163,7 +163,7 @@ class DataRunTests(unittest.TestCase):
 
     def test_every_row_is_its_own_test(self):
         junit = Path(self.out) / "junit.xml"
-        code, out = run_cli(["run", str(EXAMPLES / "data-api-prices.json"), "--server", self.url, "--out", self.out,
+        code, out = run_cli(["run", "--approve-api-changes", str(EXAMPLES / "data-api-prices.json"), "--server", self.url, "--out", self.out,
                              "--junit", str(junit), "--no-open", "--parallel", "4"], {"TB_WEB_PASSWORD": "buddy123"})
         self.assertEqual(code, 1)                                            # rows 3 and 4 find the demo bugs
         self.assertIn("2 of 4 tests passed.", out)
@@ -185,7 +185,7 @@ class DataRunTests(unittest.TestCase):
             import playwright  # noqa: F401
         except ImportError:
             self.skipTest("Playwright is not installed")
-        code, out = run_cli(["run", str(EXAMPLES / "data-web-login.json"), "--server", self.url, "--out",
+        code, out = run_cli(["run", "--approve-api-changes", str(EXAMPLES / "data-web-login.json"), "--server", self.url, "--out",
                              self.out, "--no-open"], {"TB_WEB_PASSWORD": "buddy123"})
         if "Executable doesn't exist" in out or "playwright install" in out:
             self.skipTest("Playwright's browser is not installed")
@@ -306,7 +306,7 @@ class OpenApiTests(unittest.TestCase):
                                          data=json.dumps({"email": "demo@example.com", "password": "buddy123"}).encode())
             token = json.loads(urllib.request.urlopen(req).read())["token"]
             with mock.patch("builtins.input", return_value="no"):          # a person says no to the delete
-                code, text = run_cli(["run", str(folder), "--out", str(Path(out) / "runs"), "--no-open"],
+                code, text = run_cli(["run", "--approve-api-changes", str(folder), "--out", str(Path(out) / "runs"), "--no-open"],
                                      {"API_TOKEN": token})
             self.assertIn("[   PASS] Buddy Shop API: products", text)
             self.assertIn("[  BLOCK] Buddy Shop API: cart", text)                 # the delete waits for a person
@@ -370,7 +370,7 @@ class PostmanTests(unittest.TestCase):
                                   "--url", url + "api"])
             self.assertEqual(code, 0, text)
             self.assertIn("Read a Postman collection.", text)
-            code, text = run_cli(["run", out, "--out", str(Path(out) / "runs"), "--no-open"], {"PASSWORD": "buddy123"})
+            code, text = run_cli(["run", "--approve-api-changes", out, "--out", str(Path(out) / "runs"), "--no-open"], {"PASSWORD": "buddy123"})
             self.assertEqual(code, 0, text)
             self.assertIn("2 of 2 tests passed.", text)
             code, text = run_cli(["import", str(EXAMPLES / "import" / "buddy-shop.postman_collection.json"), "--out", out])

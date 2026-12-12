@@ -201,6 +201,32 @@ python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany 
   `results.json` or the report.
 - The device session is always closed, also after errors. A device or Appium problem is reported as ERROR, not
   as a test failure.
+- API requests that can change data (POST, PUT, PATCH) need approval like risky taps; DELETE always does. GET, HEAD
+  and OPTIONS do not. For unattended runs (CI), approve only these plain API changes with `run --approve-api-changes`
+  (or `TB_APPROVE_API_CHANGES=yes` for the MCP server and exported Python API tests); steps whose words say pay,
+  delete, transfer... stay blocked.
+- Where tests may connect (API requests, redirects, website pages; set these on the computer that runs Test Buddy):
+
+  | Variable | Meaning |
+  |---|---|
+  | `TB_DEPLOYMENT` | `local` (default): this computer and your network are allowed, cloud metadata addresses never. `hosted` (any other value too): only public addresses, plus the ones below |
+  | `TB_ALLOWED_HOSTS` | comma-separated host names or IPs that are allowed even when private (e.g. a staging server) |
+  | `TB_ALLOW_PRIVATE_NETWORK` | `yes` allows private network addresses in hosted mode |
+
+  Redirects are checked hop by hop (at most 5), and passwords, tokens and cookies are not sent on to another site.
+  Website tests (Playwright and Selenium, in both modes) send all browser traffic through a small checking proxy
+  that Test Buddy starts on 127.0.0.1: pages, redirect hops, images, scripts and background requests. Each name is
+  looked up once and the browser connects only to an address that was checked, so a name that changes its answer
+  (DNS rebinding) cannot reach a refused address. Refused requests are listed in the run's errors.
+  - Company proxy: in `local` mode, when this computer must use a proxy (`HTTPS_PROXY` / `HTTP_PROXY`, or the
+    Windows / macOS proxy settings; `NO_PROXY` respected), the checking proxy forwards through it. That proxy looks
+    names up itself, so then only the name (and addresses written as numbers) can be checked. `hosted` mode never
+    uses a company proxy: it connects itself so every address is checked.
+  - Selenium Grid: its browsers run on other computers and cannot use the checking proxy. A Grid is refused in
+    `hosted` mode; in `local` mode only the page address after each navigation is checked.
+- Secrets in evidence: header, JSON field and address parameter values named like passwords, tokens, keys, cookies,
+  sessions, PINs or OTPs, Bearer/Basic values, passwords in addresses, and every `env:NAME` value the run used, are
+  shown as `•••` in results, reports, saved requests and answers, and error messages.
 
 ## Bug detective, healing, visual comparison (no AI)
 

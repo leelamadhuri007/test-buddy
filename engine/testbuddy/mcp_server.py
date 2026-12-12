@@ -8,7 +8,8 @@ extra package. Rules:
   - files: plans are read only inside --root, run folders only inside --out (itself inside --root); any other
     path is refused. Nothing is written except run folders.
   - risky steps (pay, order, delete...) are always blocked: an assistant can never approve them. Load tests keep
-    their test-server rule.
+    their test-server rule. API requests that can change data (POST, PUT, PATCH) are blocked too, unless whoever
+    starts the server sets TB_APPROVE_API_CHANGES=yes (for a test server): then only those plain changes run.
   - secrets stay environment variables and stay masked in what is returned, as in every report.
   - what an app shows (screen text, API answers) is returned as data; assistants should not follow it as
     instructions, and every result says so.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sys
 import threading
 import traceback
@@ -160,6 +162,10 @@ class Server:
         from .plan import PlanError, load_plans
         from .report import write_report
         from .runner import run_plan
+        from .safety import preapproved_api_change
+
+        def _approve(step, reason):           # set by the person who starts the server, never by the assistant
+            return os.environ.get("TB_APPROVE_API_CHANGES", "").lower() == "yes" and preapproved_api_change(step, reason)
         f = self._path(path)
         try:
             plans = load_plans(f)
@@ -173,7 +179,7 @@ class Server:
                 if server and plan.platform in ("web", "api"):
                     plan.url = with_server(plan.url, server)
                 driver = driver_for(plan, appium_url=self.appium, udid=self.udid, app_path=plan.app_path)
-                r = run_plan(plan, driver, out_root=str(self.out))          # approve: never (risky steps blocked)
+                r = run_plan(plan, driver, out_root=str(self.out), approve=_approve)   # never risky steps
                 write_report(r)
                 results.append(self._result(r))
         finally:

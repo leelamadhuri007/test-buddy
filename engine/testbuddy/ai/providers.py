@@ -75,7 +75,8 @@ def _timeout() -> float:
 def _post_json(url: str, body: dict, headers: dict, provider: str, secret: str = "") -> dict:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": "TestBuddy", **headers})
-    hide = (lambda s: s.replace(secret, "•••")) if secret else (lambda s: s)
+    from ..redact import mask_text
+    hide = (lambda s: mask_text(s, (secret,) if secret else ()))       # the key itself, and anything key-shaped
     try:
         with urllib.request.urlopen(req, timeout=_timeout()) as r:
             return json.loads(r.read().decode("utf-8"))
@@ -196,7 +197,8 @@ class ClaudeProvider(Provider):
             if "credit balance" in str(e.message).lower():
                 raise AIError("The Claude account has no credit left: add credits in the Claude Console "
                               "(Settings > Billing), or use another provider.") from None
-            raise AIError(f"Claude answered HTTP {e.status_code}: {e.message}") from None
+            from ..redact import mask_text
+            raise AIError(mask_text(f"Claude answered HTTP {e.status_code}: {e.message}")) from None
         except anthropic.APIConnectionError:
             raise AIError("Could not reach Claude: check the internet connection.") from None
         if r.stop_reason == "refusal":

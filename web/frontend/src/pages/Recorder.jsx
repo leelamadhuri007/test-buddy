@@ -67,8 +67,8 @@ function Start({ onStarted }) {
       <label className="block text-sm font-medium">{ios ? 'Bundle id' : 'App package'}
         <input className="input mono mt-1" value={pkg} onChange={(e) => setPkg(e.target.value)} placeholder={ios ? 'com.saucelabs.mydemo.app.ios' : 'com.saucelabs.mydemoapp.android'} />
       </label>
-      <label className="mt-3 block text-sm font-medium">App file <span className="font-normal muted">(optional; otherwise the one in Devices &amp; settings{ios ? '; .app for the simulator, .ipa for an iPhone' : ''})</span>
-        <input className="input mono mt-1" value={path} onChange={(e) => setPath(e.target.value)} placeholder={ios ? '/Users/me/MyApp.app' : 'C:\\apps\\my-app.apk'} />
+      <label className="mt-3 block text-sm font-medium">App file <span className="font-normal muted">(optional; otherwise the one in Devices &amp; settings{ios ? '; .app for the simulator, .ipa for an iPhone' : ''}. The file name of an app in web/data/apps/&lt;project&gt;/ or web/data/apps/shared/ on the computer that runs Test Buddy)</span>
+        <input className="input mono mt-1" value={path} onChange={(e) => setPath(e.target.value)} placeholder={ios ? 'MyApp.app' : 'my-app.apk'} />
       </label>
       {ios && <p className="mt-2 text-xs muted">iPhone apps need Appium with the XCUITest driver on a Mac (Apple's rule) or a device cloud: set its address in Devices &amp; settings.</p>}
       <button className="btn-primary mt-4" disabled={busy || !(pkg.trim() || (ios && path.trim()))} onClick={start}>

@@ -17,6 +17,7 @@ import time
 
 from testbuddy.drivers import DriverError, StepFailed
 from testbuddy.drivers.api import MASK, SECRET_KEY, ApiDriver, FieldNotFound, as_text, mask_json
+from testbuddy.redact import mask_headers, mask_text, mask_url
 from testbuddy.locators import Locator
 from testbuddy.plan import METHODS, Step
 from testbuddy.safety import needs_approval
@@ -99,11 +100,12 @@ class ApiRecorder:
         d = self.driver
         if self.active and d and d.last:
             last = d.last
-            body = mask_json(last["json"]) if last["json"] is not None else None
-            answer = {"method": last["method"], "url": d.mask(last["url"]), "status": last["status"],
+            known = d.secret_values
+            body = mask_json(last["json"], known) if last["json"] is not None else None
+            answer = {"method": last["method"], "url": mask_url(last["url"], known), "status": last["status"],
                       "ms": last["ms"], "json": body,
-                      "text": "" if body is not None else d.mask(last["body"][:20000]),
-                      "headers": {k: (MASK if SECRET_KEY.search(k) else d.mask(v)) for k, v in last["headers"].items()}}
+                      "text": "" if body is not None else mask_text(last["body"][:20000], known),
+                      "headers": mask_headers(last["headers"], known)}
         return {"active": self.active, "url": self.url, "headers": self.headers, "steps": self.steps,
                 "saved": sorted(d.vars) if d else [], "answer": answer, "message": self.message}
 
@@ -142,6 +144,13 @@ class ApiRecorder:
             if bad:
                 raise ApiRecorderError(f"The header {bad[0]} holds a secret: use a saved value like "
                                        "Bearer {{token}}, or {{env:NAME}}.")
+            from urllib.parse import parse_qsl, urlsplit
+            in_address = [k for k, v in parse_qsl(urlsplit(path).query, keep_blank_values=True)
+                          if SECRET_KEY.search(k) and v and not _TEMPLATE.match(v)]
+            if in_address:
+                raise ApiRecorderError(f"The address part {in_address[0]}= holds a secret. Enter {{{{env:NAME}}}} "
+                                       "instead: the value is then read from the environment variable NAME on this "
+                                       "computer and never stored.")
             step = {"action": "request", "target": f"{method} {path}",
                     "description": description.strip() or f"Send {method} {path}"}
             if body:

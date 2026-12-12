@@ -19,6 +19,7 @@ import queue
 import threading
 from urllib.parse import urljoin
 
+from .. import netpolicy
 from ..locators import Locator
 from . import DriverError, ElementNotFound
 
@@ -71,6 +72,21 @@ def _css_string(value: str) -> str:
     return json.dumps(value)          # valid as a CSS string literal for attribute selectors
 
 
+# How a test browser is told to send everything through the checking proxy (netpolicy.EgressProxy):
+# Chromium-based browsers would skip a proxy for this computer's own addresses, and WebRTC can send UDP around a
+# proxy; both are switched off.
+CHROMIUM_PROXY_ARGS = ("--proxy-bypass-list=<-loopback>", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+
+
+def firefox_proxy_prefs(proxy_url: str) -> dict:
+    from urllib.parse import urlsplit as _split
+    p = _split(proxy_url)
+    return {"network.proxy.type": 1, "network.proxy.http": p.hostname, "network.proxy.http_port": p.port,
+            "network.proxy.ssl": p.hostname, "network.proxy.ssl_port": p.port,
+            "network.proxy.allow_hijacking_localhost": True, "network.proxy.no_proxies_on": "",
+            "network.proxy.share_proxy_settings": False, "media.peerconnection.ice.proxy_only": True}
+
+
 class WebDriver:
     def __init__(self, url: str, viewport: str = "1280x800", headless: bool = True, browser: str = "chromium",
                  device: str = ""):
@@ -87,6 +103,7 @@ class WebDriver:
         self._thread: threading.Thread | None = None
         self._pw = self._browser = self._page = None
         self._errors: list[str] = []
+        self._proxy = None                       # netpolicy.EgressProxy: every page and request goes through it
 
     # ------------------------------------------------------------------ worker thread
 
@@ -135,13 +152,25 @@ class WebDriver:
                 self.browser_name = profile.pop("default_browser_type", self.browser_name)
                 self.viewport = profile["viewport"]
             launcher = getattr(self._pw, self.browser_name)
-            self._browser = launcher.launch(headless=self.headless)
+            launch = {"headless": self.headless}
+            # all browser traffic goes through the checking proxy, in local and hosted mode (see netpolicy)
+            self._proxy = netpolicy.EgressProxy(blocked=self._blocked)
+            launch["proxy"] = {"server": self._proxy.url, "bypass": ""}
+            if self.browser_name == "chromium":
+                launch["args"] = list(CHROMIUM_PROXY_ARGS)
+            elif self.browser_name == "firefox":
+                launch["firefox_user_prefs"] = firefox_proxy_prefs(self._proxy.url)
+            self._browser = launcher.launch(**launch)
             ctx = self._browser.new_context(**profile) if profile else                 self._browser.new_context(viewport=self.viewport, device_scale_factor=1)
             self._page = ctx.new_page()
             self._page.on("pageerror", lambda e: self._errors.append(f"JavaScript error: {e}"[:300]))
             self._page.on("response", lambda r: r.status >= 500 and self._errors.append(
                 f"Server error {r.status} for {r.request.method} {r.url}"[:300]))
+            if netpolicy.hosted():                     # and each request the page starts gets a clear early refusal
+                ctx.route("**/*", netpolicy.browser_guard(blocked=self._blocked))
+            self._check_address(self.url)
             self._page.goto(self.url, wait_until="load", timeout=60000)
+            self._check_landed()
         except PwError as e:
             msg = str(e).splitlines()[0]
             if "Executable doesn't exist" in str(e):
@@ -157,6 +186,25 @@ class WebDriver:
             info["kind"] = f"{self.device} emulation in {_NAMES.get(self.browser_name, self.browser_name)} (not a real phone)"
         return info
 
+    def _blocked(self, url: str, why: str) -> None:
+        self._errors.append(f"Blocked a request to {netpolicy._shown(url)}: {why}"[:300])
+
+    def _check_address(self, url: str) -> None:
+        why = netpolicy.browser_problem(url)
+        if why:
+            raise DriverError(f"Could not open {netpolicy._shown(url)}: {why}")
+
+    def _check_landed(self) -> None:
+        """Where the browser ended up (after any redirects) must be allowed too; otherwise leave the page."""
+        why = netpolicy.browser_problem(self._page.url, resolve=False)
+        if why:
+            landed = netpolicy._shown(self._page.url)
+            try:
+                self._page.goto("about:blank")
+            except Exception:
+                pass
+            raise DriverError(f"The website sent the browser to {landed}, which is not allowed: {why}")
+
     def stop(self) -> None:
         if self._thread is None:
             return
@@ -171,6 +219,9 @@ class WebDriver:
                 except Exception:
                     pass
             self._browser = self._pw = self._page = None
+            if self._proxy:
+                self._proxy.close()
+                self._proxy = None
         try:
             self._run(_stop, timeout=60)
         finally:
@@ -255,10 +306,13 @@ class WebDriver:
     def open(self, address: str) -> None:
         def _open():
             from playwright.sync_api import Error as PwError
+            target = urljoin(self._page.url or self.url, address)
+            self._check_address(target)
             try:
-                self._page.goto(urljoin(self._page.url or self.url, address), wait_until="load", timeout=60000)
+                self._page.goto(target, wait_until="load", timeout=60000)
             except PwError as e:
                 raise DriverError(f"Could not open {address}: {str(e).splitlines()[0]}") from None
+            self._check_landed()
         self._run(_open)
 
     def press(self, key: str) -> None:

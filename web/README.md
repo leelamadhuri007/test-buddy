@@ -52,8 +52,16 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 - **Security details:** passwords at least 10 characters, not common, not containing the username; stored only as a
   salted scrypt hash. The session cookie is random, HttpOnly and SameSite=Strict, and only its SHA-256 is stored;
   a session ends after 12 hours without use and after 7 days at most. Every change must carry a header that only the
-  Test Buddy page sends, so other websites cannot act in Test Buddy through your browser. No passwords or keys are
-  written to the activity log.
+  Test Buddy page sends, so other websites cannot act in Test Buddy through your browser; a change is also refused
+  when the browser says it comes from another site (Origin, Sec-Fetch-Site). If Test Buddy is reached through a proxy
+  that changes the address, list the page's address in `TB_TRUSTED_ORIGINS` (e.g. `https://testbuddy.example`).
+  No passwords or keys are written to the activity log. Wrong passwords for names that do not exist are limited
+  like real accounts, and one computer can try at most 20 times in 15 minutes (counted in memory: a restart
+  resets it). Logging in or changing your password starts a new session; a password change ends all others.
+- **Every route has an explicit role** (`ROUTE_ROLES` in `auth.py`); a route missing from it is refused for everyone,
+  admins included. Choosing a project you are not a member of is refused. Answers carry security headers (a content
+  security policy, no framing, no sniffing, no caching of API answers; HSTS only over HTTPS); run files are
+  served sandboxed.
 
 ## Pages
 
@@ -71,6 +79,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 
 ## Rules
 
+- The recorder, the API recorder and the AI explorer exist once per server: while one is open only the person who
+  opened it (and admins, who may stop it) sees its screen, steps and answers; others see who is using it.
 - One device user at a time: a run or a recording. Starting another shows "The device is busy". **Run selected**
   and **Run all** queue app tests for the device instead ("Waiting for the device...").
 - Website and API tests do not need the device: up to the "at the same time" setting run together, the rest show
@@ -84,6 +94,16 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
   10 minutes means blocked.
 - Secrets are never stored: `env:NAME` values are read from the computer when the step runs and shown as hidden.
 - Run files are only served from inside their run folder.
+- App files (.apk, .ipa, or an .app folder for the iOS simulator) are only installed from the app folders on the
+  computer that runs Test Buddy: `web/data/apps/shared/` (every project) and `web/data/apps/<project id>/` (that
+  project only). Copy the file in, then give its file name in Devices & settings, the recorder or a plan. Any other
+  path, a link leading out of the folder, or a file that is not an app is refused with the same message whether it
+  exists or not. Device-cloud repository keys (e.g. `PRIVATE:my-app.apk`) are passed to the cloud unchanged.
+- Behind a reverse proxy (HTTPS): Test Buddy ignores `X-Forwarded-For` / `X-Forwarded-Proto` unless the request
+  comes from an address listed in `TB_TRUSTED_PROXIES` (comma-separated, e.g. `127.0.0.1` when the proxy runs on
+  the same computer). Only then are HSTS and per-person login limits based on what the proxy reports.
+- Login limits (5 wrong passwords per account, 20 per computer within 15 minutes) are kept in the database, so they
+  hold across simultaneous requests and restarts. Names and addresses are stored only as keyed hashes.
 - Data: `web/data/testbuddy.db` (SQLite: plans, runs, settings, accounts, projects, activity log) and
   `web/data/runs/` (reports, screenshots). Both are ignored by git; keep them private.
 
@@ -99,6 +119,14 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 ```powershell
 cd web\backend; ..\..\.venv\Scripts\python -m unittest discover -s tests -v
 ```
+
+- Security tests with Python's internet access cut off (only this computer reachable): from `web/backend`,
+  `python ../../engine/tests/offline_guard.py test_security.py` (from `engine`: `python tests/offline_guard.py
+  test_security.py`).
+- Dependency scans (CI job `dependency-audit` fails on any known Python vulnerability and on high or critical npm
+  ones): `pip freeze --exclude-editable > installed.txt`, then `pipx run pip-audit -r installed.txt --no-deps
+  --disable-pip`; and `npm audit --package-lock-only --audit-level=high` in `web/frontend`. Both send package names
+  and versions to PyPI / OSV and npm, nothing else.
 
 ## Status
 

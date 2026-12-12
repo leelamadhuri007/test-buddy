@@ -63,10 +63,10 @@ def load_rows(data, base_dir: str | Path | None = None) -> list[dict]:
         return []
     if isinstance(data, str):
         path = Path(data)
+        if base_dir is None:                             # e.g. the web app: never read a file from the server's disk
+            raise DataError(f"'data' names the file {data}, but this plan is not a file: paste the rows into the "
+                            "plan instead (Test data in the plan editor).")
         if not path.is_absolute():
-            if base_dir is None:
-                raise DataError(f"'data' names the file {data}, but this plan is not a file: paste the rows into the "
-                                "plan instead (Test data in the plan editor).")
             path = Path(base_dir) / path
         if not path.is_file():
             raise DataError(f"The test data file {path} was not found.")

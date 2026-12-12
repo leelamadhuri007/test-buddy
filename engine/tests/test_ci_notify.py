@@ -19,6 +19,7 @@ from testbuddy.drivers import driver_for
 from testbuddy.plan import plan_from_dict
 from testbuddy.report import write_report
 from testbuddy.runner import run_plan
+from testbuddy.safety import preapproved_api_change
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 TOKEN = "jira-secret-token-123"
@@ -102,7 +103,7 @@ class CiNotifyTests(unittest.TestCase):
     def _run(self, name):
         plan = plan_from_dict(json.loads((EXAMPLES / name).read_text(encoding="utf-8")))
         plan.url = self.api
-        r = run_plan(plan, driver_for(plan), out_root=self.out)
+        r = run_plan(plan, driver_for(plan), out_root=self.out, approve=preapproved_api_change)   # as --approve-api-changes
         write_report(r)
         return r
 
@@ -241,7 +242,7 @@ class CiNotifyTests(unittest.TestCase):
     def test_cli_sends_nothing_unless_asked(self):
         server = self.api.split("/demo-shop")[0]
         junit = Path(self.out) / "j" / "junit.xml"
-        code, out = self.cli("run", str(EXAMPLES / "api-demo-*.json"), "--server", server, "--no-open",
+        code, out = self.cli("run", "--approve-api-changes", str(EXAMPLES / "api-demo-*.json"), "--server", server, "--no-open",
                              "--out", self.out, "--junit", str(junit))
         self.assertEqual(code, 1)
         self.assertIn("1 of 2 tests passed.", out)
@@ -252,7 +253,7 @@ class CiNotifyTests(unittest.TestCase):
         server = self.api.split("/demo-shop")[0]
         summary = Path(self.out) / "gh-summary.md"
         os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
-        code, out = self.cli("run", str(EXAMPLES / "api-demo-*.json"), "--server", server, "--no-open",
+        code, out = self.cli("run", "--approve-api-changes", str(EXAMPLES / "api-demo-*.json"), "--server", server, "--no-open",
                              "--out", self.out, "--slack", "--jira", "--title", "Nightly")
         self.assertEqual(code, 1)
         self.assertIn("Slack: summary sent.", out)
@@ -267,11 +268,11 @@ class CiNotifyTests(unittest.TestCase):
 
     def test_cli_problems_do_not_change_the_result(self):
         os.environ["TB_SLACK_WEBHOOK"] = self.base + "/slack/bad"
-        code, out = self.cli("run", str(EXAMPLES / "api-demo-cart.json"), "--server",
+        code, out = self.cli("run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), "--server",
                              self.api.split("/demo-shop")[0], "--no-open", "--out", self.out, "--slack")
         self.assertEqual(code, 0)
         self.assertIn("Slack: not sent.", out)
-        code, out = self.cli("run", str(Path(self.out) / "missing-*.json"))
+        code, out = self.cli("run", "--approve-api-changes", str(Path(self.out) / "missing-*.json"))
         self.assertEqual(code, 3)
 
 

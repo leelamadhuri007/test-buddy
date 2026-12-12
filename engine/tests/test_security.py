@@ -1,0 +1,919 @@
+"""Phase 1 security: API approvals, the network destination policy, redirects and secret masking. From engine/:
+
+    ..\\.venv\\Scripts\\python -m unittest tests.test_security -v
+
+Everything runs against local test servers on 127.0.0.1 or with DNS answers replaced by mocks; nothing is sent to a
+real outside system.
+"""
+import http.server
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from testbuddy import netpolicy
+from testbuddy.drivers import DriverError
+from testbuddy.drivers.api import ApiDriver
+from testbuddy.netpolicy import NetworkPolicyError, Policy, check_url
+from testbuddy.plan import Step, plan_from_dict, PlanError
+from testbuddy.redact import MASK, mask_text, mask_url
+from testbuddy.runner import run_plan
+from testbuddy.safety import API_CHANGE, needs_approval, preapproved_api_change
+
+LOCAL = Policy("local", True, ())
+LOCAL_NO_PRIVATE = Policy("local", False, ())
+HOSTED = Policy("hosted", False, ())
+DUMMY_SECRET = "dummy-secret-7Hq2"            # never a real key
+
+
+# ------------------------------------------------------------------------------------------------ a local test server
+
+class Server:
+    """An HTTP server on 127.0.0.1 that records what it receives. routes: path -> (status, headers, body)."""
+
+    def __init__(self, routes=None, host="127.0.0.1"):
+        self.routes = routes or {}
+        self.received = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _any(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n).decode() if n else ""
+                outer.received.append({"method": self.command, "path": self.path, "headers": dict(self.headers),
+                                       "body": body})
+                status, headers, answer = outer.routes.get(self.path.split("?")[0], (200, {}, '{"ok": true}'))
+                if callable(answer):
+                    answer = answer(self)
+                data = answer.encode()
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _any
+
+            def log_message(self, *a):
+                pass
+        self.httpd = http.server.ThreadingHTTPServer((host, 0), Handler)
+        self.url = f"http://{host}:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def api_plan(*steps, url="http://127.0.0.1:1"):
+    return plan_from_dict({"name": "security", "platform": "api", "app": {"url": url}, "steps": list(steps)})
+
+
+# ------------------------------------------------------------------------------------------------ approvals
+
+class ApprovalTests(unittest.TestCase):
+    def step(self, method, path="/items", action="request", **kw):
+        return Step(action, f"{method} {path}", kw.get("value", ""), kw.get("description", ""))
+
+    def test_reading_methods_need_no_approval(self):
+        for m in ("GET", "HEAD", "OPTIONS"):
+            self.assertIsNone(needs_approval(self.step(m)), m)
+
+    def test_changing_methods_need_approval(self):
+        for m in ("POST", "PUT", "PATCH", "DELETE"):
+            self.assertTrue(needs_approval(self.step(m)), m)
+        self.assertEqual(needs_approval(self.step("DELETE")), "deletes something")
+        self.assertEqual(needs_approval(self.step("POST")), API_CHANGE)
+
+    def test_risky_words_still_win(self):
+        self.assertEqual(needs_approval(self.step("POST", "/checkout")), "buys or orders something")
+        self.assertEqual(needs_approval(self.step("POST", "/payments", description="Pay the invoice")), "moves money")
+
+    def test_unsupported_methods_are_refused_by_the_plan_check(self):
+        for m in ("TRACE", "CONNECT", "PROPFIND", "FOO"):
+            with self.assertRaises(PlanError, msg=m):
+                api_plan({"action": "request", "target": f"{m} /items"})
+
+    def test_load_tests_only_read(self):
+        for m in ("POST", "PUT", "PATCH", "DELETE"):
+            with self.assertRaises(PlanError, msg=m):
+                api_plan({"action": "load_test", "target": f"{m} /items", "value": "requests=5"})
+        api_plan({"action": "load_test", "target": "GET /items", "value": "requests=5"})
+
+    def test_a_changing_load_test_would_need_approval(self):
+        """Defence in depth: even if a load test with a changing method got past the plan check, it needs approval."""
+        self.assertTrue(needs_approval(self.step("POST", action="load_test")))
+        self.assertIsNone(needs_approval(self.step("GET", action="load_test")))
+
+    def test_preapproval_covers_only_plain_api_changes(self):
+        for m in ("POST", "PUT", "PATCH"):
+            s = self.step(m)
+            self.assertTrue(preapproved_api_change(s, needs_approval(s)), m)
+        for s in (self.step("DELETE"), self.step("POST", "/checkout"), self.step("POST", description="Pay now")):
+            self.assertFalse(preapproved_api_change(s, needs_approval(s)), s.target)
+
+
+class ApprovalRunTests(unittest.TestCase):
+    def setUp(self):
+        self.server = Server()
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.server.close()
+        self.tmp.cleanup()
+
+    def run_with(self, method, approve):
+        plan = api_plan({"action": "request", "target": "GET /a"}, {"action": "request", "target": f"{method} /b",
+                                                                   "body": {"x": 1}}, url=self.server.url)
+        asked = []
+
+        def approver(step, reason):
+            asked.append(reason)
+            return approve
+        with mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "local"}):
+            return run_plan(plan, ApiDriver(self.server.url), out_root=self.tmp.name, approve=approver), asked
+
+    def test_a_refused_change_is_never_sent(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            self.server.received.clear()
+            result, asked = self.run_with(method, False)
+            self.assertEqual(result.status, "BLOCKED", method)
+            self.assertEqual(result.steps[1].status, "BLOCKED")
+            self.assertEqual(len(asked), 1)
+            self.assertEqual([r["method"] for r in self.server.received], ["GET"], method)
+
+    def test_an_approved_change_is_sent(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            self.server.received.clear()
+            result, asked = self.run_with(method, True)
+            self.assertEqual(result.status, "PASSED", method)
+            self.assertEqual([r["method"] for r in self.server.received], ["GET", method])
+            self.assertIn("approved", result.steps[1].message)
+
+
+class CliPreapprovalTests(unittest.TestCase):
+    """testbuddy run --approve-api-changes: plain POST/PUT/PATCH run without a person; DELETE and risky words do not."""
+
+    def setUp(self):
+        self.server = Server()
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.server.close()
+        self.tmp.cleanup()
+
+    def run_cli(self, steps, *flags):
+        from testbuddy import cli
+        plan = Path(self.tmp.name) / "plan.json"
+        plan.write_text(json.dumps({"name": "ci", "platform": "api", "app": {"url": self.server.url},
+                                    "steps": steps}), encoding="utf-8")
+        junit = Path(self.tmp.name) / "junit.xml"
+        with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("builtins.print"):
+            cli.main(["run", str(plan), "--no-open", "--out", str(Path(self.tmp.name) / "runs"), "--junit", str(junit), *flags])
+        return junit.read_text(encoding="utf-8")
+
+    def test_without_the_flag_changes_are_blocked(self):
+        self.run_cli([{"action": "request", "target": "POST /items", "body": {"a": 1}}])
+        self.assertEqual(self.server.received, [])
+
+    def test_the_flag_approves_plain_changes_only(self):
+        self.run_cli([{"action": "request", "target": "POST /items", "body": {"a": 1}},
+                      {"action": "request", "target": "PUT /items/1", "body": {"a": 2}},
+                      {"action": "request", "target": "PATCH /items/1", "body": {"a": 3}},
+                      {"action": "request", "target": "DELETE /items/1"}], "--approve-api-changes")
+        self.assertEqual([r["method"] for r in self.server.received], ["POST", "PUT", "PATCH"])
+        self.server.received.clear()
+        self.run_cli([{"action": "request", "target": "POST /checkout", "body": {"a": 1}}], "--approve-api-changes")
+        self.assertEqual(self.server.received, [])
+
+
+# ------------------------------------------------------------------------------------------------ the network policy
+
+def fake_dns(*answers):
+    """getaddrinfo that answers with these addresses, one call after another (the last one repeats)."""
+    calls = []
+
+    def getaddrinfo(host, port, *a, **kw):
+        addr = answers[min(len(calls), len(answers) - 1)]
+        calls.append(host)
+        fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
+        return [(fam, socket.SOCK_STREAM, 6, "", (addr, port) if fam == socket.AF_INET else (addr, port, 0, 0))]
+    getaddrinfo.calls = calls
+    return getaddrinfo
+
+
+class PolicyTests(unittest.TestCase):
+    def refused(self, url, policy):
+        with self.assertRaises(NetworkPolicyError, msg=url):
+            check_url(url, policy)
+
+    def test_local_mode_keeps_local_testing_working(self):
+        for url in ("http://127.0.0.1:8765/demo-shop/", "http://[::1]:4723/", "http://10.0.2.2:3000/",
+                    "http://192.168.1.20/api", "https://172.16.4.4/"):
+            check_url(url, LOCAL)
+
+    def test_local_mode_can_refuse_the_private_network(self):
+        check_url("http://127.0.0.1:8000/", LOCAL_NO_PRIVATE)
+        for url in ("http://10.0.0.5/", "http://192.168.1.1/", "http://[fd00::5]/"):
+            self.refused(url, LOCAL_NO_PRIVATE)
+
+    def test_hosted_mode_refuses_internal_addresses(self):
+        for url in ("http://127.0.0.1/", "http://127.1.2.3:8080/", "http://[::1]/", "http://[::ffff:127.0.0.1]/",
+                    "http://10.0.0.1/", "http://172.16.0.1/", "http://192.168.0.1/", "http://100.64.0.1/",
+                    "http://[fc00::1]/", "http://[fd12:3456::1]/", "http://[fe80::1]/", "http://169.254.10.10/"):
+            self.refused(url, HOSTED)
+
+    def test_metadata_and_never_real_addresses_are_refused_everywhere(self):
+        for policy in (LOCAL, HOSTED):
+            for url in ("http://169.254.169.254/latest/meta-data/", "http://[fd00:ec2::254]/",
+                        "http://metadata.google.internal/computeMetadata/v1/", "http://0.0.0.0:80/",
+                        "http://224.0.0.1/", "http://255.255.255.255/", "http://[fe80::1%25eth0]/"):
+                self.refused(url, policy)
+
+    def test_public_addresses_are_allowed(self):
+        for policy in (LOCAL, HOSTED):
+            check_url("https://93.184.216.34/", policy)
+            check_url("http://[2606:2800:220:1:248:1893:25c8:1946]/", policy)
+
+    def test_bad_addresses(self):
+        for url in ("ftp://example.com/", "file:///etc/passwd", "gopher://x/", "javascript:alert(1)",
+                    "http://user:pass@93.184.216.34/", "http://93.184.216.34:99999/", "http://[::1/", "http:///x"):
+            self.refused(url, LOCAL)
+
+    def test_host_names_are_checked_by_what_they_resolve_to(self):
+        with mock.patch("socket.getaddrinfo", fake_dns("127.0.0.1")):
+            self.refused("http://looks-public.example/", HOSTED)
+        with mock.patch("socket.getaddrinfo", fake_dns("169.254.169.254")):
+            self.refused("http://innocent.example/", LOCAL)
+        with mock.patch("socket.getaddrinfo", fake_dns("93.184.216.34")):
+            self.assertEqual(check_url("http://public.example/", HOSTED), ["93.184.216.34"])
+
+    def test_one_internal_answer_refuses_the_name(self):
+        def two(host, port, *a, **kw):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.7", port))]
+        with mock.patch("socket.getaddrinfo", two):
+            self.refused("http://mixed.example/", HOSTED)
+
+    def test_the_admin_allowlist(self):
+        policy = Policy("hosted", False, ("10.20.0.0/16", "api.qa.internal", "*.corp.test", "192.168.9.9"))
+        check_url("http://10.20.3.4/", policy)
+        check_url("http://192.168.9.9/", policy)
+        self.refused("http://192.168.9.10/", policy)
+        with mock.patch("socket.getaddrinfo", fake_dns("10.99.0.1")):
+            check_url("http://api.qa.internal/", policy)
+            check_url("http://svc.corp.test/", policy)
+            self.refused("http://other.internal/", policy)
+
+    def test_settings_come_from_the_environment(self):
+        self.assertEqual(Policy.from_env({}).mode, "local")
+        self.assertTrue(Policy.from_env({}).allow_private)
+        self.assertFalse(Policy.from_env({"TB_ALLOW_PRIVATE_NETWORK": "0"}).allow_private)
+        hosted = Policy.from_env({"TB_DEPLOYMENT": "hosted", "TB_ALLOW_PRIVATE_NETWORK": "1",
+                                  "TB_ALLOWED_HOSTS": "a.test, 10.0.0.0/8"})
+        self.assertEqual((hosted.mode, hosted.allow_private, hosted.allowed), ("hosted", False, ("a.test", "10.0.0.0/8")))
+        self.assertEqual(Policy.from_env({"TB_DEPLOYMENT": "typo"}).mode, "hosted")      # unknown = the strict one
+
+
+class DriverPolicyTests(unittest.TestCase):
+    """The API driver obeys the policy when it connects, for every redirect too."""
+
+    def setUp(self):
+        self.a = Server()
+        self.b = Server()
+
+    def tearDown(self):
+        self.a.close()
+        self.b.close()
+
+    def env(self, **kw):
+        return mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "local", "TB_ALLOWED_HOSTS": "",
+                                            "TB_ALLOW_PRIVATE_NETWORK": "", **kw})
+
+    def test_hosted_mode_refuses_the_server_itself(self):
+        with self.env(TB_DEPLOYMENT="hosted"):
+            d = ApiDriver(self.a.url)
+            with self.assertRaises(DriverError):
+                d.start()
+            with self.assertRaises(DriverError) as e:
+                d.request("GET", "/x")
+        self.assertIn("not allowed", str(e.exception))
+        self.assertEqual(self.a.received, [])
+
+    def test_absolute_addresses_in_steps_are_checked(self):
+        with self.env(TB_DEPLOYMENT="hosted", TB_ALLOWED_HOSTS="127.0.0.1"):
+            d = ApiDriver(self.a.url)
+            with self.assertRaises(DriverError):
+                d.request("GET", "http://169.254.169.254/latest/meta-data/")
+
+    def test_dns_rebinding_is_caught_when_connecting(self):
+        """The name looks public when checked, then points at the server itself when connecting: refused."""
+        port = self.a.httpd.server_address[1]
+        dns = fake_dns("93.184.216.34", "127.0.0.1")
+        with self.env(TB_DEPLOYMENT="hosted"), mock.patch("socket.getaddrinfo", dns):
+            d = ApiDriver(f"http://rebind.example:{port}")
+            with self.assertRaises(DriverError) as e:
+                d.request("GET", "/secret")
+        self.assertIn("127.0.0.1", str(e.exception))
+        self.assertEqual(self.a.received, [])
+        self.assertGreaterEqual(len(dns.calls), 2)
+
+    def test_redirects_to_refused_addresses_are_not_followed(self):
+        self.a.routes["/go"] = (302, {"Location": "http://10.1.2.3/internal"}, "")
+        with self.env(TB_DEPLOYMENT="hosted", TB_ALLOWED_HOSTS="127.0.0.1"):
+            d = ApiDriver(self.a.url)
+            d.request("GET", "/go")
+        self.assertEqual(d.last["status"], 302)            # the redirect is reported, not followed
+        self.assertIn("redirect refused", d.last["body"] + str(d.last.get("note", "")))
+
+    def test_credentials_do_not_follow_a_redirect_to_another_site(self):
+        self.a.routes["/go"] = (302, {"Location": self.b.url + "/landed"}, "")
+        self.a.routes["/same"] = (302, {"Location": "/landed"}, "")
+        with self.env():
+            d = ApiDriver(self.a.url, headers={"Authorization": "Bearer " + DUMMY_SECRET, "X-Api-Key": DUMMY_SECRET,
+                                               "Cookie": "sid=" + DUMMY_SECRET, "X-Trace": "keep-me"})
+            d.request("GET", "/go")
+            d.request("GET", "/same")
+        landed_b = self.b.received[0]["headers"]
+        self.assertNotIn("Authorization", landed_b)
+        self.assertNotIn("X-Api-Key", landed_b)
+        self.assertNotIn("Cookie", landed_b)
+        self.assertEqual(landed_b.get("X-Trace"), "keep-me")
+        same = [r for r in self.a.received if r["path"] == "/landed"][0]["headers"]
+        self.assertEqual(same.get("Authorization"), "Bearer " + DUMMY_SECRET)      # same site: kept
+
+    def test_redirect_loops_stop(self):
+        self.a.routes["/loop"] = (302, {"Location": "/loop"}, "")
+        with self.env():
+            d = ApiDriver(self.a.url)
+            d.request("GET", "/loop")
+        self.assertEqual(d.last["status"], 302)
+        self.assertLessEqual(len(self.a.received), netpolicy.MAX_REDIRECTS + 1)
+
+    def test_local_mode_still_reaches_local_servers(self):
+        with self.env():
+            d = ApiDriver(self.a.url)
+            d.start()
+            d.request("POST", "/items", '{"a": 1}')
+        self.assertEqual(d.last["status"], 200)
+        self.assertEqual(self.a.received[-1]["method"], "POST")
+
+
+# ------------------------------------------------------------------------------------------------ secrets in evidence
+
+class BrowserPolicyTests(unittest.TestCase):
+    """Websites: the page address, where the browser lands, and (hosted) every request the page makes."""
+
+    def test_browser_problem(self):
+        for url in ("about:blank", "data:text/html,hi", "blob:http://127.0.0.1/x"):
+            self.assertIsNone(netpolicy.browser_problem(url, HOSTED))
+        self.assertIsNone(netpolicy.browser_problem("http://127.0.0.1:8765/", LOCAL))
+        self.assertIn("not allowed", netpolicy.browser_problem("http://127.0.0.1:8765/", HOSTED))
+        self.assertIn("metadata", netpolicy.browser_problem("http://169.254.169.254/latest/", LOCAL))
+        self.assertIn("only http", netpolicy.browser_problem("file:///C:/Windows/win.ini", LOCAL))
+
+    def test_the_request_guard(self):
+        class Route:
+            def __init__(self, url):
+                self.request = type("R", (), {"url": url})()
+                self.done = None
+
+            def abort(self, code):
+                self.done = ("abort", code)
+
+            def continue_(self):
+                self.done = ("continue",)
+        blocked = []
+        guard = netpolicy.browser_guard(Policy("hosted", False, ("127.0.0.1",)), lambda u, why: blocked.append(u))
+        ok, meta, inner, data = (Route("http://127.0.0.1:8000/app.js"), Route("http://169.254.169.254/x"),
+                                 Route("http://10.0.0.8/admin"), Route("data:image/png;base64,AA=="))
+        for r in (ok, meta, inner, data):
+            guard(r)
+        self.assertEqual(ok.done, ("continue",))
+        self.assertEqual(data.done, ("continue",))
+        self.assertEqual(meta.done, ("abort", "blockedbyclient"))
+        self.assertEqual(inner.done, ("abort", "blockedbyclient"))
+        self.assertEqual(blocked, ["http://169.254.169.254/x", "http://10.0.0.8/admin"])
+
+    def test_websites_are_checked_before_the_browser_starts(self):
+        from testbuddy.drivers.web import WebDriver
+        with mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "hosted", "TB_ALLOWED_HOSTS": ""}):
+            with self.assertRaises(DriverError) as e:
+                WebDriver("http://127.0.0.1:1/")._check_address("http://127.0.0.1:1/")
+        self.assertIn("not allowed", str(e.exception))
+
+    def test_a_redirect_to_a_refused_address_is_blocked_in_the_browser(self):
+        try:
+            import playwright  # noqa: F401
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        from testbuddy.drivers.web import WebDriver
+        server = Server({"/": (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, "")})
+        try:
+            with mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "hosted", "TB_ALLOWED_HOSTS": "127.0.0.1"}):
+                d = WebDriver(server.url + "/")
+                try:
+                    with self.assertRaises(DriverError):
+                        d.start()
+                    self.assertTrue(any("169.254.169.254" in e for e in d._errors), d._errors)
+                finally:
+                    d.stop()
+        finally:
+            server.close()
+
+
+    def _browser(self, routes, url_path="/"):
+        try:
+            import playwright  # noqa: F401
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        from testbuddy.drivers.web import WebDriver
+        server = Server(routes)
+        self.addCleanup(server.close)
+        env = mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "hosted", "TB_ALLOWED_HOSTS": "127.0.0.1"})
+        env.start()
+        self.addCleanup(env.stop)
+        d = WebDriver(server.url + url_path)
+        self.addCleanup(d.stop)
+        return server, d
+
+    def test_every_hop_of_a_redirect_chain_is_checked(self):
+        server, d = self._browser({"/": (302, {"Location": "/next"}, ""),
+                                   "/next": (302, {"Location": "http://10.255.0.9/admin"}, "")})
+        with self.assertRaises(DriverError):
+            d.start()
+        self.assertTrue(any("10.255.0.9" in e for e in d._errors), d._errors)
+        self.assertEqual([r["path"] for r in server.received], ["/", "/next"])
+
+    def test_allowed_pages_still_work_through_the_proxy(self):
+        page = "<html><body><h1 id=title>Shop</h1><img src='/logo.png'></body></html>"
+        server, d = self._browser({"/": (302, {"Location": "/shop"}, ""),
+                                   "/shop": (200, {"Content-Type": "text/html"}, page),
+                                   "/logo.png": (200, {"Content-Type": "image/png"}, "")})
+        d.start()
+        self.assertTrue(d.current_url().endswith("/shop"))
+        self.assertIn("/logo.png", [r["path"] for r in server.received])     # the page's own requests still load
+        self.assertEqual(d._errors, [])
+
+
+# ------------------------------------------------------------------------------------------------ secrets in evidence
+
+class SecretMaskingTests(unittest.TestCase):
+    def test_mask_url(self):
+        out = mask_url(f"https://bob:{DUMMY_SECRET}@api.test/x?api_key={DUMMY_SECRET}&page=2&access_token=abc123")
+        self.assertNotIn(DUMMY_SECRET, out)
+        self.assertNotIn("abc123", out)
+        self.assertIn("page=2", out)
+
+    def test_mask_text(self):
+        text = (f"password={DUMMY_SECRET}&user=bob\nAuthorization: Bearer {DUMMY_SECRET}\n"
+                f'{{"client_secret": "{DUMMY_SECRET}"}}\nsession_id: {DUMMY_SECRET}\notp=123456')
+        out = mask_text(text)
+        self.assertNotIn(DUMMY_SECRET, out)
+        self.assertNotIn("123456", out)
+        self.assertIn("user=bob", out)
+
+    def test_nothing_secret_reaches_the_run_folder(self):
+        server = Server({
+            "/login": (200, {"Set-Cookie": f"sid={DUMMY_SECRET}"},
+                       json.dumps({"token": DUMMY_SECRET, "user": {"name": "Bob", "api_key": DUMMY_SECRET}})),
+            "/plain": (200, {"Content-Type": "text/plain"},
+                       f"token={DUMMY_SECRET}\nAuthorization: Bearer {DUMMY_SECRET}\nhello"),
+            "/echo": (200, {"Content-Type": "text/plain"}, lambda h: "you sent " + h.headers.get("X-Env-Secret", "")),
+        })
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            plan = api_plan(
+                {"action": "request", "target": "POST /login", "body": {"email": "a@b.test", "password": DUMMY_SECRET}},
+                {"action": "request", "target": f"GET /plain?api_key={DUMMY_SECRET}&page=1"},
+                {"action": "request", "target": "GET /echo", "headers": {"X-Env-Secret": "{{env:TB_TEST_SECRET}}"}},
+                {"action": "check", "target": "json=nothing", "value": "x"},
+                url=server.url)
+            with mock.patch.dict(os.environ, {"TB_TEST_SECRET": DUMMY_SECRET, "TB_DEPLOYMENT": "local"}):
+                result = run_plan(plan, ApiDriver(server.url, headers={"Authorization": "Bearer " + DUMMY_SECRET}),
+                                  out_root=tmp.name, approve=lambda s, r: True)
+            self.assertEqual([s.status for s in result.steps][:3], ["PASSED"] * 3)
+            files = [p for p in Path(result.folder).rglob("*") if p.is_file()]
+            self.assertTrue(any(p.name.endswith(".http.txt") for p in files))
+            for p in files:
+                self.assertNotIn(DUMMY_SECRET, p.read_bytes().decode("utf-8", "replace"), p.name)
+        finally:
+            server.close()
+            tmp.cleanup()
+
+    def test_error_messages_hide_secrets_in_addresses(self):
+        with mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "local"}):
+            d = ApiDriver("http://127.0.0.1:1")
+            with self.assertRaises(DriverError) as e:
+                d.request("GET", f"/x?token={DUMMY_SECRET}")
+        self.assertNotIn(DUMMY_SECRET, str(e.exception))
+
+
+class AiErrorMaskingTests(unittest.TestCase):
+    def test_provider_errors_hide_keys(self):
+        import urllib.error
+        from testbuddy.ai.providers import AIError, _post_json
+        server = Server({"/v1": (401, {"Content-Type": "application/json"},
+                                 json.dumps({"error": {"message": f"bad key {DUMMY_SECRET}, Bearer {DUMMY_SECRET}x"}}))})
+        try:
+            with self.assertRaises(AIError) as e:
+                _post_json(server.url + "/v1", {}, {"Authorization": "Bearer " + DUMMY_SECRET}, "Test", DUMMY_SECRET)
+        finally:
+            server.close()
+        self.assertIn("HTTP 401", str(e.exception))
+        self.assertNotIn(DUMMY_SECRET, str(e.exception))
+
+
+class CiExportHelperTests(unittest.TestCase):
+    """The CI Java export step fails when an export fails (it used to ignore every error with || true)."""
+
+    def test_an_export_error_fails_the_step(self):
+        import importlib.util
+        from testbuddy.export import ExportError
+        spec = importlib.util.spec_from_file_location("export_java_examples",
+                                                      Path(__file__).with_name("export_java_examples.py"))
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        here = os.getcwd()
+        os.chdir(Path(__file__).resolve().parents[1])
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(helper.main(d), 0)
+                self.assertTrue(list(Path(d).glob("*.java")))
+                with mock.patch.object(helper, "export_plan", side_effect=ExportError("broken")):
+                    self.assertEqual(helper.main(d), 1)
+        finally:
+            os.chdir(here)
+
+
+class InfrastructureVsAppFailureTests(unittest.TestCase):
+    """Connection problems are reported as ERROR (a setup problem), a server that does not answer in time as the
+    API being too slow; both with local servers only, no internet."""
+
+    def run_api(self, url, request_timeout=30.0, **env):
+        plan = api_plan({"action": "request", "target": "GET /x"}, url=url)
+        with mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "local", **env}), tempfile.TemporaryDirectory() as out:
+            return run_plan(plan, ApiDriver(url, request_timeout=request_timeout), out)
+
+    def test_a_refused_connection_is_a_setup_problem(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()                                            # nothing listens there now
+        r = self.run_api(f"http://127.0.0.1:{port}/")
+        self.assertEqual(r.status, "ERROR")
+        self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
+
+    def test_an_unknown_host_name_is_a_setup_problem(self):
+        def no_dns(*a, **kw):
+            raise socket.gaierror(socket.EAI_NONAME, "not known")
+        with mock.patch("socket.getaddrinfo", no_dns):
+            r = self.run_api("http://no-such-host.test/")
+        self.assertEqual(r.status, "ERROR")
+        self.assertIn("could not be found", r.message)
+
+    def test_a_server_that_never_answers_is_too_slow_not_a_crash(self):
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(5)                                     # accepts, never answers
+        try:
+            r = self.run_api(f"http://127.0.0.1:{silent.getsockname()[1]}/", request_timeout=1)
+        finally:
+            silent.close()
+        self.assertEqual(r.status, "FAILED")
+        self.assertIn("no answer", r.steps[0].message)
+        self.assertEqual(r.diagnosis["category"], "SLOW")
+
+
+# ------------------------------------------------------------------------------- browser traffic (Phase 1.1)
+
+def mapped_dns(mapping):
+    """getaddrinfo that answers made-up names from mapping (name -> address, or a list used one call after another)
+    and looks everything else up for real (this computer's own names keep working for the browser drivers)."""
+    real = socket.getaddrinfo
+    calls = {}
+
+    def getaddrinfo(host, port, *a, **kw):
+        name = host.decode() if isinstance(host, bytes) else host
+        if name in mapping:
+            answers = mapping[name] if isinstance(mapping[name], list) else [mapping[name]]
+            addr = answers[min(calls.get(name, 0), len(answers) - 1)]
+            calls[name] = calls.get(name, 0) + 1
+            fam = socket.AF_INET6 if ":" in addr else socket.AF_INET
+            port = int(port or 0)
+            return [(fam, socket.SOCK_STREAM, 6, "", (addr, port) if fam == socket.AF_INET else (addr, port, 0, 0))]
+        return real(host, port, *a, **kw)
+    getaddrinfo.calls = calls
+    return getaddrinfo
+
+
+def through_proxy(proxy_url, url, timeout=10):
+    """GET url through a forward proxy (as a browser would); (status, body)."""
+    import urllib.error
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    try:
+        with opener.open(url, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+
+
+class CompanyProxy:
+    """A stand-in for a company's proxy: answers every request itself and records what it was asked for."""
+
+    def __init__(self):
+        self.asked = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.asked.append(f"{self.command} {self.path}")
+                body = b"via the company proxy"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_CONNECT(self):
+                outer.asked.append(f"CONNECT {self.path}")
+                self.send_response(403)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class ProxyDnsTests(unittest.TestCase):
+    """The checking proxy every test browser uses: names are looked up once, every address is checked, and the
+    connection goes to a checked address (IPv4 and IPv6, rebinding, local and hosted mode)."""
+
+    def setUp(self):
+        self.a = Server({"/": (200, {"Content-Type": "text/plain"}, "page A")})
+        self.port = self.a.httpd.server_address[1]
+
+    def tearDown(self):
+        self.a.close()
+
+    def proxy(self, mode, allowed=()):
+        p = netpolicy.EgressProxy(Policy(mode, mode == "local", tuple(allowed)))
+        self.addCleanup(p.close)
+        return p
+
+    def env(self, **kw):
+        base = {"HTTP_PROXY": "", "HTTPS_PROXY": "", "http_proxy": "", "https_proxy": "", "NO_PROXY": "", "no_proxy": ""}
+        return mock.patch.dict(os.environ, {**base, **kw})
+
+    def test_address_kinds(self):
+        local, hosted = Policy("local", True, ()), Policy("hosted", False, ())
+        cases = [("93.184.216.34", None, None), ("2606:4700:4700::1111", None, None),          # public
+                 ("10.1.2.3", None, "private"), ("192.168.1.5", None, "private"), ("fd12::1", None, "private"),
+                 ("127.0.0.1", None, "loopback"), ("::1", None, "loopback"),
+                 ("169.254.169.254", "metadata", "metadata"), ("fe80::1", "link-local", "link-local"),
+                 ("::ffff:169.254.169.254", "metadata", "metadata"), ("::ffff:10.0.0.1", None, "private"),
+                 ("0.0.0.0", "not a real", "not a real"), ("ff02::1", "not a real", "not a real")]
+        for ip, local_why, hosted_why in cases:
+            for policy, why in ((local, local_why), (hosted, hosted_why)):
+                problem = netpolicy.address_problem(ip, policy)
+                if why is None:
+                    self.assertIsNone(problem, (ip, policy.mode))
+                else:
+                    self.assertIn(why, problem or "", (ip, policy.mode))
+
+    def test_names_are_checked_by_what_they_point_to(self):
+        dns = mapped_dns({"shop.test": "127.0.0.1", "meta.test": "169.254.169.254", "v6meta.test": "fe80::1",
+                          "both.test": ["127.0.0.1"]})
+        with self.env(), mock.patch("socket.getaddrinfo", dns):
+            local = self.proxy("local")
+            self.assertEqual(through_proxy(local.url, f"http://shop.test:{self.port}/"), (200, "page A"))
+            for name in ("meta.test", "v6meta.test"):
+                status, body = through_proxy(local.url, f"http://{name}:{self.port}/")
+                self.assertEqual(status, 403, name)
+                self.assertIn("Blocked by Test Buddy", body)
+            hosted = self.proxy("hosted")
+            self.assertEqual(through_proxy(hosted.url, f"http://shop.test:{self.port}/")[0], 403)   # loopback
+        self.assertEqual(len(self.a.received), 1)
+
+    def test_rebinding_cannot_reach_a_refused_address(self):
+        """The name looks fine when first looked up, then points to the metadata address: the proxy connects only
+        to what it checked, and looks the name up for each connection."""
+        dns = mapped_dns({"rebind.test": ["127.0.0.1", "169.254.169.254"]})
+        with self.env(), mock.patch("socket.getaddrinfo", dns):
+            p = self.proxy("local")
+            self.assertEqual(through_proxy(p.url, f"http://rebind.test:{self.port}/")[0], 200)
+            self.assertEqual(through_proxy(p.url, f"http://rebind.test:{self.port}/")[0], 403)
+        self.assertEqual(len(self.a.received), 1)
+
+    def test_a_name_with_one_bad_address_is_refused(self):
+        real = socket.getaddrinfo
+
+        def mixed(host, port, *a, **kw):
+            if host == "mixed.test":                     # one fine address and one refused address
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", int(port))),
+                        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", int(port)))]
+            return real(host, port, *a, **kw)
+        with self.env(), mock.patch("socket.getaddrinfo", mixed):
+            p = self.proxy("local")
+            self.assertEqual(through_proxy(p.url, f"http://mixed.test:{self.port}/")[0], 403)
+        self.assertEqual(self.a.received, [])
+
+    def test_redirects_are_checked_hop_by_hop(self):
+        self.a.routes["/go"] = (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, "")
+        self.a.routes["/fine"] = (302, {"Location": f"http://127.0.0.1:{self.port}/"}, "")
+        with self.env():
+            p = self.proxy("local")
+            self.assertEqual(through_proxy(p.url, self.a.url + "/fine"), (200, "page A"))
+            status, body = through_proxy(p.url, self.a.url + "/go")
+        self.assertEqual(status, 403)
+        self.assertIn("metadata", body)
+
+    def test_a_company_proxy_is_used_in_local_mode_only(self):
+        company = CompanyProxy()
+        self.addCleanup(company.close)
+        with self.env(HTTP_PROXY=company.url, http_proxy=company.url):
+            local = self.proxy("local")
+            self.assertEqual(through_proxy(local.url, "http://intranet.example/x")[1], "via the company proxy")
+            self.assertEqual(through_proxy(local.url, self.a.url + "/"), (200, "page A"))        # this computer: direct
+            self.assertEqual(through_proxy(local.url, "http://169.254.169.254/")[0], 403)       # still refused
+            hosted = self.proxy("hosted", allowed=("127.0.0.1",))
+            self.assertEqual(through_proxy(hosted.url, self.a.url + "/"), (200, "page A"))
+        self.assertEqual(company.asked, ["GET http://intranet.example/x"])
+        self.assertEqual(local.chained, ["intranet.example"])
+        self.assertEqual(hosted.chained, [])
+
+
+def _chrome_for_selenium() -> bool:
+    try:
+        from testbuddy.doctor import selenium_check
+        c = selenium_check()
+        return c["ok"] is True and "Chrome" in c["detail"]
+    except Exception:
+        return False
+
+
+SELENIUM_CHROME = _chrome_for_selenium()
+
+
+class BrowserTrafficTests(unittest.TestCase):
+    """Real browsers (Selenium with Chrome, and Playwright) against servers on this computer: page A on 127.0.0.1
+    (allowed), server B on 127.0.0.2 (this computer too: refused when hosted unless listed)."""
+
+    def setUp(self):
+        self.b = Server({"/landed": (200, {"Content-Type": "text/html"}, "<title>B</title>secret page")},
+                        host="127.0.0.2")
+        b = self.b.url
+        self.a = Server({
+            "/ok": (200, {"Content-Type": "text/html"}, "<title>A</title><p id=x>hello</p>"),
+            "/bg": (200, {"Content-Type": "text/html"},
+                    f"<title>A</title><img src='{b}/pixel.png'><script>fetch('{b}/beacon', {{mode: 'no-cors'}})"
+                    ".catch(() => 0).finally(() => document.title = 'done')</script>"),
+            "/go": (302, {"Location": f"{b}/landed"}, ""),
+            "/meta": (302, {"Location": "http://169.254.169.254/latest/meta-data/"}, ""),
+        })
+
+    def tearDown(self):
+        self.a.close()
+        self.b.close()
+
+    def env(self, mode, **kw):
+        return mock.patch.dict(os.environ, {"TB_DEPLOYMENT": mode, "TB_ALLOWED_HOSTS": "127.0.0.1",
+                                            "TB_ALLOW_PRIVATE_NETWORK": "", "HTTP_PROXY": "", "HTTPS_PROXY": "",
+                                            "http_proxy": "", "https_proxy": "", **kw})
+
+    def wait_title(self, d, want, seconds=10):
+        import time
+        end = time.time() + seconds
+        while time.time() < end:
+            if d._d.title in want:
+                return d._d.title
+            time.sleep(0.2)
+        return d._d.title
+
+    def selenium(self, url, **kw):
+        if not SELENIUM_CHROME:
+            self.skipTest("Selenium with Chrome is not available on this computer")
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        d = SeleniumWebDriver(url, browser="chrome", **kw)
+        self.addCleanup(d.stop)
+        return d
+
+    def test_selenium_hosted_allows_the_listed_site(self):
+        with self.env("hosted"):
+            d = self.selenium(self.a.url + "/ok")
+            d.start()
+            self.assertEqual(d._d.title, "A")
+            self.assertIsNotNone(d._proxy)
+
+    def test_selenium_hosted_refuses_a_page_address(self):
+        with self.env("hosted"):
+            d = self.selenium(self.b.url + "/landed")
+            with self.assertRaises(DriverError):
+                d.start()
+        self.assertEqual(self.b.received, [])
+
+    def test_selenium_hosted_blocks_background_requests(self):
+        with self.env("hosted"):
+            d = self.selenium(self.a.url + "/bg")
+            d.start()
+            self.assertEqual(self.wait_title(d, ("done",)), "done")
+        self.assertEqual(self.b.received, [])                       # neither the image nor the fetch arrived
+        self.assertTrue(any("127.0.0.2" in e for e in d._errors), d._errors)
+
+    def test_selenium_hosted_blocks_a_redirect(self):
+        with self.env("hosted"):
+            d = self.selenium(self.a.url + "/go")
+            with self.assertRaises(DriverError):
+                d.start()
+        self.assertEqual(self.b.received, [])                       # the redirect hop never reached B
+
+    def test_selenium_grid_is_refused_when_hosted(self):
+        from testbuddy.drivers.selenium_web import SeleniumWebDriver
+        with self.env("hosted"):
+            with self.assertRaises(DriverError) as e:
+                SeleniumWebDriver(self.a.url + "/ok", grid="http://127.0.0.1:4444").start()
+        self.assertIn("Grid", str(e.exception))
+
+    def test_selenium_local_mode_reaches_this_computer_but_not_metadata(self):
+        with self.env("local", TB_ALLOWED_HOSTS=""):
+            d = self.selenium(self.a.url + "/bg")
+            d.start()
+            self.assertEqual(self.wait_title(d, ("done",)), "done")
+            self.assertIn("/beacon", [r["path"] for r in self.b.received])      # loopback is fine locally
+            m = self.selenium(self.a.url + "/meta")
+            with self.assertRaises(DriverError):
+                m.start()
+
+    def test_selenium_local_mode_checks_what_a_name_points_to(self):
+        port = self.a.httpd.server_address[1]
+        dns = mapped_dns({"shop.test": "127.0.0.1", "evil.test": "169.254.169.254"})
+        with self.env("local", TB_ALLOWED_HOSTS=""), mock.patch("socket.getaddrinfo", dns):
+            d = self.selenium(f"http://shop.test:{port}/ok")
+            d.start()
+            self.assertEqual(d._d.title, "A")
+            with self.assertRaises(DriverError):
+                d.open(f"http://evil.test:{port}/ok")
+
+    def playwright(self, url, browser):
+        try:
+            import playwright  # noqa: F401
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        from testbuddy.drivers.web import WebDriver
+        d = WebDriver(url, browser=browser)
+        self.addCleanup(d.stop)
+        return d
+
+    def check_playwright_background(self, browser):
+        with self.env("hosted"):
+            d = self.playwright(self.a.url + "/bg", browser)
+            try:
+                d.start()
+            except DriverError as e:
+                if "not installed" in str(e):
+                    self.skipTest(f"Playwright's {browser} is not installed")
+                raise
+            d._run(lambda: d._page.wait_for_function("document.title === 'done'", timeout=10000))
+        self.assertEqual(self.b.received, [])                       # neither the image nor the fetch arrived
+        self.assertTrue(any("127.0.0.2" in e for e in d._errors), d._errors)
+
+    def test_playwright_chromium_hosted_blocks_background_requests(self):
+        self.check_playwright_background("chromium")
+
+    def test_playwright_webkit_hosted_blocks_background_requests(self):
+        self.check_playwright_background("webkit")
+
+    def test_playwright_local_mode_blocks_a_redirect_to_metadata(self):
+        with self.env("local", TB_ALLOWED_HOSTS=""):
+            d = self.playwright(self.a.url + "/meta", "chromium")
+            with self.assertRaises(DriverError):
+                d.start()
+            self.assertIsNotNone(d._proxy)
+            self.assertTrue(any("169.254.169.254" in e for e in d._errors), d._errors)
+
+
+class TestDataFileTests(unittest.TestCase):
+    """A plan that is not a file (the web app's plans) may not name a data file: it would read the server's disk."""
+
+    def test_plans_that_are_not_files_cannot_read_files(self):
+        from testbuddy.testdata import DataError, load_rows
+        with tempfile.TemporaryDirectory() as d:
+            secret = Path(d) / "secret.csv"
+            secret.write_text("user,city\nbob,Paris\n", encoding="utf-8")
+            for name in (str(secret), "secret.csv", "../secret.csv"):
+                with self.assertRaises(DataError, msg=name):
+                    load_rows(name, None)
+            self.assertEqual(load_rows("secret.csv", d), [{"user": "bob", "city": "Paris"}])   # CLI plans
+
+if __name__ == "__main__":
+    unittest.main()

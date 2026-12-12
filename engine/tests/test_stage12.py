@@ -291,12 +291,19 @@ class LoadTestRunTests(unittest.TestCase):
         self.assertIn("## Load test", bug_report(r))
 
     def test_public_site_is_refused_before_any_request(self):
+        """No internet needed: example.com 'resolves' to a public address and the start-up connection is faked,
+        so only the load-test refusal itself is tested (it used to fail on a slow connection)."""
+        import socket
         plan = plan_from_dict(dict(API, app={"url": "https://example.com/api/"},
                                    steps=[{"action": "load_test", "target": "GET /products"}]))
         driver = driver_for(plan)
-        with mock.patch.object(type(driver), "sender") as sender, mock.patch.dict(os.environ, {"TB_LOAD_TEST_HOSTS": ""}):
+
+        def public_dns(host, port, *a, **kw):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+        with mock.patch.object(type(driver), "sender") as sender,                 mock.patch.dict(os.environ, {"TB_LOAD_TEST_HOSTS": ""}),                 mock.patch("socket.getaddrinfo", public_dns),                 mock.patch("socket.create_connection", return_value=contextlib.nullcontext()) as connect:
             with tempfile.TemporaryDirectory() as out:
                 r = run_plan(plan, driver, out)
+        self.assertEqual(connect.call_args[0][0], ("93.184.216.34", 443))   # only the checked address
         sender.assert_not_called()
         self.assertEqual(r.status, FAILED)
         self.assertIn("does not look like a test server", r.steps[0].message)

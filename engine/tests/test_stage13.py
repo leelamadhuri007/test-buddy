@@ -27,6 +27,7 @@ from testbuddy.mcp_server import PROTOCOL_VERSIONS, TOOLS, Server, serve
 from testbuddy.plan import plan_from_dict
 from testbuddy.report import write_report
 from testbuddy.runner import run_plan
+from testbuddy.safety import preapproved_api_change
 
 ENGINE = Path(__file__).resolve().parents[1]
 EXAMPLES = ENGINE / "examples"
@@ -164,7 +165,7 @@ class TeamsAndCiTests(unittest.TestCase):
     def run_example(cls, name):
         plan = plan_from_dict(json.loads((EXAMPLES / name).read_text(encoding="utf-8")))
         plan.url = cls.api
-        r = run_plan(plan, driver_for(plan), out_root=cls.out)
+        r = run_plan(plan, driver_for(plan), out_root=cls.out, approve=preapproved_api_change)    # as --approve-api-changes
         write_report(r)
         return r
 
@@ -250,11 +251,11 @@ class TeamsAndCiTests(unittest.TestCase):
 
     def test_cli_teams_only_when_asked(self):
         server = self.api.split("/demo-shop")[0]
-        code, out = cli("run", str(EXAMPLES / "api-demo-cart.json"), "--server", server, "--no-open", "--out",
+        code, out = cli("run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), "--server", server, "--no-open", "--out",
                         self.out)
         self.assertEqual(code, 0)
         self.assertEqual(FakeTeams.log, [])
-        code, out = cli("run", str(EXAMPLES / "api-demo-cart.json"), "--server", server, "--no-open", "--out",
+        code, out = cli("run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), "--server", server, "--no-open", "--out",
                         self.out, "--teams", "--title", "Nightly")
         self.assertIn("Teams: summary sent.", out)
         self.assertEqual(len(FakeTeams.log), 1)
@@ -263,7 +264,7 @@ class TeamsAndCiTests(unittest.TestCase):
         saved = json.loads((Path(self.failed.folder) / "integrations.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["teams"], {"sent": True})
         os.environ["TB_TEAMS_WEBHOOK"] = self.base + "/bad"
-        code, out = cli("run", str(EXAMPLES / "api-demo-cart.json"), "--server", server, "--no-open", "--out",
+        code, out = cli("run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), "--server", server, "--no-open", "--out",
                         self.out, "--teams")
         self.assertEqual(code, 0)                                       # a message problem never fails the tests
         self.assertIn("Teams: not sent.", out)
@@ -397,7 +398,15 @@ class McpTests(unittest.TestCase):
         r, _ = self.tool("export_plan", path="plans/api-demo-cart.json", format="maestro")
         self.assertTrue(r["isError"])
 
+    def test_api_changes_are_blocked_unless_the_server_allows_them(self):
+        _, data = self.tool("run_plan", path="plans/api-demo-cart.json")
+        self.assertEqual(data["status"], "BLOCKED")                     # its POST /login waits for a person
+        self.assertIn("can change data", data["steps"][0]["message"])
+
     def test_run_read_and_stats(self):
+        allow = mock.patch.dict(os.environ, {"TB_APPROVE_API_CHANGES": "yes"})   # set by whoever starts the server
+        allow.start()
+        self.addCleanup(allow.stop)
         r, data = self.tool("run_plan", path="plans/api-demo-cart.json")
         self.assertFalse(r["isError"], r)
         self.assertEqual(data["status"], "PASSED")
@@ -430,7 +439,7 @@ class McpTests(unittest.TestCase):
         data = "".join(json.dumps(m) + "\n" for m in lines) + "not json\n"
         p = subprocess.run([sys.executable, "-m", "testbuddy", "mcp", "--root", str(self.root)], input=data,
                            capture_output=True, text=True, encoding="utf-8", timeout=180, cwd=ENGINE,
-                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8", "TB_APPROVE_API_CHANGES": "yes"})
         answers = [json.loads(line) for line in p.stdout.splitlines()]      # every line is JSON
         by_id = {a.get("id"): a for a in answers}
         self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-03-26")

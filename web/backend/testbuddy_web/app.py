@@ -20,7 +20,7 @@ from testbuddy.drivers import driver_for
 from testbuddy import ai, notify
 from testbuddy.plan import Plan, PlanError, app_file_exists, plan_from_dict
 
-from . import accounts
+from . import accounts, appfiles
 from .accounts import audit, can_see, current_project, me
 from .api_recorder import ApiRecorder, ApiRecorderError
 from .db import Database, now as _now
@@ -221,12 +221,54 @@ def now_text() -> str:
 DEFAULT_DATA = Path(__file__).resolve().parents[2] / "data"      # web/data
 
 
+# ---------------------------------------------------------------------------------------------- security headers
+
+PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+            "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
+            "frame-ancestors 'none'")
+# The demo shop is a page to test, with its script and styles inline on purpose.
+DEMO_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+# Run files hold what the tested app showed (page sources, answers): never run them as part of Test Buddy.
+RUN_FILE_CSP = ("sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+                "frame-ancestors 'none'")
+
+
+def install_security_headers(app: FastAPI) -> None:
+    import re as _re
+    run_file = _re.compile(r"^/api/runs/[^/]+/files/")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        h = response.headers
+        h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("Referrer-Policy", "no-referrer")
+        h.setdefault("X-Frame-Options", "DENY")
+        h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        if run_file.match(path):
+            h["Content-Security-Policy"] = RUN_FILE_CSP
+        elif path.startswith("/demo-shop"):
+            h.setdefault("Content-Security-Policy", DEMO_CSP)
+        else:
+            h.setdefault("Content-Security-Policy", PAGE_CSP)
+        if path.startswith("/api/"):
+            h.setdefault("Cache-Control", "no-store")
+        if request.url.scheme == "https":           # the connection itself, or a proxy named in TB_TRUSTED_PROXIES
+            h.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return response
+
+
 def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict], Any] = make_driver,
                doctor: Callable[[str], list] = checks,
                ai_provider: Callable[[], Any] = ai.get_provider) -> FastAPI:
     data_dir = Path(data_dir or DEFAULT_DATA)
     db = Database(data_dir / "testbuddy.db")
     runs_dir = (data_dir / "runs").resolve()
+    apps_root = data_dir / "apps"                 # the only app files a run, recording or exploration may install
+    driver_factory = appfiles.guard(driver_factory, apps_root)
     manager = RunManager(db, runs_dir, driver_factory)
     app = FastAPI(title="Test Buddy", version="0.5.0")
     recorder = Recorder(manager._busy, driver_factory)
@@ -238,6 +280,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     app.state.api_recorder = api_recorder
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
     accounts.install(app, db)                     # logins, roles, projects, activity log
+    install_security_headers(app)                 # added last, so it also covers the guard's own answers
 
     # ---------------------------------------------------------------- status
 
@@ -251,7 +294,8 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/ai/status")
     def ai_status():
-        return {**ai.status(), "usage": db.ai_usage_totals()}
+        # the server-wide totals (all projects, everyone) are for admins; others see their own run's usage only
+        return {**ai.status(), "usage": db.ai_usage_totals() if me()["role"] == "admin" else None}
 
     @app.post("/api/ai/draft")
     def ai_draft(body: AIDraftBody):
@@ -291,32 +335,75 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         except ai.AIError as e:
             raise HTTPException(422, {"errors": [str(e)]}) from None
 
+    # ---------------------------------------------------------------- who is using the live tools
+    # The recorder, the API recorder and the AI explorer exist once per server. While one is open, only the person
+    # who opened it (and admins, who may stop it) can see it or act in it; anyone else sees that it is in use.
+    owners: dict[str, dict] = {}
+
+    def _take(tool: str) -> None:
+        user = me()
+        owners[tool] = {"id": user["id"], "username": user["username"]}
+
+    def _owner_other(tool: str, active: bool) -> dict | None:
+        """The person using this tool when that is someone else (None when it is free or yours)."""
+        owner = owners.get(tool)
+        if not active or not owner or owner["id"] == me()["id"]:
+            return None
+        return owner
+
+    def _must_own(tool: str, active: bool, stopping: bool = False) -> None:
+        owner = _owner_other(tool, active)
+        if owner and not (stopping and me()["role"] == "admin"):
+            raise HTTPException(409, {"errors": [f"{owner['username']} is using this right now. "
+                                                 "You can start when they finish."]})
+
+    def _hidden(tool: str, state: dict, owner: dict) -> dict:
+        blank = {"active": False, "in_use_by": owner["username"],
+                 "message": f"{owner['username']} is using this right now. You can start when they finish.",
+                 "version": state.get("version", 0)}
+        if tool == "explorer":
+            return {**blank, "status": ""}
+        keep = {k: v for k, v in state.items() if k in ("width", "height", "platform")}
+        return {**keep, **blank, "steps": [], "elements": [], "url": "", "package": "", "page": "", "headers": {},
+                "saved": [], "answer": None}
+
+    def _shown(tool: str, state: dict, active: bool) -> dict:
+        owner = _owner_other(tool, active)
+        return _hidden(tool, state, owner) if owner and me()["role"] != "admin" else state
+
+    def _explorer_active() -> bool:
+        return bool(explorer.state().get("active"))
+
     @app.post("/api/ai/explore", status_code=202)
     def ai_explore(body: AIExploreBody):
         """The AI explores the app live towards a goal. The result is a plan to review; nothing is saved."""
         if recorder.active:
             raise HTTPException(409, {"errors": ["A recording is open. Finish it first."]})
+        _must_own("explorer", _explorer_active())
         provider = _provider()
         try:
-            s = explorer.start(body.goal, body.platform, body.url, body.package, db.settings(), provider,
+            s = explorer.start(body.goal, body.platform, body.url, body.package,
+                               {**db.settings(), "_project_id": current_project(db)}, provider,
                                me()["username"], body.max_steps)
         except ExplorerError as e:
             raise HTTPException(409 if "busy" in str(e) or "already" in str(e) else 422, {"errors": [str(e)]}) from None
+        _take("explorer")
         audit(db, "ai.explore", body.url or body.package, body.goal[:200])
         return s
 
     @app.get("/api/ai/explore")
     def ai_explore_state():
-        return explorer.state()
+        return _shown("explorer", explorer.state(), _explorer_active())
 
     @app.get("/api/ai/explore/screen.png")
     def ai_explore_screen(v: int = 0):
-        if not explorer.png:
+        if not explorer.png or (_owner_other("explorer", _explorer_active()) and me()["role"] != "admin"):
             raise HTTPException(404, "No screen yet.")
         return Response(explorer.png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/ai/explore/approval")
     def ai_explore_approval(body: AIApproval):
+        _must_own("explorer", _explorer_active())
         try:
             explorer.answer(body.approve)
         except ExplorerError as e:
@@ -326,6 +413,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.post("/api/ai/explore/stop")
     def ai_explore_stop():
+        _must_own("explorer", _explorer_active(), stopping=True)
         explorer.stop()
         return explorer.state()
 
@@ -533,8 +621,11 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                 cloud_from(merged, env={**os.environ, "TB_PERFECTO_TOKEN": os.environ.get("TB_PERFECTO_TOKEN") or "x"})
             except CloudError as e:
                 raise HTTPException(422, {"errors": [str(e)]}) from None
-        if values.get("app_path") and not app_file_exists(values["app_path"]) and                 not (merged.get("cloud") and is_repository_key(values["app_path"])):
-            raise HTTPException(422, {"errors": [f"App file not found: {values['app_path']}"]})
+        if values.get("app_path"):              # the shared app folder (or a device-cloud app)
+            try:
+                appfiles.checked(values["app_path"], apps_root, None, bool(merged.get("cloud")))
+            except appfiles.AppFileError as e:
+                raise HTTPException(422, {"errors": [str(e)]}) from None
         if "selenium_grid" in values:
             values["selenium_grid"] = values["selenium_grid"].strip()
             if values["selenium_grid"] and not values["selenium_grid"].startswith(("http://", "https://")):
@@ -901,33 +992,41 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/recorder")
     def recorder_state():
-        return recorder.state()
+        return _shown("recorder", recorder.state(), recorder.active)
 
     @app.post("/api/recorder/start")
     def recorder_start(body: RecStart):
-        settings = db.settings()
-        return _rec(recorder.start, body.package, body.app_path or "", settings, body.url or "", body.platform)
+        _must_own("recorder", recorder.active)
+        settings = {**db.settings(), "_project_id": current_project(db)}      # whose app folder
+        s = _rec(recorder.start, body.package, body.app_path or "", settings, body.url or "", body.platform)
+        _take("recorder")
+        return s
 
     @app.get("/api/recorder/screen.png")
     def recorder_screen(v: int = 0):
-        if not recorder.active or not recorder.png:
+        if not recorder.active or not recorder.png or \
+                (_owner_other("recorder", recorder.active) and me()["role"] != "admin"):
             raise HTTPException(404, "No recording is open.")
         return Response(recorder.png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/recorder/action")
     def recorder_action(body: RecAction):
+        _must_own("recorder", recorder.active)
         return _rec(recorder.act, body.kind, body.x, body.y, body.value or "", body.confirm)
 
     @app.put("/api/recorder/steps")
     def recorder_steps(body: RecSteps):
+        _must_own("recorder", recorder.active)
         return _rec(recorder.set_steps, body.steps)
 
     @app.post("/api/recorder/undo")
     def recorder_undo():
+        _must_own("recorder", recorder.active)
         return recorder.undo()
 
     @app.post("/api/recorder/save", status_code=201)
     def recorder_save(body: RecSave):
+        _must_own("recorder", recorder.active)
         if not recorder.active:
             raise HTTPException(409, "No recording is open.")
         plan_body = recorder.plan(body.name, body.instruction or "", body.steps)
@@ -941,6 +1040,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.post("/api/recorder/stop")
     def recorder_stop():
+        _must_own("recorder", recorder.active, stopping=True)
         recorder.stop()
         return {"ok": True}
 
@@ -954,35 +1054,44 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/api-recorder")
     def api_recorder_state():
-        return api_recorder.state()
+        return _shown("api_recorder", api_recorder.state(), api_recorder.active)
 
     @app.post("/api/api-recorder/start")
     def api_recorder_start(body: ApiRecStart):
-        return _arec(api_recorder.start, body.url, body.headers)
+        _must_own("api_recorder", api_recorder.active)
+        s = _arec(api_recorder.start, body.url, body.headers)
+        _take("api_recorder")
+        return s
 
     @app.post("/api/api-recorder/send")
     def api_recorder_send(body: ApiRecSend):
+        _must_own("api_recorder", api_recorder.active)
         return _arec(api_recorder.send, body.method, body.path, body.body or "", body.headers, body.confirm,
                      body.description or "")
 
     @app.post("/api/api-recorder/check")
     def api_recorder_check(body: ApiRecCheck):
+        _must_own("api_recorder", api_recorder.active)
         return _arec(api_recorder.check, body.kind, body.path or "", body.value)
 
     @app.post("/api/api-recorder/save-value")
     def api_recorder_save_value(body: ApiRecSave):
+        _must_own("api_recorder", api_recorder.active)
         return _arec(api_recorder.save, body.path, body.name)
 
     @app.put("/api/api-recorder/steps")
     def api_recorder_steps(body: RecSteps):
+        _must_own("api_recorder", api_recorder.active)
         return _arec(api_recorder.set_steps, body.steps)
 
     @app.post("/api/api-recorder/undo")
     def api_recorder_undo():
+        _must_own("api_recorder", api_recorder.active)
         return api_recorder.undo()
 
     @app.post("/api/api-recorder/save", status_code=201)
     def api_recorder_save(body: RecSave):
+        _must_own("api_recorder", api_recorder.active)
         if not api_recorder.active:
             raise HTTPException(409, "No API recording is open.")
         plan_body = api_recorder.plan(body.name, body.instruction or "", body.steps)
@@ -996,6 +1105,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.post("/api/api-recorder/stop")
     def api_recorder_stop():
+        _must_own("api_recorder", api_recorder.active, stopping=True)
         api_recorder.stop()
         return {"ok": True}
 

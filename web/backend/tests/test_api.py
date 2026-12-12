@@ -12,6 +12,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from testbuddy.drivers.fake import FakeDriver
+from testbuddy.safety import API_CHANGE
 from testbuddy_web.app import EXAMPLES, create_app
 
 SHOP = {
@@ -402,11 +403,18 @@ class StageFiveTests(unittest.TestCase):
         self.app.state.api_recorder.stop()
         self.tmp.cleanup()
 
-    def wait(self, run_id):
+    def wait(self, run_id, approve=()):
+        """Wait for the run to end. Steps waiting for approval are approved, as a person would in the page, when
+        their reason is one of `approve`; otherwise the run stays waiting (and the test fails)."""
+        approved = []
         for _ in range(200):
             r = self.c.get(f"/api/runs/{run_id}").json()
             if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):
+                r["approved"] = approved
                 return r
+            if r.get("approval") and r["approval"]["reason"] in approve:
+                approved.append(r["approval"]["reason"])
+                self.c.post(f"/api/runs/{run_id}/approval", json={"approve": True})
             time.sleep(0.05)
         self.fail("run did not finish")
 
@@ -427,8 +435,12 @@ class StageFiveTests(unittest.TestCase):
                                              "body": '{"email": "demo@example.com", "password": "buddy123"}'})
         self.assertEqual(bad.status_code, 422)                          # plain password refused
         self.assertIn("env:NAME", bad.json()["detail"]["errors"][0])
-        s = self.c.post(a + "/send", json={"method": "POST", "path": "/login",
-                                           "body": '{"email": "demo@example.com", "password": "{{env:TB_TEST_API_PW}}"}'}).json()
+        login = {"method": "POST", "path": "/login",
+                 "body": '{"email": "demo@example.com", "password": "{{env:TB_TEST_API_PW}}"}'}
+        s = self.c.post(a + "/send", json=login).json()
+        self.assertEqual(s["needs_confirm"]["reason"], API_CHANGE)        # a POST asks first, not sent
+        self.assertEqual(s["steps"], [])
+        s = self.c.post(a + "/send", json={**login, "confirm": True}).json()
         self.assertEqual(s["answer"]["status"], 200)
         self.assertEqual(s["answer"]["json"]["token"], "•••")            # masked in the page
         self.c.post(a + "/check", json={"kind": "status"})
@@ -439,7 +451,7 @@ class StageFiveTests(unittest.TestCase):
                                              "headers": {"Authorization": "Bearer abc123"}})
         self.assertEqual(bad.status_code, 422)                          # literal token refused
         s = self.c.post(a + "/send", json={"method": "POST", "path": "/cart", "body": '{"product_id": 2}',
-                                           "headers": {"Authorization": "Bearer {{token}}"}}).json()
+                                           "headers": {"Authorization": "Bearer {{token}}"}, "confirm": True}).json()
         self.assertEqual(s["answer"]["status"], 201)
         self.c.post(a + "/check", json={"kind": "field", "path": "items[0].name"})
         s = self.c.post(a + "/send", json={"method": "DELETE", "path": "/cart",
@@ -455,8 +467,9 @@ class StageFiveTests(unittest.TestCase):
         self.assertEqual(plan["steps"][4], {"action": "check", "target": "json=items[0].name", "value": "Bike Light",
                                             "description": "Check items[0].name"})
         run_id = self.c.post(f"/api/plans/{r.json()['id']}/run").json()["run_id"]
-        run = self.wait(run_id)
+        run = self.wait(run_id, approve=(API_CHANGE,))
         self.assertEqual(run["status"], "PASSED", run["message"])
+        self.assertEqual(run["approved"], [API_CHANGE, API_CHANGE])         # both POSTs waited for a person
         self.assertEqual(run["device"]["platform"], "API")
         text = self.c.get(f"/api/runs/{run_id}/files/{run['steps'][0]['response']}").text
         self.assertIn("•••", text)
@@ -471,7 +484,7 @@ class StageFiveTests(unittest.TestCase):
              "body": {"product_id": 4}},
             {"action": "check_status", "value": "201"}]}
         pid = self.c.post("/api/plans", json={"plan": plan}).json()["id"]
-        run = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"])
+        run = self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"], approve=(API_CHANGE,))
         self.assertEqual(run["diagnosis"]["category"], "APP_BUG")
         report = self.c.get(f"/api/runs/{run['id']}/bug-report").text
         self.assertIn("## Request and answer", report)

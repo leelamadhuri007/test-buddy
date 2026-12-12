@@ -274,7 +274,12 @@ class AccountTests(unittest.TestCase):
                                   ("GET", f"/api/runs/{run_id}/visual", None),
                                   ("PUT", f"/api/plans/{pid}/baseline", {"run_id": run_id})]:
             self.assertEqual(olga.request(method, url, json=body).status_code, 404, url)   # as if it did not exist
-        olga.headers["X-Project"] = "1"                                     # asking for a project she is not in
+        olga.headers["X-Project"] = "1"                                     # asking for a project she is not in:
+        refused = olga.get("/api/plans")                                    # refused, not swapped for her own
+        self.assertEqual(refused.status_code, 403)
+        self.assertNotIn(str(pid), refused.text)
+        self.assertEqual(olga.post("/api/plans", json={"plan": GOOD}).status_code, 403)
+        del olga.headers["X-Project"]                                       # no choice: her own project
         self.assertEqual(olga.get("/api/plans").json(), [])
         mine = olga.post("/api/plans", json={"plan": GOOD}).json()
         self.assertEqual(mine["project_id"], b)

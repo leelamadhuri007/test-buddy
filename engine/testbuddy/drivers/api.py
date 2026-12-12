@@ -6,6 +6,10 @@ later steps use as {{name}}. {{env:NAME}} reads a secret from the environment.
 Evidence for each step is the request and the answer as text (see evidence()), with secrets masked: values read
 from the environment, saved values whose names look secret, password/token/secret fields in JSON, and the
 Authorization, Cookie and Set-Cookie headers.
+
+Where requests may go is decided by netpolicy (TB_DEPLOYMENT, TB_ALLOWED_HOSTS, TB_ALLOW_PRIVATE_NETWORK): every
+address is checked when the connection is made, including after each redirect, and credentials are not carried to
+another site by a redirect.
 """
 from __future__ import annotations
 
@@ -18,12 +22,15 @@ import urllib.error
 import urllib.request
 from urllib.parse import urljoin, urlparse
 
+from .. import netpolicy
 from ..locators import Locator
+from ..netpolicy import NetworkPolicyError
+from .. import redact
+from ..redact import secret_name
 from . import DriverError, ElementNotFound, StepFailed
 
-MASK = "•••"
-SECRET_KEY = re.compile(r"pass(word)?|token|secret|api[_-]?key|authori[sz]ation|cookie|session|credential|pin$|otp",
-                        re.I)
+MASK = redact.MASK
+SECRET_KEY = redact.SECRET_NAME              # one list of secret-looking names for the whole of Test Buddy
 _VAR = re.compile(r"\{\{\s*(env:)?([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 MAX_BODY = 2_000_000
 
@@ -97,13 +104,8 @@ def _template(v) -> bool:
     return isinstance(v, str) and bool(_VAR.fullmatch(v.strip()))
 
 
-def mask_json(data):
-    if isinstance(data, dict):
-        return {k: (MASK if SECRET_KEY.search(str(k)) and v not in (None, "") and not _template(v) else mask_json(v))
-                for k, v in data.items()}
-    if isinstance(data, list):
-        return [mask_json(v) for v in data]
-    return data
+def mask_json(data, known=()):
+    return redact.mask_json(data, known)
 
 
 def _fast_local(url: str) -> tuple[str, str]:
@@ -138,12 +140,22 @@ class ApiDriver:
 
     def start(self) -> dict:
         u = urlparse(_fast_local(self.base_url)[0])
+        port = u.port or (443 if u.scheme == "https" else 80)
         try:
-            with socket.create_connection((u.hostname, u.port or (443 if u.scheme == "https" else 80)), timeout=10):
-                pass
-        except OSError as e:
-            raise DriverError(f"Could not reach the API at {self.base_url}: {e.strerror or e}") from None
-        return {"platform": "API", "url": self.base_url}
+            addresses = netpolicy.check_url(self.base_url)
+        except NetworkPolicyError as e:
+            raise DriverError(f"The API address is not allowed: {e}") from None
+        if u.hostname == "127.0.0.1":                    # localhost answered on IPv4 (see _fast_local)
+            addresses = ["127.0.0.1"]
+        last = None
+        for addr in addresses:                           # only addresses the policy checked
+            try:
+                with socket.create_connection((addr, port), timeout=10):
+                    return {"platform": "API", "url": self.base_url}
+            except OSError as e:
+                last = e
+        raise DriverError(f"Could not reach the API at {redact.mask_url(self.base_url)}: "
+                          f"{getattr(last, 'strerror', None) or last}")
 
     def stop(self) -> None:
         self.vars.clear()
@@ -168,10 +180,12 @@ class ApiDriver:
         return _VAR.sub(sub, text or "")
 
     def mask(self, text: str) -> str:
-        for s in sorted(self.secret_values, key=len, reverse=True):
-            if len(s) >= 3:
-                text = text.replace(s, MASK)
-        return text
+        """Secrets this run read from the environment, wherever they appear."""
+        return redact.mask_known(text, self.secret_values)
+
+    def _said(self, method: str, path: str) -> str:
+        """'GET /path' as error messages may show it: secret query values and known secrets masked."""
+        return f"{method} {redact.mask_url(path, self.secret_values)}"
 
     # ------------------------------------------------------------------ actions
 
@@ -185,21 +199,34 @@ class ApiDriver:
             sent_headers.setdefault("Content-Type", "application/json")
         sent_headers.setdefault("Accept", "application/json")
         sent_headers.setdefault("User-Agent", "TestBuddy")
+        try:
+            netpolicy.check_url(url)
+        except NetworkPolicyError as e:
+            raise DriverError(f"{self._said(method, path)} is not allowed: {self.mask(str(e))}") from None
         target, host = _fast_local(url)
         req = urllib.request.Request(target, data=data, method=method,
                                      headers={**sent_headers, **({"Host": host} if host else {})})
+        note = ""
         t0 = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=self.request_timeout) as r:
+            with netpolicy.opener(secret_header=secret_name).open(req, timeout=self.request_timeout) as r:
                 status, resp_headers, raw = r.status, dict(r.headers.items()), r.read(MAX_BODY)
         except urllib.error.HTTPError as e:
-            status, resp_headers, raw = e.code, dict(e.headers.items()), e.read(MAX_BODY)
+            status, resp_headers = e.code, dict((e.headers or {}).items())
+            raw = e.read(MAX_BODY) if e.fp else b""
+            if str(e.reason).startswith("redirect refused"):
+                note = f"{e.reason} (the redirect was not followed)"
+        except NetworkPolicyError as e:
+            raise DriverError(f"{self._said(method, path)} is not allowed: {self.mask(str(e))}") from None
         except (socket.timeout, TimeoutError):
-            raise StepFailed(f"no answer from {method} {path} within {self.request_timeout:.0f} seconds") from None
+            raise StepFailed(f"no answer from {self._said(method, path)} within {self.request_timeout:.0f} "
+                             "seconds") from None
         except urllib.error.URLError as e:
             if isinstance(e.reason, (socket.timeout, TimeoutError)):
-                raise StepFailed(f"no answer from {method} {path} within {self.request_timeout:.0f} seconds") from None
-            raise DriverError(f"Could not reach the API at {url}: {e.reason}") from None
+                raise StepFailed(f"no answer from {self._said(method, path)} within {self.request_timeout:.0f} "
+                                 "seconds") from None
+            raise DriverError(f"Could not reach the API at {redact.mask_url(url, self.secret_values)}: "
+                              f"{self.mask(str(e.reason))}") from None
         ms = round((time.monotonic() - t0) * 1000)
         text = raw.decode("utf-8", errors="replace")
         try:
@@ -208,7 +235,8 @@ class ApiDriver:
             parsed = None
         self.last = {"method": method, "url": url, "request_headers": sent_headers,
                      "request_body": data.decode("utf-8", errors="replace") if data else "",
-                     "status": status, "headers": resp_headers, "body": text, "json": parsed, "ms": ms}
+                     "status": status, "headers": resp_headers, "body": text, "json": parsed, "ms": ms,
+                     "note": note}
 
     def url_for(self, path: str) -> str:
         return urljoin(self.base_url, self.fill(path).lstrip("/")) if not re.match(r"^https?://", path)             else self.fill(path)
@@ -217,6 +245,10 @@ class ApiDriver:
         """A function that sends this request once and returns (status or None, ms): for load tests. Saved values
         and secrets are filled in once; answers are not kept."""
         url = self.url_for(path)
+        try:
+            netpolicy.check_url(url)
+        except NetworkPolicyError as e:
+            raise DriverError(f"{method} {path} is not allowed: {e}") from None
         sent = {k: self.fill(v) for k, v in {**self.headers, **(headers or {})}.items()}
         sent.setdefault("Accept", "application/json")
         sent.setdefault("User-Agent", "TestBuddy (load test)")
@@ -227,16 +259,18 @@ class ApiDriver:
         if host:
             sent["Host"] = host
 
+        open_checked = netpolicy.opener(secret_header=secret_name).open
+
         def send():
             req = urllib.request.Request(target, data=data, method=method, headers=sent)
             t0 = time.monotonic()
             try:
-                with urllib.request.urlopen(req, timeout=self.request_timeout) as r:
+                with open_checked(req, timeout=self.request_timeout) as r:
                     r.read(MAX_BODY)
                     status = r.status
             except urllib.error.HTTPError as e:
                 status = e.code
-            except (urllib.error.URLError, OSError):
+            except (urllib.error.URLError, OSError, NetworkPolicyError):
                 status = None
             return status, (time.monotonic() - t0) * 1000
         return send
@@ -293,23 +327,25 @@ class ApiDriver:
         if not last:
             return ""
 
+        known = self.secret_values
+
         def headers(h):
-            return "\n".join(f"{k}: {MASK if SECRET_KEY.search(k) else v}" for k, v in h.items())
+            return "\n".join(f"{k}: {v}" for k, v in redact.mask_headers(h, known).items())
 
         def body(text, parsed):
             if parsed is not None:
-                return json.dumps(mask_json(parsed), indent=2, ensure_ascii=False)[:200_000]
-            if text and text.lstrip().startswith("{"):
-                return text[:200_000]
-            return text[:200_000]
+                return json.dumps(mask_json(parsed, known), indent=2, ensure_ascii=False)[:200_000]
+            return redact.mask_text(text or "", known)[:200_000]      # plain text, forms, broken JSON
         req_parsed = None
         try:
             req_parsed = json.loads(last["request_body"]) if last["request_body"] else None
         except ValueError:
             pass
-        out = (f"{last['method']} {last['url']}\n{headers(last['request_headers'])}\n\n"
+        out = (f"{last['method']} {redact.mask_url(last['url'], known)}\n{headers(last['request_headers'])}\n\n"
                f"{body(last['request_body'], req_parsed)}\n\n"
-               f"--- answer: {last['status']} in {last['ms']} ms ---\n{headers(last['headers'])}\n\n"
+               f"--- answer: {last['status']} in {last['ms']} ms ---\n"
+               + (f"{last['note']}\n" if last.get("note") else "")
+               + f"{headers(last['headers'])}\n\n"
                f"{body(last['body'], last['json'])}\n")
         return self.mask(out)
 

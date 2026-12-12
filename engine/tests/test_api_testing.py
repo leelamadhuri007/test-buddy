@@ -10,6 +10,7 @@ from testbuddy.drivers import driver_for
 from testbuddy.drivers.api import as_text, lookup, mask_json
 from testbuddy.plan import PlanError, load_plan, plan_from_dict
 from testbuddy.runner import run_plan
+from testbuddy.safety import preapproved_api_change
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 LOGIN = [{"action": "request", "target": "POST /login",
@@ -18,6 +19,11 @@ LOGIN = [{"action": "request", "target": "POST /login",
          {"action": "save", "target": "json=token", "value": "token"}]
 AUTH = {"Authorization": "Bearer {{token}}"}
 
+
+
+def API_CHANGES_ONLY(step, why):
+    """What `testbuddy run --approve-api-changes` approves: plain POST/PUT/PATCH; never deleting, paying or ordering."""
+    return preapproved_api_change(step, why)
 
 class ApiPlanTests(unittest.TestCase):
     def test_paths(self):
@@ -77,7 +83,8 @@ class ApiRunTests(unittest.TestCase):
         os.environ.pop("TB_TEST_API_PW", None)
         shutil.rmtree(self.out, ignore_errors=True)
 
-    def run_steps(self, steps, approve=lambda s, why: False, url=None):
+    def run_steps(self, steps, approve=None, url=None):
+        approve = approve or API_CHANGES_ONLY
         plan = plan_from_dict({"name": "api", "platform": "api", "app": {"url": url or self.url}, "steps": steps})
         return run_plan(plan, driver_for(plan), out_root=self.out, timeout=2, approve=approve)
 
@@ -90,7 +97,7 @@ class ApiRunTests(unittest.TestCase):
         plan.url = self.url
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
         try:
-            r = run_plan(plan, driver_for(plan), out_root=self.out)
+            r = run_plan(plan, driver_for(plan), out_root=self.out, approve=API_CHANGES_ONLY)
         finally:
             del os.environ["TB_WEB_PASSWORD"]
         self.assertEqual(r.status, "PASSED", r.message)
