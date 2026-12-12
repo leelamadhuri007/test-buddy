@@ -79,6 +79,8 @@ Details are in each folder's README.
 
 ## Notes
 
+- Security settings for the Test Buddy engine and web app (local and shared use):
+  [docs/security-configuration.md](docs/security-configuration.md).
 - Never put a Perfecto security token, Claude API key or password in these files. The project reads the
   Perfecto token from the `PERFECTO_TOKEN` environment variable.
 - `CartTest.highestAndTwoLowestPricedProductsShowThreeInCartBadge` is disabled on purpose: in My Demo App

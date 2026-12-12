@@ -101,7 +101,11 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
   exists or not. Device-cloud repository keys (e.g. `PRIVATE:my-app.apk`) are passed to the cloud unchanged.
 - Behind a reverse proxy (HTTPS): Test Buddy ignores `X-Forwarded-For` / `X-Forwarded-Proto` unless the request
   comes from an address listed in `TB_TRUSTED_PROXIES` (comma-separated, e.g. `127.0.0.1` when the proxy runs on
-  the same computer). Only then are HSTS and per-person login limits based on what the proxy reports.
+  the same computer). Only then are HSTS, the Secure session cookie and per-person login limits based on what the
+  proxy reports. Never use `*`.
+- Sharing Test Buddy with a team: set `TB_DEPLOYMENT=hosted`, put an HTTPS reverse proxy in front of it, and create
+  the first admin account before the proxy is reachable. Every setting and a hosted checklist:
+  [docs/security-configuration.md](../docs/security-configuration.md).
 - Login limits (5 wrong passwords per account, 20 per computer within 15 minutes) are kept in the database, so they
   hold across simultaneous requests and restarts. Names and addresses are stored only as keyed hashes.
 - Data: `web/data/testbuddy.db` (SQLite: plans, runs, settings, accounts, projects, activity log) and

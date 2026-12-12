@@ -1,0 +1,101 @@
+# Protecting `main` on GitHub
+
+Branch protection is a GitHub setting, not code: nothing in this repository turns it on. A repository admin sets it
+once, by hand in the GitHub page or with the GitHub CLI below.
+
+## What to require
+
+The checks come from the two workflows in `.github/workflows/`. Their exact names, as GitHub reports them:
+
+| Check | Workflow | Runs on | Require it? |
+|---|---|---|---|
+| `tests` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: engine and web tests, plus the offline security tests |
+| `dependency-audit` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: `pip-audit` and `npm audit` |
+| `demo-plans` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: the demo plans run end to end |
+| `iphone-simulator` | iPhone simulator (`ios.yml`) | only pull requests that change the engine, the iPhone example plans or `ios.yml` | **no** |
+
+Why `iphone-simulator` is not required:
+- It only runs when certain files change. A required check that does not run leaves every other pull request
+  waiting for it forever ("Expected — Waiting for status to be reported").
+- It depends on a macOS simulator booting in time; it has failed on `main` for that reason alone ("did not finish
+  booting within 120000ms"). Look at it on pull requests that change the engine, and re-run it when it fails.
+
+Recommended rules for `main`:
+
+| Setting | Value | Why |
+|---|---|---|
+| Require a pull request before merging | on | no direct pushes to `main` |
+| Required approvals | 0 (raise to 1 when a second maintainer joins) | one maintainer cannot approve their own pull request |
+| Dismiss stale approvals when new commits are pushed | on | matters once approvals are required |
+| Require status checks to pass | `tests`, `dependency-audit`, `demo-plans`, source **GitHub Actions** | choosing the source stops another app from reporting a check with the same name |
+| Require branches to be up to date before merging | on | the checks then ran on what will actually be in `main` |
+| Require conversation resolution | on | review comments are not lost |
+| Allow force pushes | off | history on `main` cannot be rewritten |
+| Allow deletions | off | `main` cannot be deleted |
+| Do not allow bypassing the above (include administrators) | on | the rules also apply to the admin account |
+
+Trade-offs to know:
+- **Up to date:** each pull request must be updated after another one merges, and its checks run again.
+- **`dependency-audit`:** a newly published vulnerability in a dependency blocks every merge until the dependency is
+  updated, even in a pull request that did not touch it. That is intended; fix it in its own pull request.
+- **Flaky tests:** a rare failure in `tests` (e.g. the Selenium export test) blocks the merge until the job is
+  re-run. Re-run it; do not remove it from the required checks.
+
+## Manual setup (GitHub page)
+
+1. Open the repository on GitHub > **Settings** > **Branches** > **Add branch protection rule** (or **Add classic
+   branch protection rule** if GitHub offers rulesets first).
+2. **Branch name pattern:** `main`.
+3. Tick **Require a pull request before merging**; set **Required approvals** to 0; tick **Dismiss stale pull
+   request approvals when new commits are pushed**.
+4. Tick **Require status checks to pass before merging** and **Require branches to be up to date before merging**.
+   In the search box add `tests`, `dependency-audit` and `demo-plans`, choosing **GitHub Actions** as the source for
+   each. (A check only appears in the search after it has run once in the last 7 days.)
+5. Tick **Require conversation resolution before merging**.
+6. Tick **Do not allow bypassing the above settings**.
+7. Leave **Allow force pushes** and **Allow deletions** unticked.
+8. **Create** (or **Save changes**).
+
+## Setup with the GitHub CLI
+
+Run by a repository admin, signed in with `gh auth login`. Check first who you are and that the branch has no
+protection yet:
+
+```powershell
+gh auth status
+gh api repos/leelamadhuri007/test-buddy/branches/main/protection
+```
+
+(`Branch not protected (HTTP 404)` means none yet.) Then:
+
+```powershell
+@'
+{
+  "required_status_checks": {
+    "strict": true,
+    "checks": [
+      { "context": "tests", "app_id": 15368 },
+      { "context": "dependency-audit", "app_id": 15368 },
+      { "context": "demo-plans", "app_id": 15368 }
+    ]
+  },
+  "enforce_admins": true,
+  "required_pull_request_reviews": {
+    "required_approving_review_count": 0,
+    "dismiss_stale_reviews": true
+  },
+  "restrictions": null,
+  "required_conversation_resolution": true,
+  "allow_force_pushes": false,
+  "allow_deletions": false
+}
+'@ | gh api -X PUT repos/leelamadhuri007/test-buddy/branches/main/protection --input -
+```
+
+`15368` is the GitHub Actions app. To check the result, run the `gh api .../protection` command again.
+
+To undo (only if something goes wrong):
+
+```powershell
+gh api -X DELETE repos/leelamadhuri007/test-buddy/branches/main/protection
+```
