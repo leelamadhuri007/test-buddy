@@ -8,12 +8,14 @@ on:
     paths:
       - "engine/testbuddy/**"
       - "engine/examples/ios-*.json"
+      - "requirements/**"
       - ".github/workflows/ios.yml"
   push:
     branches: [main]
     paths:
       - "engine/testbuddy/**"
       - "engine/examples/ios-*.json"
+      - "requirements/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
@@ -40,7 +42,8 @@ jobs:
 
       - name: Install Test Buddy, Appium and its iPhone driver
         run: |
-          pip install -e engine
+          # the same hashed lockfile as the Linux tests job, so this Mac also checks it installs on macOS
+          python requirements/install.py ci
           npm install -g appium
           appium driver install xcuitest
           appium --version

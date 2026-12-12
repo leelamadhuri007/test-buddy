@@ -1,0 +1,6 @@
+# Input for requirements/tools.lock: the tools CI uses around the lockfiles. They are installed into their own
+# virtual environment, never into Test Buddy's. Regenerate the lock as described in requirements/README.md.
+# uv: generates and checks the lockfiles. Keep this pin equal to UV_VERSION in requirements/README.md.
+uv==0.13.15
+# pip-audit: the dependency-audit job's vulnerability scanner.
+pip-audit==2.10.1

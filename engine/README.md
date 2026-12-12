@@ -8,6 +8,9 @@ engine does the work on the device and records honest evidence.
 Plain Python 3.9+. Android tests need only the standard library. Optional: `pip install -e engine[visual]`
 (Pillow, visual comparison) and `pip install -e engine[web]` then `python -m playwright install chromium`
 (website tests).
+To work on Test Buddy itself with the exact, hash-checked versions CI uses: `python requirements/install.py ci`
+(see [requirements/README.md](../requirements/README.md)). Use Python 3.11 or newer for that: on Python 3.9 and 3.10
+the pinned dependencies (for example Pillow) have known unresolved vulnerabilities; not recommended for production.
 
 ## Before a run
 

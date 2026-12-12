@@ -21,7 +21,8 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: |
-          pip install -e "engine[visual,web,selenium,claude,maestro]" -e "web/backend[test]"
+          # every extra, from the hashed lockfile for this Python (requirements/README.md); nothing unlocked is installed
+          python requirements/install.py ci
           python -m playwright install --with-deps chromium firefox webkit
       - name: Start a Selenium Grid (for the Grid tests)
         run: |
@@ -54,9 +55,13 @@ jobs:
           cd tests/java-export && mvn -q -B test-compile
 
   dependency-audit:
-    # Known vulnerabilities in the packages Test Buddy actually uses. A finding fails this job (failures are never hidden);
-    # nothing is upgraded automatically: read the report, check whether Test Buddy uses the affected part, then
-    # upgrade that package on purpose. The scanners are run with pipx / npm and are not added to Test Buddy.
+    # Known vulnerabilities in the packages Test Buddy actually uses. Fails this job: a finding in what it installed or
+    # in any Python 3.11+ lockfile (the CI-tested versions), a missing / outdated / hand-edited lockfile, or a wrong
+    # hash. The legacy Python 3.10 / 3.9 lockfiles get their own audit step: every finding is printed in full and
+    # shown as a warning on the run, without failing this required check (their fixes need a newer Python). Nothing is
+    # ignored, and nothing is upgraded automatically: read the report, then upgrade that package on purpose
+    # (requirements/README.md). The tools (uv, pip-audit) are pinned and hashed in requirements/tools-py311.lock and
+    # run from their own environment; they are not added to Test Buddy.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -65,11 +70,25 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Test Buddy (as the tests job does)
-        run: pip install -e "engine[visual,web,selenium,claude,maestro]" -e "web/backend[test]"
-      - name: Python packages (pip-audit; any known vulnerability fails)
+        run: python requirements/install.py ci
+      - name: Install the lockfile tools (uv and pip-audit, pinned and hashed, in their own environment)
         run: |
-          pip freeze --exclude-editable > "$RUNNER_TEMP/installed.txt"
-          pipx run pip-audit -r "$RUNNER_TEMP/installed.txt" --no-deps --disable-pip --desc on --format columns
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/python" -m pip install --no-input --require-hashes --only-binary :all: -r requirements/tools-py311.lock
+      - name: Lockfiles are present and up to date (a missing, outdated or hand-edited lockfile fails)
+        run: '"$RUNNER_TEMP/tools/bin/python" requirements/lock.py --check'
+      - name: Python packages (pip-audit; any known vulnerability in what was installed or in a Python 3.11+ lockfile fails)
+        run: |
+          # --all: pip and setuptools too. The required tier is every Python 3.11+ lockfile (requirements/lock.py).
+          pip freeze --all --exclude-editable > "$RUNNER_TEMP/installed.txt"
+          "$RUNNER_TEMP/tools/bin/python" requirements/audit.py --requirements "$RUNNER_TEMP/installed.txt" --tier required
+      - name: Legacy Python 3.10 / 3.9 lockfiles (known unresolved vulnerabilities; reported in full, does not fail the check)
+        # Runs even if an earlier step failed. A finding marks this step failed and adds a warning to the run, but
+        # does not fail the required dependency-audit check: these lockfiles serve legacy Pythons whose fixed releases
+        # need Python 3.11+ (or 3.10+). Not recommended for production or hosted use (requirements/README.md).
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: '"$RUNNER_TEMP/tools/bin/python" requirements/audit.py --tier legacy'
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -87,7 +106,8 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: |
-          pip install -e "engine[visual,web]"
+          # engine with the visual and web extras only, from the hashed lockfile for this Python
+          python requirements/install.py demo
           python -m playwright install --with-deps chromium
       - name: Start the demo shop
         working-directory: engine

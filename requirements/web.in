@@ -1,0 +1,10 @@
+# Input for requirements/web-py*.lock: what web\setup.ps1 installs for local development of the web app (the web
+# backend with its test extra; the engine extras come from web/backend/pyproject.toml). Same set as before the
+# lockfiles: no Claude package. Regenerate the locks as described in requirements/README.md.
+-e ./engine
+-e ./web/backend[test]
+# Build backend, so our own packages are installed with --no-build-isolation from a pinned, hashed setuptools.
+setuptools>=68
+# pip itself, pinned and hashed: install.py installs it in the same hash-checked step as everything else, so no
+# unpinned "pip install --upgrade pip" is needed (a new venv's bundled pip can have known vulnerabilities).
+pip>=26.3.1
