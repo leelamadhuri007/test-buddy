@@ -57,6 +57,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("set", choices=sorted(SETS), help="which set of packages to install")
     parser.add_argument("--dry-run", action="store_true", help="only print which lock would be used")
+    parser.add_argument("--quiet", action="store_true",
+                        help="less pip output while installing (the lock line, warnings, errors and pip check stay)")
     args = parser.parse_args()
 
     python = sys.version_info[:2]
@@ -71,13 +73,16 @@ def main():
     if args.dry_run:
         return 0
 
+    # --quiet: one -q for the two installs only (pip still prints its warnings and errors); never for pip check, and
+    # the lock line and the legacy warning above and below are printed here, not by pip.
+    quiet = ["--quiet"] if args.quiet else []
     # 1. Only the locked third-party packages: every file's hash must match, and only wheels (no package is built,
     #    so no unpinned build tools are fetched).
-    pip("install", "--no-input", "--require-hashes", "--only-binary", ":all:", "-r", str(lock))
+    pip("install", *quiet, "--no-input", "--require-hashes", "--only-binary", ":all:", "-r", str(lock))
     # 2. Test Buddy itself, editable, without dependencies (they all came from the lock) and with the locked
     #    setuptools as the build backend.
     editables = [x for path in SETS[args.set][0] for x in ("-e", str(ROOT / path))]
-    pip("install", "--no-input", "--no-deps", "--no-build-isolation", *editables)
+    pip("install", *quiet, "--no-input", "--no-deps", "--no-build-isolation", *editables)
     # 3. Every declared dependency is present in a compatible version (a dependency missing from the lock fails here).
     pip("check")
     if legacy:

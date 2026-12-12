@@ -8,7 +8,7 @@ Write-Host "1/4 Python environment (.venv)..."
 if (-not (Test-Path "$root\.venv")) { python -m venv "$root\.venv" }
 # Exact, hash-checked versions from the lockfile for this Python (requirements\README.md), pip itself included;
 # refuses Python below 3.10.
-& "$root\.venv\Scripts\python.exe" "$root\requirements\install.py" web
+& "$root\.venv\Scripts\python.exe" "$root\requirements\install.py" web --quiet
 if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed." }
 
 Write-Host "2/4 Test browser for website testing (Chromium from Playwright, about 150 MB, once)..."

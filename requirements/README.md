@@ -65,7 +65,9 @@ Run it with the Python of the environment to install into (for example `.venv\Sc
    (no dependencies: they all came from the lock; the locked setuptools builds them);
 4. runs `pip check`, which fails if a declared dependency is missing from the lock or has a wrong version.
 
-`python requirements/install.py ci --dry-run` only prints which lock it would use.
+`python requirements/install.py ci --dry-run` only prints which lock it would use. `--quiet` (used by
+`web\setup.ps1`) shortens pip's install output; the lock line, any legacy warning, pip's warnings and errors and the
+`pip check` result are still shown.
 
 ## Regenerate the locks (maintainers)
 
