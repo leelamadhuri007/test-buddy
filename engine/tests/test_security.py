@@ -902,6 +902,69 @@ class BrowserTrafficTests(unittest.TestCase):
             self.assertTrue(any("169.254.169.254" in e for e in d._errors), d._errors)
 
 
+class MetadataAlwaysRefusedTests(unittest.TestCase):
+    """Cloud metadata services hand out the server's credentials: refused in every mode, whatever TB_ALLOWED_HOSTS
+    lists (exact address, a network around it, everything, or the name)."""
+
+    URLS = ("http://169.254.169.254/latest/meta-data/", "http://169.254.170.2/v2/credentials",
+            "http://[fd00:ec2::254]/", "http://[::ffff:169.254.169.254]/", "http://100.100.100.200/",
+            "http://metadata.google.internal/computeMetadata/v1/", "http://metadata.azure.com/")
+    LISTS = ("169.254.169.254", "169.254.0.0/16", "0.0.0.0/0,::/0", "fd00:ec2::/32", "100.100.100.200",
+             "metadata.google.internal,metadata.azure.com", "*.internal")
+
+    def policies(self):
+        for mode in ("local", "hosted"):
+            for listed in self.LISTS:
+                yield Policy.from_env({"TB_DEPLOYMENT": mode, "TB_ALLOWED_HOSTS": listed,
+                                       "TB_ALLOW_PRIVATE_NETWORK": "yes"})
+
+    def test_listing_never_allows_metadata(self):
+        for policy in self.policies():
+            for url in self.URLS:
+                with self.assertRaises(NetworkPolicyError, msg=(policy, url)) as e:
+                    check_url(url, policy, resolve=False)
+                self.assertIn("always refused", str(e.exception))
+                self.assertNotIn("TB_ALLOWED_HOSTS", str(e.exception))      # no advice that cannot work
+
+    def test_a_listed_name_pointing_to_metadata_is_refused(self):
+        policy = Policy.from_env({"TB_DEPLOYMENT": "hosted", "TB_ALLOWED_HOSTS": "api.staging.test"})
+        with mock.patch("socket.getaddrinfo", mapped_dns({"api.staging.test": "169.254.169.254"})):
+            with self.assertRaises(NetworkPolicyError) as e:
+                check_url("http://api.staging.test/", policy)
+        self.assertIn("metadata", str(e.exception))
+
+    def test_other_listed_addresses_still_work(self):
+        policy = Policy.from_env({"TB_DEPLOYMENT": "hosted", "TB_ALLOWED_HOSTS": "10.20.0.0/16,169.254.10.0/24"})
+        self.assertEqual(check_url("http://10.20.3.4/", policy), ["10.20.3.4"])
+        self.assertEqual(check_url("http://169.254.10.5/", policy), ["169.254.10.5"])   # other link-local: on purpose
+
+    def test_the_browser_proxy_refuses_listed_metadata(self):
+        proxy = netpolicy.EgressProxy(Policy.from_env({"TB_DEPLOYMENT": "hosted",
+                                                       "TB_ALLOWED_HOSTS": "169.254.0.0/16"}))
+        self.addCleanup(proxy.close)
+        real, outside = socket.create_connection, []
+
+        def only_local(address, *a, **kw):            # the test reaches the proxy; the proxy must not go out
+            if address[0] != "127.0.0.1":
+                outside.append(address)
+                raise OSError("not in this test")
+            return real(address, *a, **kw)
+        with mock.patch("socket.create_connection", only_local):
+            status, body = through_proxy(proxy.url, "http://169.254.169.254/latest/meta-data/")
+        self.assertEqual(outside, [])
+        self.assertEqual(status, 403)
+        self.assertIn("metadata", body)
+
+    def test_a_proxy_setting_cannot_open_metadata(self):
+        """The administrator's proxy is connected to without checks, but never a metadata address."""
+        policy = Policy.from_env({"TB_DEPLOYMENT": "hosted"})
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://169.254.169.254:80",
+                                          "http_proxy": "http://169.254.169.254:80"}), \
+                mock.patch("socket.create_connection", side_effect=AssertionError("connected")):
+            with self.assertRaises(NetworkPolicyError):
+                netpolicy._connect_checked("169.254.169.254", 80, 5, None, policy)
+
+
 class TestDataFileTests(unittest.TestCase):
     """A plan that is not a file (the web app's plans) may not name a data file: it would read the server's disk."""
 

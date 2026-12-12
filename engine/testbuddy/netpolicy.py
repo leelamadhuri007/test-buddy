@@ -15,8 +15,10 @@ local (default)   Test Buddy runs on a tester's own computer. This computer (loc
 hosted            Test Buddy is shared on a server. Only public internet addresses are allowed, plus the hosts an
                   administrator lists in TB_ALLOWED_HOSTS.
 
-Always refused, in both modes, unless listed in TB_ALLOWED_HOSTS: link-local addresses (169.254.x, fe80::), which is
-where cloud metadata services live (169.254.169.254, fd00:ec2::254, metadata.google.internal ...), and addresses
+Always refused, in both modes, whatever TB_ALLOWED_HOSTS says: cloud metadata services (METADATA_ADDRESSES such as
+169.254.169.254 and fd00:ec2::254, METADATA_NAMES such as metadata.google.internal). They hand out the server's
+credentials, and no test needs them.
+Refused in both modes unless listed in TB_ALLOWED_HOSTS: the rest of link-local (169.254.x, fe80::), and addresses
 that are never a real destination: 0.0.0.0, multicast, broadcast and reserved ranges.
 
 TB_ALLOWED_HOSTS: comma-separated entries, each one of
@@ -46,6 +48,7 @@ METADATA_NAMES = {"metadata", "metadata.google.internal", "metadata.goog", "meta
                   "instance-data", "instance-data.ec2.internal"}
 METADATA_ADDRESSES = {ipaddress.ip_address(a) for a in ("169.254.169.254", "169.254.170.2", "169.254.169.253",
                                                        "100.100.100.200", "fd00:ec2::254", "fd00:ec2::253")}
+METADATA_PROBLEM = "it is a cloud metadata address (it hands out the server's credentials)"
 CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _TRUE = ("1", "true", "yes", "on")
 
@@ -126,10 +129,10 @@ def address_problem(ip, policy: Policy, host: str = "") -> str | None:
             ip = ip.ipv4_mapped
         elif ip.sixtofour:
             ip = ip.sixtofour
+    if ip in METADATA_ADDRESSES:                      # before TB_ALLOWED_HOSTS: never allowed, not even listed
+        return METADATA_PROBLEM
     if _listed(host, ip, policy):
         return None
-    if ip in METADATA_ADDRESSES:
-        return "it is a cloud metadata address (it hands out the server's credentials)"
     if ip.is_unspecified or ip.is_multicast or (isinstance(ip, ipaddress.IPv4Address) and
                                                  ip == ipaddress.IPv4Address("255.255.255.255")):
         return "it is not a real destination (unspecified, broadcast or multicast)"
@@ -148,7 +151,9 @@ def address_problem(ip, policy: Policy, host: str = "") -> str | None:
     return None
 
 
-def _advice(policy: Policy) -> str:
+def _advice(policy: Policy, problem: str = "") -> str:
+    if problem == METADATA_PROBLEM:                   # nothing can allow it
+        return " Cloud metadata addresses are always refused."
     if policy.mode == HOSTED:
         return " An administrator can allow it with TB_ALLOWED_HOSTS on the server."
     return " To allow it on purpose, add it to TB_ALLOWED_HOSTS (or TB_ALLOW_PRIVATE_NETWORK=1 for the private network)."
@@ -173,12 +178,12 @@ def check_url(url: str, policy: Policy | None = None, resolve: bool = True) -> l
         raise NetworkPolicyError(f"'{_shown(url)}' has no host name")
     if port is not None and not 0 < port < 65536:
         raise NetworkPolicyError(f"port {port} is not a valid port")
-    if host in METADATA_NAMES and not _listed(host, None, policy):
-        raise NetworkPolicyError(f"{host} is a cloud metadata address." + _advice(policy))
+    if host in METADATA_NAMES:                        # never allowed, not even listed in TB_ALLOWED_HOSTS
+        raise NetworkPolicyError(f"{host} is not allowed: {METADATA_PROBLEM}." + _advice(policy, METADATA_PROBLEM))
     if _is_ip(host):
         problem = address_problem(host, policy, host)
         if problem:
-            raise NetworkPolicyError(f"{host} is not allowed: {problem}." + _advice(policy))
+            raise NetworkPolicyError(f"{host} is not allowed: {problem}." + _advice(policy, problem))
         return [host.split("%", 1)[0]]
     if not resolve:
         if policy.mode == HOSTED and (host == "localhost" or host.endswith(".localhost")) and \
@@ -202,7 +207,8 @@ def resolve_checked(host: str, port: int, policy: Policy | None = None) -> list[
         addr = info[4][0]
         problem = address_problem(addr, policy, host)
         if problem:
-            raise NetworkPolicyError(f"{host} is not allowed: it points to {addr}, and {problem}." + _advice(policy))
+            raise NetworkPolicyError(f"{host} is not allowed: it points to {addr}, and {problem}." +
+                                     _advice(policy, problem))
         if addr not in addresses:
             addresses.append(addr)
     if not addresses:
@@ -237,6 +243,16 @@ def same_origin(a: str, b: str) -> bool:
 SENSITIVE_HEADERS = ("authorization", "proxy-authorization", "cookie")
 
 
+def _is_metadata_host(host: str) -> bool:
+    h = _normal_host(host)
+    if h in METADATA_NAMES:
+        return True
+    try:
+        return ipaddress.ip_address(h.split("%", 1)[0]) in METADATA_ADDRESSES
+    except ValueError:
+        return False
+
+
 def _proxy_hosts() -> set[str]:
     out = set()
     for value in urllib.request.getproxies().values():
@@ -251,6 +267,9 @@ def _proxy_hosts() -> set[str]:
 
 def _connect_checked(host: str, port: int, timeout, source_address, policy: Policy) -> socket.socket:
     """Resolve, check, and connect to one of the checked addresses (never resolving again)."""
+    if _is_metadata_host(host):                         # never, not even as a configured proxy (and no lookup)
+        raise NetworkPolicyError(f"{_normal_host(host)} is not allowed: {METADATA_PROBLEM}." +
+                                 _advice(policy, METADATA_PROBLEM))
     if host.lower() in _proxy_hosts():                  # the proxy an administrator configured, not a test target
         return socket.create_connection((host, port), timeout, source_address)
     last = None

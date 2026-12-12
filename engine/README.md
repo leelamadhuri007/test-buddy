@@ -210,14 +210,18 @@ python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany 
   | Variable | Meaning |
   |---|---|
   | `TB_DEPLOYMENT` | `local` (default): this computer and your network are allowed, cloud metadata addresses never. `hosted` (any other value too): only public addresses, plus the ones below |
-  | `TB_ALLOWED_HOSTS` | comma-separated host names or IPs that are allowed even when private (e.g. a staging server) |
-  | `TB_ALLOW_PRIVATE_NETWORK` | `yes` allows private network addresses in hosted mode |
+  | `TB_ALLOWED_HOSTS` | comma-separated host names or IPs that are allowed even when private (e.g. a staging server). Cloud metadata addresses (169.254.169.254, metadata.google.internal ...) stay refused even when listed |
+  | `TB_ALLOW_PRIVATE_NETWORK` | local mode only: `0` refuses the private network (this computer stays allowed). Ignored in hosted mode, where only `TB_ALLOWED_HOSTS` opens a private address |
 
   Redirects are checked hop by hop (at most 5), and passwords, tokens and cookies are not sent on to another site.
+  Every security setting, with local and hosted examples: [docs/security-configuration.md](../docs/security-configuration.md).
   Website tests (Playwright and Selenium, in both modes) send all browser traffic through a small checking proxy
   that Test Buddy starts on 127.0.0.1: pages, redirect hops, images, scripts and background requests. Each name is
   looked up once and the browser connects only to an address that was checked, so a name that changes its answer
   (DNS rebinding) cannot reach a refused address. Refused requests are listed in the run's errors.
+  Tested with real browsers (`engine/tests/test_security.py`): Selenium with Chrome, Playwright Chromium and
+  Playwright WebKit. Selenium with Edge or Firefox and Playwright Firefox are set up the same way but are not
+  covered by these tests yet.
   - Company proxy: in `local` mode, when this computer must use a proxy (`HTTPS_PROXY` / `HTTP_PROXY`, or the
     Windows / macOS proxy settings; `NO_PROXY` respected), the checking proxy forwards through it. That proxy looks
     names up itself, so then only the name (and addresses written as numbers) can be checked. `hosted` mode never

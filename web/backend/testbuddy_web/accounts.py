@@ -5,8 +5,8 @@ Every /api/ request passes one guard (install()):
   it, so a malicious page cannot make your browser act in Test Buddy (cross-site request forgery). The session
   cookie is also SameSite=Strict and HttpOnly. As further layers, such a request is refused when the browser says
   it comes from another site: an Origin header that is not this server's own address (the Host the browser used;
-  forwarded headers are never trusted; TB_TRUSTED_ORIGINS adds addresses, e.g. behind a proxy that changes the
-  Host), or Sec-Fetch-Site other than same-origin / none.
+  forwarded headers only count from a proxy in TB_TRUSTED_PROXIES; TB_TRUSTED_ORIGINS adds addresses, e.g. behind
+  a proxy that changes the Host), or Sec-Fetch-Site other than same-origin / none.
 - Every API route has an explicit lowest role in auth.ROUTE_ROLES, found by the route's path template (so
   /api/runs/7 is checked as /api/runs/{run_id}). A route missing from that table is refused for everyone; an
   address that is no route answers 404, but only after login, so it reveals nothing.
