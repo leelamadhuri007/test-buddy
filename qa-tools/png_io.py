@@ -4,6 +4,8 @@ import struct
 import zlib
 
 _CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_PIXELS = 50_000_000      # larger images are refused before they are unpacked (a 4K screen has 8 million)
 
 
 class PngError(Exception):
@@ -11,10 +13,12 @@ class PngError(Exception):
 
 
 def _chunks(data):
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
+    if data[:8] != SIGNATURE:
         raise PngError("not a PNG file")
     pos = 8
     while pos < len(data):
+        if pos + 8 > len(data):
+            raise PngError("damaged or incomplete PNG")
         n, kind = struct.unpack(">I4s", data[pos:pos + 8])
         yield kind, data[pos + 8:pos + 8 + n]
         pos += 12 + n
@@ -28,10 +32,29 @@ def _paeth(a, b, c):
     return b if pb <= pc else c
 
 
-def read_grey(path):
-    """-> (width, height, raw_bytes_hash_input, grey bytearray of width*height)."""
-    with open(path, "rb") as f:
-        data = f.read()
+def check(data):
+    """PngError unless these bytes are a complete, undamaged PNG of any kind (also one read_grey does not support)."""
+    kinds, pos = [], 8
+    for kind, body in _chunks(data):
+        pos += 12 + len(body)
+        if data[pos - 4:pos] != struct.pack(">I", zlib.crc32(kind + body) & 0xffffffff):
+            raise PngError("damaged or incomplete PNG")
+        kinds.append(kind)
+        if kind == b"IEND":
+            break
+    if not kinds or kinds[0] != b"IHDR" or b"IDAT" not in kinds or kinds[-1] != b"IEND":
+        raise PngError("damaged or incomplete PNG")
+
+
+def _unpack(data):
+    """-> (width, height, colour type, palette, unpacked rows). Any problem with the file is a PngError."""
+    try:
+        return _unpack_chunks(data)
+    except (struct.error, zlib.error):
+        raise PngError("damaged PNG") from None
+
+
+def _unpack_chunks(data):
     idat, palette, w = [], None, None
     for kind, body in _chunks(data):
         if kind == b"IHDR":
@@ -46,7 +69,28 @@ def read_grey(path):
             break
     if w is None:
         raise PngError("no IHDR")
-    raw = zlib.decompress(b"".join(idat))
+    if not w or not h:
+        raise PngError("damaged PNG")
+    if w * h > MAX_PIXELS:
+        raise PngError("too large")
+    size = h * (1 + w * _CHANNELS[ctype])
+    raw = zlib.decompressobj().decompress(b"".join(idat), size)      # never unpacks more than the image needs
+    if len(raw) < size or (ctype == 3 and not palette):
+        raise PngError("damaged or incomplete PNG")
+    return w, h, ctype, palette, raw
+
+
+def read_grey(path):
+    """-> (width, height, grey bytearray of width*height). PngError: not a PNG, or one that cannot be read."""
+    with open(path, "rb") as f:
+        w, h, ctype, palette, raw = _unpack(f.read())
+    try:
+        return w, h, _grey(w, h, ctype, palette, raw)
+    except IndexError:                                                # a pixel outside the palette
+        raise PngError("damaged PNG") from None
+
+
+def _grey(w, h, ctype, palette, raw):
     ch = _CHANNELS[ctype]
     stride = w * ch
     prev = bytearray(stride)
@@ -82,7 +126,7 @@ def read_grey(path):
         else:
             r, g, b = line[0::ch], line[1::ch], line[2::ch]
             grey[row:row + w] = bytes((x * 3 + y2 * 6 + z) // 10 for x, y2, z in zip(r, g, b))
-    return w, h, grey
+    return grey
 
 
 def write_rgb(path, w, h, rows, filters=(0,)):
