@@ -1557,6 +1557,12 @@ public class LiveDevice {
                 <artifactId>java-client</artifactId>
                 <version>11.1.0</version>
             </dependency>
+            <!-- The same version as selenium-support: without this, Appium takes the newest Selenium 4 it finds. -->
+            <dependency>
+                <groupId>org.seleniumhq.selenium</groupId>
+                <artifactId>selenium-api</artifactId>
+                <version>4.54.0</version>
+            </dependency>
             <dependency>
                 <groupId>org.seleniumhq.selenium</groupId>
                 <artifactId>selenium-support</artifactId>
@@ -1565,20 +1571,20 @@ public class LiveDevice {
             <dependency>
                 <groupId>org.testng</groupId>
                 <artifactId>testng</artifactId>
-                <version>7.11.0</version>
+                <version>7.10.2</version>
                 <scope>test</scope>
             </dependency>
             <!-- Cucumber 8 needs Jackson to write its HTML report (Cucumber 7 does not). -->
             <dependency>
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-databind</artifactId>
-                <version>2.18.2</version>
+                <version>2.23.1</version>
                 <scope>test</scope>
             </dependency>
             <dependency>
                 <groupId>com.fasterxml.jackson.datatype</groupId>
                 <artifactId>jackson-datatype-jdk8</artifactId>
-                <version>2.18.2</version>
+                <version>2.23.1</version>
                 <scope>test</scope>
             </dependency>
 

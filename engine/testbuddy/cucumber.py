@@ -973,6 +973,12 @@ _POM = """<!-- Add these inside <dependencies> in your pom.xml. If your project 
     <artifactId>java-client</artifactId>
     <version>11.1.0</version>
 </dependency>
+<!-- The same version as selenium-support: without this, Appium takes the newest Selenium 4 it finds. -->
+<dependency>
+    <groupId>org.seleniumhq.selenium</groupId>
+    <artifactId>selenium-api</artifactId>
+    <version>4.54.0</version>
+</dependency>
 <dependency>
     <groupId>org.seleniumhq.selenium</groupId>
     <artifactId>selenium-support</artifactId>
@@ -988,13 +994,13 @@ _POM = """<!-- Add these inside <dependencies> in your pom.xml. If your project 
 <dependency>
     <groupId>com.fasterxml.jackson.core</groupId>
     <artifactId>jackson-databind</artifactId>
-    <version>2.18.2</version>
+    <version>2.23.1</version>
     <scope>test</scope>
 </dependency>
 <dependency>
     <groupId>com.fasterxml.jackson.datatype</groupId>
     <artifactId>jackson-datatype-jdk8</artifactId>
-    <version>2.18.2</version>
+    <version>2.23.1</version>
     <scope>test</scope>
 </dependency>
 """

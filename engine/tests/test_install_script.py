@@ -82,6 +82,14 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(args[1][:4], ["install", "--no-input", "--no-deps", "--no-build-isolation"])
             self.assertEqual(args[2], ["check"])
 
+    def test_the_agent_set_installs_only_the_lock(self):
+        """test-agent/agent.py needs no Test Buddy package: the hash-checked lock, then pip check, nothing else."""
+        result, _, calls = self.run_script("agent")
+        self.assertEqual(result, 0)
+        lock = str(ROOT / "requirements" / "agent-py311.lock")
+        self.assertEqual(self.pip_args(calls), [["install", "--no-input", "--require-hashes", "--only-binary", ":all:",
+                                                 "-r", lock], ["check"]])
+
     def test_pip_output_is_never_captured_or_hidden(self):
         """pip writes straight to the screen: its warnings, errors and the pip check result cannot be swallowed."""
         _, _, calls = self.run_script("web", "--quiet")
@@ -103,7 +111,7 @@ class InstallScriptTests(unittest.TestCase):
 
     def test_a_python_that_is_too_old_is_refused_before_anything_is_installed(self):
         for python in ((3, 9), (3, 10)):
-            for name in ("ci", "web", "demo"):
+            for name in ("ci", "web", "demo", "agent"):
                 for options in ((), ("--quiet",), ("--dry-run",)):
                     result, _, calls = self.run_script(name, *options, python=python)
                     self.assertEqual(calls, [], (python, name, options))

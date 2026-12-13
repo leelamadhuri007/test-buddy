@@ -35,7 +35,7 @@ The helpers only change test code (`src/test/java/` and `testng.xml`) and back u
 ## Set up the tests (everyone)
 
 1. Install Java 17, Maven, Android Studio (for the emulator) and Appium 2+ with the `uiautomator2` driver.
-   Python is only needed for Test Buddy (3.11 or newer, 3.12 recommended) and the Agent (3.12 or newer). Test Buddy's
+   Python is only needed for Test Buddy (3.11 or newer, 3.12 recommended) and the Agent (the same). Their
    Python packages are installed from hashed lockfiles: see [requirements/README.md](requirements/README.md).
 2. Download the demo app `mda-2.3.0-27.apk` from
    https://github.com/saucelabs/my-demo-app-android/releases and set its path in

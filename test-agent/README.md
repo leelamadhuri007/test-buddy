@@ -12,11 +12,14 @@ See [TEST-BUDDY.md](TEST-BUDDY.md).
 
 ## One-time setup
 
-Create the Python environment once (needs Python 3.12 or newer):
+Create the Python environment once, in this folder (needs Python 3.11 or newer; 3.12 is recommended):
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe ..\requirements\install.py agent
 ```
+This installs exact, hash-checked versions from `requirements/agent-py311.lock` (see
+[requirements/README.md](../requirements/README.md)). If you copied only this folder, without the rest of the
+repository, install the newest versions instead: `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`.
 
 ### Claude API access
 The Claude API is billed separately from a Claude app subscription, through a Claude Console account

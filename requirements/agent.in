@@ -1,0 +1,7 @@
+# Input for requirements/agent-py311.lock: what test-agent/agent.py needs (test_buddy.py needs no packages). The
+# package and its range come from test-agent/requirements.txt; do not list it here. Test Buddy itself is not installed
+# with it. Regenerate the lock as described in requirements/README.md.
+-r ../test-agent/requirements.txt
+# pip itself, pinned and hashed: install.py installs it in the same hash-checked step as everything else, so no
+# unpinned "pip install --upgrade pip" is needed (a new venv's bundled pip can have known vulnerabilities).
+pip>=26.3.1
