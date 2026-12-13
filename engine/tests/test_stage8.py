@@ -1,6 +1,7 @@
 """Stage 8: export plans as code, run tests in parallel, unique run folders.
 The exported-code runs use the local Buddy Shop demo; website ones are skipped without Playwright's Chromium."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from testbuddy.cli import main
 from testbuddy.doctor import selenium_check, web_check
@@ -106,6 +108,59 @@ class ExportTests(unittest.TestCase):
                                    "--out", out]), 3)
         self.assertIn("already exists", text.getvalue())
         self.assertEqual([p.name for p in Path(out).iterdir()], ["test_api_log_in_and_add_a_backpack_to_the_cart.py"])
+
+
+class ExportedPasswordCheckTests(unittest.TestCase):
+    """Exported Selenium scripts switch off Chrome's breached-password check, and nothing else. No browser is started."""
+    SETTING = "profile.password_manager_leak_detection"
+
+    def setUp(self):
+        self.plan = load_plan(EXAMPLES / "web-demo-cart.json")
+
+    def python_options(self, browser, grid=""):
+        """The options the exported Python script starts this browser with."""
+        space = {"__name__": "exported"}
+        exec(compile(export_plan(self.plan, "selenium-python")[1], "exported.py", "exec"), space)
+        env = {k: v for k, v in os.environ.items() if k not in ("TB_GRID", "TB_HEADED")}
+        env.update({"TB_BROWSER": browser, **({"TB_GRID": grid} if grid else {})})
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch(f"selenium.webdriver.{'Remote' if grid else browser.capitalize()}") as launch:
+            space["open_browser"]()
+        launch.assert_called_once()
+        return launch.call_args.kwargs["options"]
+
+    @unittest.skipUnless(importlib.util.find_spec("selenium"), "Selenium is not installed")
+    def test_python_chrome_has_only_this_setting(self):
+        for grid in ("", "http://127.0.0.1:9"):
+            opts = self.python_options("chrome", grid)
+            self.assertEqual(opts.experimental_options, {"prefs": {self.SETTING: False}})
+            self.assertEqual(opts.arguments, ["--headless=new"])           # as before: no profile, nothing else off
+
+    @unittest.skipUnless(importlib.util.find_spec("selenium"), "Selenium is not installed")
+    def test_python_edge_and_firefox_are_unchanged(self):
+        edge, firefox = self.python_options("edge"), self.python_options("firefox")
+        self.assertEqual((edge.experimental_options, edge.arguments), ({}, ["--headless=new"]))
+        self.assertEqual(firefox.arguments, ["-headless"])
+        self.assertNotIn("password_manager", str(firefox.to_capabilities()))
+
+    def test_java_chrome_has_only_this_setting(self):
+        code = export_plan(self.plan, "selenium-java")[1]
+        self.assertEqual(code.count("import java.util.Map;"), 1)
+        self.assertEqual(code.count("setExperimentalOption("), 1)
+        self.assertEqual(code.count("password_manager"), 1)
+        chrome = code.split("ChromeOptions o = new ChromeOptions();")[1].split("options = o;")[0]
+        lines = [x.strip() for x in chrome.splitlines() if x.strip() and not x.strip().startswith("//")]
+        self.assertEqual(lines, [f'o.setExperimentalOption("prefs", Map.of("{self.SETTING}", false));',
+                                 'if (headless) o.addArguments("--headless=new");'])
+
+    def test_other_exports_do_not_have_it(self):
+        for f in sorted(EXAMPLES.glob("*.json")):
+            plan = load_plan(f)
+            for fmt in formats_for(plan.platform):
+                if fmt["id"] in ("selenium-python", "selenium-java") or fmt.get("styles"):
+                    continue
+                with contextlib.suppress(ExportError):                     # checks only Test Buddy can run
+                    self.assertNotIn(self.SETTING, export_plan(plan, fmt["id"])[1], f"{f.name} {fmt['id']}")
 
 
 class ExportedCodeRunsTests(unittest.TestCase):
