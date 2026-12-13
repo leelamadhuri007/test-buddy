@@ -41,13 +41,14 @@ jobs:
           python -m playwright install --with-deps chromium firefox webkit
       - name: Start a Selenium Grid (for the Grid tests)
         run: |
-          curl -sSL -o "$RUNNER_TEMP/selenium-server.jar"             https://github.com/SeleniumHQ/selenium/releases/download/selenium-4.54.0/selenium-server-4.54.0.jar
+          # stops here, before java, unless the jar has the checksum in requirements/downloads.sha256
+          python requirements/download.py file selenium-server-4.54.0.jar "$RUNNER_TEMP/selenium-server.jar"
           nohup java -jar "$RUNNER_TEMP/selenium-server.jar" standalone --port 4444 --host 127.0.0.1             > "$RUNNER_TEMP/grid.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:4444/status | grep -q '"ready": true' && break; sleep 1; done
       - name: Get the Cucumber jars (for the Cucumber export check)
         working-directory: engine/tests/cucumber-check
         run: |
-          mvn -q -B dependency:build-classpath -Dmdep.outputFile=cp.txt
+          python ../../../requirements/download.py maven -q -B dependency:build-classpath -Dmdep.outputFile=cp.txt
           echo "TB_CUCUMBER_CLASSPATH=$(cat cp.txt)" >> "$GITHUB_ENV"
       - name: Security tests, with Python's internet access cut off (approvals, network policy, browser traffic, masking, logins, roles, projects, app files)
         run: |
@@ -67,12 +68,12 @@ jobs:
           # each example only in the Java formats of its own platform; any export error fails the build
           python tests/export_java_examples.py tests/java-export/src/test/java
           ls tests/java-export/src/test/java
-          cd tests/java-export && mvn -q -B test-compile
+          cd tests/java-export && python ../../../requirements/download.py maven -q -B test-compile
 
   dependency-audit:
-    # Known vulnerabilities in the packages Test Buddy actually uses. Fails this job: a finding in what it installed or
-    # in any lockfile, a missing / outdated / hand-edited lockfile, or a wrong hash. One Python is enough: the audit
-    # reads every version in the lockfiles, whatever Python an entry is for. Nothing is
+    # Known vulnerabilities in the packages Test Buddy actually uses. Fails this job: a finding in what it installed, in
+    # any lockfile or in the Java packages, a missing / outdated / hand-edited lockfile, or a wrong hash. One Python is
+    # enough: the audit reads every version in the lockfiles, whatever Python an entry is for. Nothing is
     # ignored, and nothing is upgraded automatically: read the report, then upgrade that package on purpose
     # (requirements/README.md). The tools (uv, pip-audit) are pinned and hashed in requirements/tools-py311.lock and
     # run from their own environment; they are not added to Test Buddy.
@@ -96,6 +97,8 @@ jobs:
           # --all: pip and setuptools too. --all-locks: every lockfile in requirements/lock.py.
           pip freeze --all --exclude-editable > "$RUNNER_TEMP/installed.txt"
           "$RUNNER_TEMP/tools/bin/python" requirements/audit.py --requirements "$RUNNER_TEMP/installed.txt" --all-locks
+      - name: Java packages (OSV; any known vulnerability in the three Maven projects or the two customer snippets fails)
+        run: python requirements/java_audit.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"

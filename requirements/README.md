@@ -102,7 +102,8 @@ Rules:
   2. `audit.py --requirements <pip freeze --all> --all-locks`: fails the check on any
      known vulnerability in what the job installed (pip and setuptools included) or in any lock. Every finding is
      printed (ID, aliases, severity, package, version, fixed versions, lockfiles) and added to the job summary.
-     Nothing is ignored or suppressed; there is no ignore list.
+     Nothing is ignored or suppressed; there is no ignore list;
+  3. `java_audit.py`: the same for Java (see below).
 
 `audit.py` audits every version pinned in the chosen locks, whatever Python or operating system an entry is for
 (pip-audit on a lockfile would skip entries for other Pythons and platforms). Severity comes from the OSV database:
@@ -119,3 +120,38 @@ that is not in `LOCKS`, so no lock can escape the audit. Run it locally with the
 
 The required checks are `tests`, `dependency-audit` and `demo-plans`. `tests-python-311` and `demo-plans-python-311` run
 the same steps on Python 3.11; they are separate checks, so the required names stay the same.
+
+### Java packages
+
+`java_audit.py` covers the three Maven projects (`android-tests`, `engine/tests/cucumber-check`,
+`engine/tests/java-export`) and the two dependency lists customers copy (the Cucumber export and live mode). Maven
+works out every package, the indirect ones too, and each exact version is looked up in OSV, which includes the GitHub
+advisories. Any finding fails, whatever its severity. Maven's own build plugins are not covered. An audit that could
+not finish exits 2 and fails too. Each run also asks OSV about a package that is known to be vulnerable: if OSV does
+not report it, or if any answer is not in the form OSV documents, the audit fails.
+
+**What a clean result means:** OSV has no entry for these versions. It gives the same answer for a package it has never
+heard of, so a package without any OSV entry is not proven free of vulnerabilities. Perfecto's `reportium-java` (used by
+`android-tests`) is such a package: OSV had no entry for any version of it on 2026-12-13, so this audit says
+nothing useful about it. Check Perfecto's own release notes for that one.
+
+To fix a finding, change the version in the projects and in both snippets
+(`engine/tests/test_java_versions.py` fails if they differ). Run it locally (needs Maven, and Java 17 or newer):
+
+```
+python requirements/java_audit.py
+```
+
+### Downloads
+
+`download.py` is how CI gets the Selenium Grid jar and runs Maven:
+
+- **Selenium Grid checksum:** the jar must match the SHA-256 that this repository keeps in `downloads.sha256`,
+  otherwise it is deleted and the job stops before running it. For a new version, take the checksum from the project's
+  release and compare it with a second source.
+- **Maven checksums:** Maven runs in strict mode (`-C`): it refuses a file that does not match the checksum published
+  next to it in the same repository. This catches damaged files. It is weaker than the Grid check: someone who can
+  change a file in the repository could change its checksum too.
+- **Retries:** a temporary problem (timeout, lost connection, HTTP 408, 429 or 5xx, or a file Maven calls missing
+  although the repository has it) is tried again after 5, 15 and 30 seconds, then the job fails. A file that really is
+  missing, no access, a bad certificate, a wrong checksum, a full disk or a compile error fails at once.

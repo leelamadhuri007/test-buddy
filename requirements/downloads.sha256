@@ -1,0 +1,7 @@
+# Files CI downloads and runs, with the SHA-256 each must have (requirements/download.py refuses any other file).
+# To change a version: take the checksum from the project's own release, compare it with a second source, never from the
+# file you just downloaded.
+#
+# Selenium Grid 4.54.0, checked 2026-12-13: the SHA256SUMS file of the Selenium release, the digest GitHub shows for the
+# release file, and Homebrew's selenium-server formula all give this value.
+db1f7498474c00abb467116a832c0e08a99127896c0873dc414c0a0a30419c74  https://github.com/SeleniumHQ/selenium/releases/download/selenium-4.54.0/selenium-server-4.54.0.jar

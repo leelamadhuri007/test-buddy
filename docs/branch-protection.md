@@ -10,7 +10,7 @@ The checks come from the two workflows in `.github/workflows/`. Their exact name
 | Check | Workflow | Runs on | Require it? |
 |---|---|---|---|
 | `tests` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: engine and web tests, plus the offline security tests |
-| `dependency-audit` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: `pip-audit` and `npm audit` |
+| `dependency-audit` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: `pip-audit`, `npm audit` and the Java audit |
 | `demo-plans` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: the demo plans run end to end |
 | `tests-python-311` | Test Buddy (`test-buddy.yml`) | every pull request | **optional**: the same steps as `tests`, on Python 3.11 |
 | `demo-plans-python-311` | Test Buddy (`test-buddy.yml`) | every pull request | **optional**: the same steps as `demo-plans`, on Python 3.11 |
