@@ -3,9 +3,9 @@
 Test Buddy's own CI and local development install **exact, hash-checked** versions of every third-party Python
 package from the lockfiles in this folder. Installing uses only **pip**; uv is needed only to regenerate the locks.
 
-The ranges in `engine/pyproject.toml` and `web/backend/pyproject.toml` stay the source of truth and stay loose
-(Test Buddy is also installed by customers, from this repository, and a library must not pin). The
-lockfiles pin our own CI and development environments to what has been tested.
+The ranges in `engine/pyproject.toml`, `web/backend/pyproject.toml` and `test-agent/requirements.txt` stay the
+source of truth and stay loose (Test Buddy is also installed by customers, from this repository, and a library must
+not pin). The lockfiles pin our own CI and development environments to what has been tested.
 
 > **Test Buddy is not on PyPI.** Never run `pip install` with only the name `testbuddy` or `testbuddy-web`: pip would
 > look for it on PyPI, where anyone could publish a package with that name. Install it from this repository:
@@ -20,6 +20,7 @@ lockfiles pin our own CI and development environments to what has been tested.
 | `ci` | engine with every extra (`visual,web,selenium,claude,maestro`) + web backend with `test` | CI `tests`, `dependency-audit`, iPhone simulator | `ci-py311.lock` |
 | `web` | web backend with `test` (engine `visual,web,selenium,maestro`; no Claude package) | `web\setup.ps1` | `web-py311.lock` |
 | `demo` | engine with `visual,web` only | CI `demo-plans` | `demo-py311.lock` |
+| `agent` | what `test-agent/agent.py` needs (the Claude package), without Test Buddy | you, for the [test agent](../test-agent/README.md) | `agent-py311.lock` |
 | tools | uv and pip-audit, in their own environment | CI `dependency-audit` | `tools-py311.lock` |
 
 **Python versions:** Test Buddy needs **Python 3.11 or newer**; **3.12 is recommended**, also for production. `py311` in
@@ -37,7 +38,7 @@ has for it.
 ## Install
 
 ```
-python requirements/install.py ci      # or: web, demo
+python requirements/install.py ci      # or: web, demo, agent
 ```
 
 Run it with the Python of the environment to install into (for example `.venv\Scripts\python.exe`). It:
@@ -48,7 +49,8 @@ Run it with the Python of the environment to install into (for example `.venv\Sc
    in the locks too (26.3.1), so this step also replaces the new venv's bundled pip with
    the pinned, hash-checked one: no unpinned `pip install --upgrade pip` is needed;
 3. installs Test Buddy's own packages from this repository: `pip install --no-deps --no-build-isolation -e ...`
-   (no dependencies: they all came from the lock; the locked setuptools builds them);
+   (no dependencies: they all came from the lock; the locked setuptools builds them). The `agent` set has none, so
+   this step is skipped;
 4. runs `pip check`, which fails if a declared dependency is missing from the lock or has a wrong version.
 
 `python requirements/install.py ci --dry-run` only prints which lock it would use. `--quiet` (used by
@@ -84,8 +86,8 @@ extra package indexes on the machine, and keeps uv's cache inside the running vi
 
 Rules:
 
-1. Change dependencies in the `pyproject.toml` files (or a `*.in` file), then regenerate. Never edit a `.lock` by
-   hand: CI fails on a lock that does not match what `lock.py` generates.
+1. Change dependencies in the `pyproject.toml` files, `test-agent/requirements.txt` or a `*.in` file, then
+   regenerate. Never edit a `.lock` by hand: CI fails on a lock that does not match what `lock.py` generates.
 2. Upgrade on purpose, one package at a time (`--upgrade-package`), after reading why (for example a pip-audit
    finding). Review `git diff requirements/` before committing.
 3. A new lock or set must be added to `LOCKS` in `lock.py` and `SETS` in `install.py`.

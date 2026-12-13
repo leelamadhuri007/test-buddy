@@ -3,6 +3,7 @@
     python requirements/install.py ci      engine with every extra + web backend with tests (CI "tests", "dependency-audit")
     python requirements/install.py web     web backend with tests, no Claude package (web\\setup.ps1)
     python requirements/install.py demo    engine with the visual and web extras only (CI "demo-plans")
+    python requirements/install.py agent   only what test-agent/agent.py needs, without Test Buddy (test-agent/README.md)
 
 Run it with the Python of the environment to install into. It picks requirements/<set>-py<version>.lock for that
 Python, refuses a Python the set does not support, installs only the locked packages (every hash checked, wheels only,
@@ -23,6 +24,7 @@ SETS = {
     "ci": (["engine", "web/backend"], [("ci-py311.lock", (3, 11))]),
     "web": (["engine", "web/backend"], [("web-py311.lock", (3, 11))]),
     "demo": (["engine"], [("demo-py311.lock", (3, 11))]),
+    "agent": ([], [("agent-py311.lock", (3, 11))]),
 }
 
 
@@ -66,9 +68,10 @@ def main():
     #    so no unpinned build tools are fetched).
     pip("install", *quiet, "--no-input", "--require-hashes", "--only-binary", ":all:", "-r", str(lock))
     # 2. Test Buddy itself, editable, without dependencies (they all came from the lock) and with the locked
-    #    setuptools as the build backend.
+    #    setuptools as the build backend. The agent set has none.
     editables = [x for path in SETS[args.set][0] for x in ("-e", str(ROOT / path))]
-    pip("install", *quiet, "--no-input", "--no-deps", "--no-build-isolation", *editables)
+    if editables:
+        pip("install", *quiet, "--no-input", "--no-deps", "--no-build-isolation", *editables)
     # 3. Every declared dependency is present in a compatible version (a dependency missing from the lock fails here).
     pip("check")
     return 0

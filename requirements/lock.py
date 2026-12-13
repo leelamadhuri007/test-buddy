@@ -28,6 +28,7 @@ LOCKS = {
     "ci.in": [("ci-py311.lock", "3.11")],
     "web.in": [("web-py311.lock", "3.11")],
     "demo.in": [("demo-py311.lock", "3.11")],
+    "agent.in": [("agent-py311.lock", "3.11")],
     "tools.in": [("tools-py311.lock", "3.11")],
 }
 
