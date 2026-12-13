@@ -1,10 +1,8 @@
 """Vulnerability audit of Test Buddy's Python dependencies with pip-audit. See requirements/README.md.
 
-    python requirements/audit.py --requirements installed.txt --tier required     (CI: fails the required check)
-    python requirements/audit.py --tier legacy                                     (CI: legacy report)
+    python requirements/audit.py --requirements installed.txt --all-locks     (CI: fails the required check)
 
---tier required audits every lockfile for Python 3.11+, --tier legacy every lockfile for an older Python (the list
-of lockfiles and their Pythons is requirements/lock.py's LOCKS, so each lockfile is in exactly one tier).
+--all-locks audits every lockfile in requirements/lock.py's LOCKS, whatever Python it is for: no lockfile is left out.
 
 --requirements audits a pinned requirements file (e.g. "pip freeze" of what CI installed). --locks audits every
 version pinned in the matching lockfiles, whatever Python or operating system an entry is for (pip-audit on the
@@ -32,23 +30,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lock  # noqa: E402  (requirements/lock.py: the list of lockfiles and the lockfile reader)
 
 OSV_URL = "https://api.osv.dev/v1/vulns/"
-LEGACY_NOTE = ("LEGACY COMPATIBILITY ENVIRONMENTS (Python 3.10 / 3.9): pinned and hashed, NOT tested in CI, with "
-               "known unresolved vulnerabilities. The fixed releases need Python 3.11+ (or 3.10+). Not recommended "
-               "for production or a hosted (SaaS) Test Buddy: use Python 3.11 or newer.")
-
-
-REQUIRED_FROM = (3, 11)  # lockfiles for this Python and newer are in the required tier
-
-
-def tier_locks(tier):
-    """Lockfile names of a tier, from requirements/lock.py's LOCKS."""
-    chosen = []
-    for targets in lock.LOCKS.values():
-        for name, python in targets:
-            required = tuple(int(x) for x in python.split(".")) >= REQUIRED_FROM
-            if required == (tier == "required"):
-                chosen.append(name)
-    return chosen
 
 
 def lock_pins(patterns):
@@ -164,16 +145,13 @@ def main():
                         help="a pinned requirements file to audit, e.g. pip freeze output (repeatable)")
     parser.add_argument("--locks", action="append", default=[], metavar="GLOB",
                         help="audit every version pinned in the lockfiles matching GLOB, e.g. '*-py311.lock' (repeatable)")
-    parser.add_argument("--tier", choices=["required", "legacy"],
-                        help="audit every lockfile of a tier: required = Python 3.11+, legacy = older Pythons; "
-                             "legacy also labels the report as legacy compatibility environments")
+    parser.add_argument("--all-locks", action="store_true", help="audit every lockfile (requirements/lock.py's LOCKS)")
     parser.add_argument("--summary", metavar="FILE", default=os.environ.get("GITHUB_STEP_SUMMARY"),
                         help="also append a Markdown report to FILE (default: $GITHUB_STEP_SUMMARY in GitHub Actions)")
     args = parser.parse_args()
-    if not args.requirements and not args.locks and not args.tier:
-        parser.error("give --requirements, --tier and/or --locks")
-    args.legacy = args.tier == "legacy"
-    patterns = args.locks + (tier_locks(args.tier) if args.tier else [])
+    if not args.requirements and not args.locks and not args.all_locks:
+        parser.error("give --requirements, --all-locks and/or --locks")
+    patterns = args.locks + (["*.lock"] if args.all_locks else [])
 
     pins, lockfiles = lock_pins(patterns)
     findings, audited = [], 0
@@ -201,12 +179,9 @@ def main():
                         "where": ", ".join(sorted(set(locks_with_it))) if locks_with_it else label,
                     })
 
-    title = ("Legacy Python 3.10 / 3.9 lockfiles" if args.legacy else "Required audit") + \
-        f": {audited} package versions checked" + (f" from {len(lockfiles)} lockfiles" if lockfiles else "") + \
+    title = f"Dependency audit: {audited} package versions checked" + (f" from {len(lockfiles)} lockfiles" if lockfiles else "") + \
         (f" + {len(args.requirements)} requirements file(s)" if args.requirements else "")
     print("=" * 100 + "\n" + title)
-    if args.legacy:
-        print(LEGACY_NOTE)
     print("Lockfiles: " + (", ".join(lockfiles) or "none") + "\n" + "=" * 100)
     unique = {}
     for f in findings:
@@ -222,16 +197,12 @@ def main():
     if rows:
         print("=" * 100 + f"\n{len(rows)} known vulnerabilities in {len(packages)} package versions: "
               + ", ".join(f"{p}=={v}" for p, v in packages))
-        if args.legacy:
-            print(LEGACY_NOTE)
     else:
         print("No known vulnerabilities found.")
 
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as out:
             out.write(f"### {title}\n\n")
-            if args.legacy:
-                out.write(f"> **{LEGACY_NOTE}**\n\n")
             if rows:
                 out.write("| Package | Version | Advisory | Aliases | Severity | Fixed in | Pinned in |\n|---|---|---|---|---|---|---|\n")
                 for f in rows:
@@ -240,10 +211,6 @@ def main():
                 out.write(f"\n**{len(rows)} known vulnerabilities in {len(packages)} package versions.**\n\n")
             else:
                 out.write("No known vulnerabilities found.\n\n")
-    if rows and args.legacy and os.environ.get("GITHUB_ACTIONS") == "true":
-        # an annotation on the run, so the legacy findings show on the pull request and are never hidden
-        print(f"::warning title=Legacy Python 3.10/3.9 lockfiles::{len(rows)} known unresolved vulnerabilities in "
-              + ", ".join(f"{p}=={v}" for p, v in packages) + ". Not recommended for production or hosted use.")
     if _osv_failures:
         print("=" * 100 + f"\nINCOMPLETE: the severity of {len(_osv_failures)} advisories could not be looked up in OSV "
               "(listed above as LOOKUP FAILED):\n  " + "\n  ".join(_osv_failures), file=sys.stderr)

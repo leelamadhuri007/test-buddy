@@ -234,8 +234,8 @@ Checklist:
 6. **App files:** copy apps into `web/data/apps/shared/` or `web/data/apps/<project id>/`; nothing else on the
    server can be installed.
 7. Keep `web/data/` (database, reports, apps) private and backed up.
-8. **Python 3.11 or newer** for the server's `.venv`: on Python 3.10 the locked packages have known unresolved
-   vulnerabilities (see [requirements/README.md](../requirements/README.md)); `install.py` warns when it uses one.
+8. **Python 3.12** for the server's `.venv` (recommended; 3.11 is the minimum, and `install.py` refuses anything older:
+   see [requirements/README.md](../requirements/README.md)).
 
 ## Fixed rules (not configurable)
 
@@ -259,6 +259,5 @@ These hold in every mode and no setting changes them:
 - Test Buddy's CI and `web\setup.ps1` install Python packages only from hashed lockfiles (`requirements/`): every
   file's hash is checked, only wheels are used, and CI fails on a missing, outdated or hand-edited lockfile. See
   [requirements/README.md](../requirements/README.md).
-- Run a hosted Test Buddy on **Python 3.11 or newer**. The Python 3.10 and 3.9 environments are legacy
-  compatibility environments with known unresolved vulnerabilities (for example in Pillow, whose fixed releases need
-  Python 3.11+): not recommended for production or hosted (SaaS) use.
+- Test Buddy needs **Python 3.11 or newer**; run a hosted one on **Python 3.12**. Python 3.9 and 3.10 are not supported:
+  Python itself no longer gets security fixes there, and fixed releases of packages such as Pillow need Python 3.11+.

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "testbuddy-web"
 version = "0.2.0"
 description = "Test Buddy web app: API and web interface around the engine"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 # pydantic and starlette arrive with fastapi, but the app imports them itself (accounts.py, app.py), so they are
 # declared here too. Ranges only: the exact tested versions are pinned in the requirements/*-py311.lock files.
 dependencies = [

@@ -1,13 +1,31 @@
 # One-time setup of the Test Buddy web app. Run from the repository folder:
 #   powershell -ExecutionPolicy Bypass -File web\setup.ps1
-# Needs Python 3.10+ (use 3.11+: 3.10 is a legacy environment with known vulnerabilities) and Node.js 20+. Installs only into this folder (.venv and web\frontend\node_modules).
+# Needs Python 3.11 or newer (3.12 recommended) and Node.js 20+. Installs only into this folder (.venv and web\frontend\node_modules).
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 Write-Host "1/4 Python environment (.venv)..."
-if (-not (Test-Path "$root\.venv")) { python -m venv "$root\.venv" }
-# Exact, hash-checked versions from the lockfile for this Python (requirements\README.md), pip itself included;
-# refuses Python below 3.10.
+$isSupported = "import sys; sys.exit(sys.version_info < (3, 11))"
+if (Test-Path "$root\.venv") {
+    # An existing .venv keeps the Python it was made with, also after a newer Python is installed.
+    & "$root\.venv\Scripts\python.exe" -c $isSupported
+    if ($LASTEXITCODE -ne 0) {
+        throw ("The .venv folder uses a Python older than 3.11, or one that was removed. Install Python 3.12, delete the " +
+               "folder $root\.venv and run this setup again. Your data (web\data) is not in that folder.")
+    }
+} else {
+    if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+        throw "Python was not found. Install Python 3.12 (python.org), open a new window and run this setup again."
+    }
+    python -c $isSupported
+    if ($LASTEXITCODE -ne 0) {
+        throw ("The 'python' on this computer is older than 3.11. Install Python 3.12 and run this setup again. If 3.12 is " +
+               "already installed next to it, run this first: py -3.12 -m venv `"$root\.venv`"")
+    }
+    python -m venv "$root\.venv"
+    if ($LASTEXITCODE -ne 0) { throw "Creating the Python environment (.venv) failed." }
+}
+# Exact, hash-checked versions from the lockfile (requirements\README.md), pip itself included.
 & "$root\.venv\Scripts\python.exe" "$root\requirements\install.py" web --quiet
 if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed." }
 

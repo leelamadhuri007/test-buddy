@@ -1,5 +1,5 @@
 """requirements/install.py, with pip replaced by a recorder (nothing is installed) and the Python version simulated,
-so the Python 3.10 warning and the Python 3.9 refusal are checked on any computer.
+so the refusal of a Python that is too old is checked on any computer.
 
     cd engine
     python -m unittest tests.test_install_script
@@ -98,32 +98,26 @@ class InstallScriptTests(unittest.TestCase):
         _, printed, _ = self.run_script("web", "--quiet")
         self.assertIn("Python 3.12: installing 'web' from requirements/web-py311.lock (the CI-tested versions)",
                       printed)
-        self.assertNotIn("LEGACY", printed)
 
-    # ---------------------------------------------------------------- legacy Python (simulated)
+    # ---------------------------------------------------------------- other Pythons (simulated)
 
-    def test_python_310_warning_before_and_after_even_when_quiet(self):
-        for args in (("web",), ("web", "--quiet")):
-            result, printed, calls = self.run_script(*args, python=(3, 10))
-            self.assertEqual(result, 0)
-            self.assertIn("requirements/web-py310.lock (LEGACY: pinned and hashed, but NOT tested in CI)", printed)
-            self.assertEqual(printed.count(self.install.LEGACY_WARNING), 2, args)
-            self.assertIn("KNOWN UNRESOLVED VULNERABILITIES", printed)
-            self.assertEqual(len(calls), 3)
-            self.assertEqual(self.pip_args(calls)[2], ["check"])
+    def test_a_python_that_is_too_old_is_refused_before_anything_is_installed(self):
+        for python in ((3, 9), (3, 10)):
+            for name in ("ci", "web", "demo"):
+                for options in ((), ("--quiet",), ("--dry-run",)):
+                    result, _, calls = self.run_script(name, *options, python=python)
+                    self.assertEqual(calls, [], (python, name, options))
+                    self.assertIn(f"Python {python[0]}.{python[1]} is not supported", str(result))
+                    self.assertIn("needs Python 3.11 or newer", str(result))
+                    self.assertIn("Nothing was installed", str(result))
 
-    def test_python_39_is_refused_for_web_before_anything_is_installed(self):
-        for args in (("web",), ("web", "--quiet"), ("ci", "--quiet")):
-            result, _, calls = self.run_script(*args, python=(3, 9))
-            self.assertEqual(calls, [], args)
-            self.assertIn("is not supported", str(result))
-            self.assertIn("Nothing was installed", str(result))
-
-    def test_python_39_demo_uses_its_legacy_lock_with_the_warning(self):
-        result, printed, _ = self.run_script("demo", "--quiet", python=(3, 9))
-        self.assertEqual(result, 0)
-        self.assertIn("requirements/demo-py39.lock", printed)
-        self.assertEqual(printed.count(self.install.LEGACY_WARNING), 2)
+    def test_python_311_and_newer_use_the_same_lock(self):
+        for python in ((3, 11), (3, 12), (3, 13), (3, 14), (3, 20)):           # no upper limit
+            for name in ("ci", "web", "demo"):
+                result, printed, calls = self.run_script(name, python=python)
+                self.assertEqual(result, 0, (python, name))
+                self.assertIn(f"requirements/{name}-py311.lock", printed)
+                self.assertEqual(len(calls), 3)
 
     # ---------------------------------------------------------------- dry run and options
 
@@ -133,11 +127,6 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertEqual(calls, [])
             self.assertIn("web-py311.lock", printed)
-
-    def test_dry_run_on_python_310_still_warns(self):
-        _, printed, calls = self.run_script("web", "--dry-run", "--quiet", python=(3, 10))
-        self.assertEqual(calls, [])
-        self.assertEqual(printed.count(self.install.LEGACY_WARNING), 1)   # once: nothing to scroll it away
 
     def test_unknown_options_are_still_refused(self):
         with contextlib.redirect_stderr(io.StringIO()):
