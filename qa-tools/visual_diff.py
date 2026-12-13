@@ -18,7 +18,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from png_io import PngError, read_grey  # noqa: E402
+from png_io import SIGNATURE, PngError, check, read_grey  # noqa: E402
 from screens import elements, screen_files  # noqa: E402
 
 CELL = 24          # px block size for the pixel comparison
@@ -74,7 +74,9 @@ def xml_changes(old, new):
 def pixel_changes(p1, p2, ignore_top, ignore_bottom):
     """-> (changed share 0..1, changed boxes in px, (width, height)) or (None, message, None)."""
     with open(p1, "rb") as f1, open(p2, "rb") as f2:
-        if f1.read() == f2.read():
+        data = f1.read()
+        if data == f2.read():
+            check(data)                     # two identical files that are not PNG images are not "no change"
             return 0.0, [], None
     w1, h1, g1 = read_grey(p1)
     w2, h2, g2 = read_grey(p2)
@@ -191,7 +193,10 @@ def write_html(path, cards):
         def img(p_, label, extra=""):
             if os.path.exists(p_):
                 with open(p_, "rb") as f_:
-                    src = "data:image/png;base64," + base64.b64encode(f_.read()).decode()   # one self-contained file
+                    data = f_.read()
+                if not data.startswith(SIGNATURE):
+                    return f'<figure><div class="noimg">not a PNG image</div><figcaption>{label}</figcaption></figure>'
+                src = "data:image/png;base64," + base64.b64encode(data).decode()   # one self-contained file
                 return f'<figure><div class="shot"><img src="{src}" alt="{label}">{extra}</div><figcaption>{label}</figcaption></figure>'
             return f'<figure><div class="noimg">no screenshot</div><figcaption>{label}</figcaption></figure>'
         rows = "".join(f"<li><b>{html.escape(k)}</b> {html.escape(el)} {html.escape(str(d))}</li>"

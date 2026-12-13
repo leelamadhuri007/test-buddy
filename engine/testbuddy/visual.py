@@ -2,7 +2,8 @@
 as "looks right"). Changed areas are boxed in red in a diff image.
 
 The status bar (clock, battery) and the navigation bar always differ, so the top and bottom strips are ignored.
-Needs Pillow (pip install pillow)."""
+Only PNG is read (every driver takes PNG screenshots), checked by the file's content and not by its name: Pillow's
+readers for other formats never see a file. Needs Pillow (pip install pillow)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,15 +12,42 @@ METHOD_VERSION = 2          # bump when the comparison changes, so cached result
 CHANGED_PERCENT = 0.5        # more than this share of pixels different = the screen changed
 PIXEL_THRESHOLD = 40         # 0-255: smaller differences (anti-aliasing, compression) are ignored
 CELL = 16                    # grid cell size used to group changed pixels into boxes
+MAX_PIXELS = 50_000_000      # larger images are refused before they are unpacked (a 4K screen has 8 million)
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+class ImageError(ValueError):
+    """A screenshot that cannot be compared. The message is safe to show: no path and no details from the file."""
+
+
+def _open_png(path: str | Path, which: str):
+    """The image as RGB, or ImageError: not a PNG, damaged or incomplete, too large, or not readable."""
+    from PIL import Image
+
+    try:
+        with open(path, "rb") as f:
+            if f.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
+                raise ImageError(f"the {which} screenshot is not a PNG image")
+            f.seek(0)
+            with Image.open(f, formats=("PNG",)) as img:
+                if img.width * img.height > MAX_PIXELS:
+                    raise ImageError(f"the {which} screenshot is too large")
+                return img.convert("RGB")
+    except ImageError:
+        raise
+    except Image.DecompressionBombError:
+        raise ImageError(f"the {which} screenshot is too large") from None
+    except Exception:                  # a damaged file can raise almost anything (OSError, SyntaxError, struct.error...)
+        raise ImageError(f"the {which} screenshot is damaged or cannot be read") from None
 
 
 def compare(baseline: str | Path, current: str | Path, diff_out: str | Path | None = None,
             ignore_top: float = 0.045, ignore_bottom: float = 0.065) -> dict:
-    """{changed, changed_percent, boxes [[x1,y1,x2,y2]...], size_changed, diff}"""
+    """{changed, changed_percent, boxes [[x1,y1,x2,y2]...], size_changed, diff}. ImageError: not two usable PNGs."""
     from PIL import Image, ImageChops, ImageDraw
 
-    base = Image.open(baseline).convert("RGB")
-    cur = Image.open(current).convert("RGB")
+    base = _open_png(baseline, "baseline")
+    cur = _open_png(current, "current")
     size_changed = base.size != cur.size
     if size_changed:
         cur = cur.resize(base.size)

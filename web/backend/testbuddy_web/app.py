@@ -950,31 +950,39 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         base = db.get_run(base_id)
         if not base or not base.get("folder") or not r.get("folder"):
             return {"baseline_run_id": base_id, "steps": [], "note": "The baseline run's files are missing."}
-        from testbuddy.visual import METHOD_VERSION, compare
+        from testbuddy.visual import METHOD_VERSION, ImageError, compare
         cache = Path(r["folder"]) / "visual" / f"against-{base_id}-v{METHOD_VERSION}.json"
         if cache.is_file():
             return json.loads(cache.read_text(encoding="utf-8"))
         (Path(r["folder"]) / "visual").mkdir(exist_ok=True)
         base_shots = {s["number"]: s.get("screenshot") for s in base["steps"]}
-        out = []
+        out, refused = [], []
         for s in r["steps"]:
             mine, theirs = s.get("screenshot"), base_shots.get(s["number"])
             if not mine or not theirs:
                 continue
-            a, b = Path(base["folder"]) / theirs, Path(r["folder"]) / mine
+            a, b = (Path(base["folder"]) / theirs).resolve(), (Path(r["folder"]) / mine).resolve()
+            if Path(base["folder"]).resolve() not in a.parents or Path(r["folder"]).resolve() not in b.parents:
+                refused.append(f"step {s['number']}: the screenshot is not in its run folder")
+                continue
             if not (a.is_file() and b.is_file()):
                 continue
             diff_rel = f"visual/{s['number']:02d}-diff.png"
-            if p["plan"].get("platform") == "web":                 # no clock or navigation bars in a browser
-                res = compare(a, b, Path(r["folder"]) / diff_rel, ignore_top=0, ignore_bottom=0)
-            else:
-                res = compare(a, b, Path(r["folder"]) / diff_rel)
+            # no clock or navigation bars in a browser
+            strips = {"ignore_top": 0, "ignore_bottom": 0} if p["plan"].get("platform") == "web" else {}
+            try:
+                res = compare(a, b, Path(r["folder"]) / diff_rel, **strips)
+            except ImageError as e:
+                refused.append(f"step {s['number']}: {e}")
+                continue
             out.append({"number": s["number"], "summary": s.get("summary", ""), "changed": res["changed"],
                         "changed_percent": res["changed_percent"], "boxes": len(res["boxes"]),
                         "baseline": theirs, "current": mine, "diff": diff_rel})
         note = ""
         if p["updated"] > base["created"]:
             note = "The plan was edited after the baseline run, so steps may not line up exactly."
+        if refused:                                                # never silently: these steps were not checked
+            note = f"{note} Not compared: {'; '.join(refused)}.".strip()
         data = {"baseline_run_id": base_id, "steps": out, "note": note,
                 "changed": sum(1 for s in out if s["changed"])}
         if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):

@@ -265,6 +265,39 @@ class StageThreeTests(ApiTests):
         bad = self.c.put(f"/api/plans/{pid}/baseline", json={"run_id": 9999})
         self.assertEqual(bad.status_code, 404)
 
+    def test_visual_only_compares_png_files_inside_the_run_folder(self):
+        from pathlib import Path
+        pid = self.make(GOOD)
+        first, second = (self.wait(self.c.post(f"/api/plans/{pid}/run").json()["run_id"]) for _ in range(2))
+        self.c.put(f"/api/plans/{pid}/baseline", json={"run_id": first["id"]})
+        db = self.app.state.db
+        base, now = (Path(db.get_run(r["id"])["folder"]) for r in (first, second))
+        shots = [s["screenshot"] for s in second["steps"]]
+        (now / shots[0]).write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\0" * 50)          # a JPEG called .png
+        (base / shots[1]).write_bytes((base / shots[1]).read_bytes()[:40])                      # cut off
+        (now.parent / "outside.png").write_bytes((now / shots[2]).read_bytes())                 # a PNG, but elsewhere
+        real = db.get_run
+
+        def get_run(run_id):
+            r = real(run_id)
+            if run_id == second["id"]:
+                r["steps"][2]["screenshot"] = "../outside.png"
+            return r
+        db.get_run = get_run
+        try:
+            answer = self.c.get(f"/api/runs/{second['id']}/visual")
+        finally:
+            db.get_run = real
+        self.assertEqual(answer.status_code, 200, answer.text)                                  # no crash
+        v = answer.json()
+        self.assertEqual([s["number"] for s in v["steps"]], [4])                                # the good one still works
+        self.assertEqual(v["changed"], 0)
+        self.assertIn("Not compared: step 1: the current screenshot is not a PNG image; "
+                      "step 2: the baseline screenshot is damaged or cannot be read; "
+                      "step 3: the screenshot is not in its run folder.", v["note"])
+        self.assertNotIn(str(now.parent), answer.text)
+        self.assertEqual([p.name for p in (now / "visual").glob("*.png")], ["04-diff.png"])
+
 
 if __name__ == "__main__":
     unittest.main()

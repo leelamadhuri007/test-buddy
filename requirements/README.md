@@ -4,8 +4,14 @@ Test Buddy's own CI and local development install **exact, hash-checked** versio
 package from the lockfiles in this folder. Installing uses only **pip**; uv is needed only to regenerate the locks.
 
 The ranges in `engine/pyproject.toml` and `web/backend/pyproject.toml` stay the source of truth and stay loose
-(Test Buddy is also installed by customers with `pip install testbuddy[...]`, and a library must not pin). The
+(Test Buddy is also installed by customers, from this repository, and a library must not pin). The
 lockfiles pin our own CI and development environments to what has been tested.
+
+> **Test Buddy is not on PyPI.** Never run `pip install` with only the name `testbuddy` or `testbuddy-web`: pip would
+> look for it on PyPI, where anyone could publish a package with that name. Install it from this repository:
+> `python requirements/install.py web` (or `ci`, `demo`), `pip install -e engine[visual,web]` in this folder, or in
+> your own CI the `... @ git+https://github.com/...` line from [engine/ci](../engine/ci). Do not install `web/backend`
+> on its own either: it needs `testbuddy`, so install the engine first (`install.py` does both).
 
 ## Which lock is used
 

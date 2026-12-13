@@ -170,7 +170,9 @@ class ClaudeProvider(Provider):
         try:
             import anthropic
         except ImportError:
-            raise AISetupError("The Claude package is not installed: pip install \"testbuddy[claude]\"") from None
+            # never "pip install testbuddy...": that name on PyPI is not ours (requirements/README.md)
+            raise AISetupError("The Claude package is not installed. In the Test Buddy folder run: "
+                               "pip install -e engine[claude]  (or only the package itself: pip install anthropic)") from None
         client = anthropic.Anthropic(timeout=_timeout(), max_retries=2)
         extra = {}
         if self.model in CLAUDE_FALLBACK_MODELS:      # if a safety check declines, the API retries on another model
