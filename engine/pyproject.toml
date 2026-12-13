@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "testbuddy"
 version = "0.1.0"
 description = "Test Buddy engine: runs test plans on devices and reports with evidence"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]

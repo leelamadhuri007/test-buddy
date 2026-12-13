@@ -25,9 +25,9 @@ OWN_PACKAGES = ["testbuddy", "testbuddy-web"]   # installed from this repository
 # input file -> [(lock file, lowest Python version the lock is for)]
 # requirements/install.py picks the lock with the highest version that is not above the running Python.
 LOCKS = {
-    "ci.in": [("ci-py311.lock", "3.11"), ("ci-py310.lock", "3.10")],
-    "web.in": [("web-py311.lock", "3.11"), ("web-py310.lock", "3.10")],
-    "demo.in": [("demo-py311.lock", "3.11"), ("demo-py310.lock", "3.10"), ("demo-py39.lock", "3.9")],
+    "ci.in": [("ci-py311.lock", "3.11")],
+    "web.in": [("web-py311.lock", "3.11")],
+    "demo.in": [("demo-py311.lock", "3.11")],
     "tools.in": [("tools-py311.lock", "3.11")],
 }
 

@@ -22,7 +22,9 @@ def android_devices() -> list[str]:
 
 def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
     """[{name, ok (True/False/None for optional), detail}]"""
-    out = [{"name": "Python", "ok": sys.version_info >= (3, 9), "detail": sys.version.split()[0]}]
+    supported = sys.version_info >= (3, 11)            # keep in step with requires-python in pyproject.toml
+    out = [{"name": "Python", "ok": supported, "detail": sys.version.split()[0] + (
+        "" if supported else ". Test Buddy needs Python 3.11 or newer (3.12 recommended)")}]
     if shutil.which("adb"):
         from .devices import NONE_CONNECTED, list_devices
         devices = list_devices()

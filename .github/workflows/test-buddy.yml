@@ -10,15 +10,27 @@ on:
 permissions:
   contents: read
 
+# Test Buddy supports Python 3.11 and newer; 3.12 is recommended. "tests" and "demo-plans" run on 3.12 and, with exactly
+# the same steps, on 3.11. Each has its own name: main's branch protection requires the checks "tests", "demo-plans"
+# and "dependency-audit", so keep those names.
 jobs:
   tests:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false                 # a failure on one Python does not cancel the other
+      matrix:
+        include:
+          - { check: tests, python: "3.12" }
+          - { check: tests-python-311, python: "3.11" }
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
+      - name: This is Python ${{ matrix.python }}
+        run: python -c "import sys; print(sys.version); sys.exit(sys.version_info[:2] != tuple(map(int, '${{ matrix.python }}'.split('.'))))"
       - name: Install
         run: |
           # every extra, from the hashed lockfile for this Python (requirements/README.md); nothing unlocked is installed
@@ -56,9 +68,8 @@ jobs:
 
   dependency-audit:
     # Known vulnerabilities in the packages Test Buddy actually uses. Fails this job: a finding in what it installed or
-    # in any Python 3.11+ lockfile (the CI-tested versions), a missing / outdated / hand-edited lockfile, or a wrong
-    # hash. The legacy Python 3.10 / 3.9 lockfiles get their own audit step: every finding is printed in full and
-    # shown as a warning on the run, without failing this required check (their fixes need a newer Python). Nothing is
+    # in any lockfile, a missing / outdated / hand-edited lockfile, or a wrong hash. One Python is enough: the audit
+    # reads every version in the lockfiles, whatever Python an entry is for. Nothing is
     # ignored, and nothing is upgraded automatically: read the report, then upgrade that package on purpose
     # (requirements/README.md). The tools (uv, pip-audit) are pinned and hashed in requirements/tools-py311.lock and
     # run from their own environment; they are not added to Test Buddy.
@@ -77,18 +88,11 @@ jobs:
           "$RUNNER_TEMP/tools/bin/python" -m pip install --no-input --require-hashes --only-binary :all: -r requirements/tools-py311.lock
       - name: Lockfiles are present and up to date (a missing, outdated or hand-edited lockfile fails)
         run: '"$RUNNER_TEMP/tools/bin/python" requirements/lock.py --check'
-      - name: Python packages (pip-audit; any known vulnerability in what was installed or in a Python 3.11+ lockfile fails)
+      - name: Python packages (pip-audit; any known vulnerability in what was installed or in any lockfile fails)
         run: |
-          # --all: pip and setuptools too. The required tier is every Python 3.11+ lockfile (requirements/lock.py).
+          # --all: pip and setuptools too. --all-locks: every lockfile in requirements/lock.py.
           pip freeze --all --exclude-editable > "$RUNNER_TEMP/installed.txt"
-          "$RUNNER_TEMP/tools/bin/python" requirements/audit.py --requirements "$RUNNER_TEMP/installed.txt" --tier required
-      - name: Legacy Python 3.10 / 3.9 lockfiles (known unresolved vulnerabilities; reported in full, does not fail the check)
-        # Runs even if an earlier step failed. A finding marks this step failed and adds a warning to the run, but
-        # does not fail the required dependency-audit check: these lockfiles serve legacy Pythons whose fixed releases
-        # need Python 3.11+ (or 3.10+). Not recommended for production or hosted use (requirements/README.md).
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: '"$RUNNER_TEMP/tools/bin/python" requirements/audit.py --tier legacy'
+          "$RUNNER_TEMP/tools/bin/python" requirements/audit.py --requirements "$RUNNER_TEMP/installed.txt" --all-locks
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -97,13 +101,20 @@ jobs:
         run: npm audit --package-lock-only --audit-level=high
 
   demo-plans:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { check: demo-plans, python: "3.12", reports: test-buddy-runs }
+          - { check: demo-plans-python-311, python: "3.11", reports: test-buddy-runs-python-311 }
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install
         run: |
           # engine with the visual and web extras only, from the hashed lockfile for this Python
@@ -123,7 +134,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-buddy-runs
+          name: ${{ matrix.reports }}
           path: |
             engine/runs/
             engine/results/

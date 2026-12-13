@@ -20,20 +20,19 @@ REQ = ROOT / "requirements"
 # set -> (Test Buddy packages installed from this repository, [(lock file, lowest Python)]); highest Python first.
 # Keep in step with LOCKS in requirements/lock.py.
 SETS = {
-    "ci": (["engine", "web/backend"], [("ci-py311.lock", (3, 11)), ("ci-py310.lock", (3, 10))]),
-    "web": (["engine", "web/backend"], [("web-py311.lock", (3, 11)), ("web-py310.lock", (3, 10))]),
-    "demo": (["engine"], [("demo-py311.lock", (3, 11)), ("demo-py310.lock", (3, 10)), ("demo-py39.lock", (3, 9))]),
+    "ci": (["engine", "web/backend"], [("ci-py311.lock", (3, 11))]),
+    "web": (["engine", "web/backend"], [("web-py311.lock", (3, 11))]),
+    "demo": (["engine"], [("demo-py311.lock", (3, 11))]),
 }
-CI_TESTED = (3, 11)   # the py311 locks hold the versions CI tests (on Python 3.12); older locks are not tested in CI
 
 
 def pick_lock(name, python):
     for lock, lowest in SETS[name][1]:
         if python >= lowest:
-            return REQ / lock, lowest
+            return REQ / lock
     lowest = SETS[name][1][-1][1]
     sys.exit(f"Python {python[0]}.{python[1]} is not supported for the '{name}' install: it needs Python "
-             f"{lowest[0]}.{lowest[1]} or newer. Nothing was installed.")
+             f"{lowest[0]}.{lowest[1]} or newer (3.12 recommended). Nothing was installed.")
 
 
 def pip(*args):
@@ -41,16 +40,6 @@ def pip(*args):
     print("+ " + " ".join(command), flush=True)
     if subprocess.run(command, cwd=ROOT).returncode != 0:
         sys.exit(f"Failed: {' '.join(command)}")
-
-
-LEGACY_WARNING = "\n".join([
-    "",
-    "!" * 100,
-    "WARNING: Python 3.10 / 3.9 is a LEGACY COMPATIBILITY ENVIRONMENT with KNOWN UNRESOLVED VULNERABILITIES (for example",
-    "in Pillow; the fixed releases need Python 3.11+). Not recommended for production or a hosted Test Buddy.",
-    "Use Python 3.11 or newer. See requirements/README.md.",
-    "!" * 100,
-])
 
 
 def main():
@@ -62,19 +51,16 @@ def main():
     args = parser.parse_args()
 
     python = sys.version_info[:2]
-    lock, lowest = pick_lock(args.set, python)
+    lock = pick_lock(args.set, python)
     if not lock.is_file():
         sys.exit(f"{lock.relative_to(ROOT)} is missing. Nothing was installed.")
-    note = "the CI-tested versions" if lowest >= CI_TESTED else "LEGACY: pinned and hashed, but NOT tested in CI"
-    print(f"Python {python[0]}.{python[1]}: installing '{args.set}' from {lock.relative_to(ROOT).as_posix()} ({note})")
-    legacy = lowest < CI_TESTED
-    if legacy:
-        print(LEGACY_WARNING, flush=True)
+    print(f"Python {python[0]}.{python[1]}: installing '{args.set}' from {lock.relative_to(ROOT).as_posix()} "
+          "(the CI-tested versions)", flush=True)
     if args.dry_run:
         return 0
 
     # --quiet: one -q for the two installs only (pip still prints its warnings and errors); never for pip check, and
-    # the lock line and the legacy warning above and below are printed here, not by pip.
+    # the lock line above is printed here, not by pip.
     quiet = ["--quiet"] if args.quiet else []
     # 1. Only the locked third-party packages: every file's hash must match, and only wheels (no package is built,
     #    so no unpinned build tools are fetched).
@@ -85,8 +71,6 @@ def main():
     pip("install", *quiet, "--no-input", "--no-deps", "--no-build-isolation", *editables)
     # 3. Every declared dependency is present in a compatible version (a dependency missing from the lock fails here).
     pip("check")
-    if legacy:
-        print(LEGACY_WARNING, flush=True)  # again at the end, so pip's output does not hide it
     return 0
 
 
