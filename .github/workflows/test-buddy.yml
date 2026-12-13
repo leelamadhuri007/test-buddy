@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+# The actions are pinned to the exact commit of an official release (the comment names it): a tag can be moved to other
+# code, a commit cannot. To update one, take the commit of the new release from the action's own repository on GitHub.
+#
 # Test Buddy supports Python 3.11 and newer; 3.12 is recommended. "tests" and "demo-plans" run on 3.12 and, with exactly
 # the same steps, on 3.11. Each has its own name: main's branch protection requires the checks "tests", "demo-plans"
 # and "dependency-audit", so keep those names.
@@ -25,8 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: This is Python ${{ matrix.python }}
@@ -76,8 +79,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
       - name: Install Test Buddy (as the tests job does)
@@ -93,7 +96,7 @@ jobs:
           # --all: pip and setuptools too. --all-locks: every lockfile in requirements/lock.py.
           pip freeze --all --exclude-editable > "$RUNNER_TEMP/installed.txt"
           "$RUNNER_TEMP/tools/bin/python" requirements/audit.py --requirements "$RUNNER_TEMP/installed.txt" --all-locks
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
       - name: JavaScript packages (npm audit of the lockfile; high or critical fails, all are listed)
@@ -111,8 +114,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Install
@@ -132,7 +135,7 @@ jobs:
         run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --parallel 2 --approve-api-changes --junit results/junit.xml
       - name: Keep the reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ matrix.reports }}
           path: |

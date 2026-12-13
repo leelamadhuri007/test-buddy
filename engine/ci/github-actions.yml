@@ -5,7 +5,11 @@
 # variables. Plans read them with env:NAME (screens) or {{env:NAME}} (APIs); they are never written to reports.
 #
 # Websites and APIs run as they are. Android tests need a device: use a self-hosted runner with an emulator or a
-# phone connected, and Appium running.
+# phone connected, and Appium running. A self-hosted runner must be version 2.327.1 or newer (the actions below run on
+# Node.js 24); GitHub's own machines always are.
+#
+# The actions are pinned to the exact commit of an official release (the comment names it), because a tag can be moved
+# to other code. To update one, take the commit of the new release from the action's own repository on GitHub.
 name: Test Buddy
 
 on:
@@ -22,10 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.12"          # Test Buddy needs 3.11 or newer; 3.12 is recommended
       - name: Install Test Buddy
         run: |
           pip install "testbuddy[visual,web] @ git+https://github.com/leelamadhuri007/test-buddy.git#subdirectory=engine"
@@ -44,7 +48,7 @@ jobs:
           python -m testbuddy run test-plans/ --server https://staging.example.com --junit results/junit.xml --title "Test Buddy on ${{ github.ref_name }}"
       - name: Keep the reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: test-buddy-runs
           path: |

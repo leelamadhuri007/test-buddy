@@ -26,17 +26,19 @@ env:
   DEMO_APP_VERSION: "2.3.0"            # github.com/saucelabs/my-demo-app-ios/releases
   TB_IOS_START_TIMEOUT: "1500"         # the first start builds WebDriverAgent: over 10 minutes on GitHub's Intel Mac
 
+# The actions are pinned to the exact commit of an official release (the comment names it): a tag can be moved to other
+# code, a commit cannot. To update one, take the commit of the new release from the action's own repository on GitHub.
 jobs:
   iphone-simulator:
     # Intel Mac: GitHub's Apple-chip Macs often had no free machine (the job was cancelled unstarted)
     runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: "22"
 
@@ -104,7 +106,7 @@ jobs:
 
       - name: Keep the results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: iphone-simulator-results
           path: |

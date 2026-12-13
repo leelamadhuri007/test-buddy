@@ -12,7 +12,14 @@ The checks come from the two workflows in `.github/workflows/`. Their exact name
 | `tests` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: engine and web tests, plus the offline security tests |
 | `dependency-audit` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: `pip-audit` and `npm audit` |
 | `demo-plans` | Test Buddy (`test-buddy.yml`) | every pull request | **yes**: the demo plans run end to end |
+| `tests-python-311` | Test Buddy (`test-buddy.yml`) | every pull request | **optional**: the same steps as `tests`, on Python 3.11 |
+| `demo-plans-python-311` | Test Buddy (`test-buddy.yml`) | every pull request | **optional**: the same steps as `demo-plans`, on Python 3.11 |
 | `iphone-simulator` | iPhone simulator (`ios.yml`) | only pull requests that change the engine, the iPhone example plans or `ios.yml` | **no** |
+
+The Python 3.11 checks: `tests`, `dependency-audit` and `demo-plans` run on Python 3.12 (recommended). Python 3.11 is the
+oldest supported version and has its own two checks. While they are not required, GitHub allows a merge even if one of
+them fails, so look at them before merging. They run on every pull request, so they can be required safely: add their
+names to the required status checks, in the settings page or in the command below.
 
 Why `iphone-simulator` is not required:
 - It only runs when certain files change. A required check that does not run leaves every other pull request
