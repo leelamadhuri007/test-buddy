@@ -1,0 +1,111 @@
+# Test Buddy on Windows: the real setup (web\setup.ps1) on a clean machine, then what only Windows can show. Linux
+# already runs the vulnerability audits, the Java checks, the Selenium Grid and the demo plans (test-buddy.yml).
+#
+# Not required for merging (docs/branch-protection.md): it downloads from PyPI, npm and Playwright, so look at why it
+# failed before running it again. It only runs when these files change; before a check here is made required, remove
+# "paths", or every other pull request waits for it forever.
+name: Windows
+
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "engine/**"
+      - "requirements/**"
+      - ".github/workflows/windows.yml"
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "engine/**"
+      - "requirements/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Windows PowerShell 5.1, as customers have. GitHub only looks at the last program of a step in it: one program per step.
+defaults:
+  run:
+    shell: powershell
+
+# The actions are pinned to the exact commit of an official release (the comment names it): a tag can be moved to other
+# code, a commit cannot. To update one, take the commit of the new release from the action's own repository on GitHub.
+jobs:
+  windows:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false                 # a failure on one Python does not cancel the other
+      matrix:
+        include:
+          - { check: windows-python-312, python: "3.12", again: true }
+          - { check: windows-python-311, python: "3.11", again: false }
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+      - name: Versions
+        run: |
+          "Git:        $(git --version), core.autocrlf=$(git config core.autocrlf)"
+          "Windows:    $([Environment]::OSVersion.Version)"
+          "PowerShell: $($PSVersionTable.PSVersion)"
+          "Python:     $(python --version)"
+          "Node.js:    $(node --version)"
+          "npm:        $(npm --version)"
+      - name: Set up Test Buddy, with the command from web/README.md
+        shell: cmd
+        run: powershell -ExecutionPolicy Bypass -File web\setup.ps1
+      - name: The installation is complete and Test Buddy starts
+        run: .venv\Scripts\python web\backend\tests\check_windows_setup.py --python ${{ matrix.python }}
+      - name: Set up again, over the first one
+        if: matrix.again
+        shell: cmd
+        run: powershell -ExecutionPolicy Bypass -File web\setup.ps1
+      - name: Still complete after the second setup
+        if: matrix.again
+        run: .venv\Scripts\python web\backend\tests\check_windows_setup.py --python ${{ matrix.python }}
+      - name: Setup changed no file of the repository (the lockfiles too)
+        run: |
+          $changed = git status --porcelain
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($changed) { $changed; git --no-pager diff; exit 1 }
+      - name: Engine security tests, with Python's internet access cut off
+        working-directory: engine
+        run: ..\.venv\Scripts\python tests\offline_guard.py test_security.py
+      - name: Web app tests (security and setup.ps1 included), with Python's internet access cut off
+        working-directory: web/backend
+        run: ..\..\.venv\Scripts\python ..\..\engine\tests\offline_guard.py
+
+  windows-browsers:
+    # Selenium with the machine's own Edge and Firefox. Apart from the setup checks, so that a browser problem does not
+    # look like a setup problem.
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the web packages from the hashed lockfile
+        run: python requirements/install.py web --quiet
+      - name: Edge, Firefox and their drivers are on this machine (without them the tests would be skipped)
+        run: |
+          foreach ($program in "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+                               "$env:ProgramFiles\Mozilla Firefox\firefox.exe",
+                               "C:\SeleniumWebDrivers\EdgeDriver\msedgedriver.exe",
+                               "C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe") {
+              "$((Get-Item -LiteralPath $program).VersionInfo.ProductVersion)  $program"
+          }
+      - name: Website tests in Edge and Firefox
+        working-directory: engine
+        env:                                   # these drivers, so that Selenium looks for none and downloads none
+          SE_EDGEDRIVER: C:\SeleniumWebDrivers\EdgeDriver\msedgedriver.exe
+          SE_GECKODRIVER: C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe
+        run: python -m unittest discover -s tests -p test_web.py -k SeleniumEdgeRunTests -k SeleniumFirefoxRunTests -v
