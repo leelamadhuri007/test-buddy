@@ -152,6 +152,26 @@ python requirements/java_audit.py
 - **Maven checksums:** Maven runs in strict mode (`-C`): it refuses a file that does not match the checksum published
   next to it in the same repository. This catches damaged files. It is weaker than the Grid check: someone who can
   change a file in the repository could change its checksum too.
-- **Retries:** a temporary problem (timeout, lost connection, HTTP 408, 429 or 5xx, or a file Maven calls missing
-  although the repository has it) is tried again after 5, 15 and 30 seconds, then the job fails. A file that really is
+- **Retries:** a temporary problem (timeout, lost connection, HTTP 408 or 5xx, or a file Maven calls missing although
+  the repository has it) is tried again after 5, 15 and 30 seconds, then the job fails. After HTTP 429 (too many
+  requests) the waits are 60, 120 and 180 seconds, or longer if the server asks for it, but never more than 180. One
+  command never waits more than 7 minutes in all. A file that really is
   missing, no access, a bad certificate, a wrong checksum, a full disk or a compile error fails at once.
+
+### Maven's files are kept between runs
+
+Maven Central limits how much one address may download, and GitHub's machines share addresses. So `tests` and
+`dependency-audit` each keep `~/.m2/repository` (only downloaded Java packages) with GitHub's `actions/cache`:
+
+- **Key:** the job, the operating system, and a hash of the files that decide which packages are needed. For `tests`:
+  the `pom.xml` of `cucumber-check` and `java-export`. For `dependency-audit`: all three `pom.xml` files, the two files
+  with the customer lists, and `java_audit.py`. Change one of them and a new cache is made; until then the newest older
+  one is the starting point, so only new packages are downloaded. Maven only uses the versions the projects ask for.
+- **No cache:** everything is downloaded, as before. GitHub deletes a cache that was not used for 7 days. A cache is
+  only saved when the job passed.
+- **Checked every time:** strict mode only looks at files while they are downloaded, so `download.py maven-cache` first
+  compares every kept file with its checksum, and deletes one that does not match or has none.
+- **Never kept:** results from OSV (every run looks every package up again), and Maven's lists of available versions
+  (with an old list, the audit could check an older version than customers get). So each run still needs Maven Central
+  for a few small files.
+- **Who can change it:** a pull request can read `main`'s cache but cannot change it; GitHub keeps them apart.

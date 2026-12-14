@@ -45,6 +45,14 @@ jobs:
           python requirements/download.py file selenium-server-4.54.0.jar "$RUNNER_TEMP/selenium-server.jar"
           nohup java -jar "$RUNNER_TEMP/selenium-server.jar" standalone --port 4444 --host 127.0.0.1             > "$RUNNER_TEMP/grid.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:4444/status | grep -q '"ready": true' && break; sleep 1; done
+      - name: Keep Maven's downloads between runs (requirements/README.md)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-tests-${{ runner.os }}-${{ hashFiles('engine/tests/cucumber-check/pom.xml', 'engine/tests/java-export/pom.xml') }}
+          restore-keys: maven-tests-${{ runner.os }}-
+      - name: Check the kept Maven files (a damaged one is deleted and downloaded again)
+        run: python requirements/download.py maven-cache ~/.m2/repository
       - name: Get the Cucumber jars (for the Cucumber export check)
         working-directory: engine/tests/cucumber-check
         run: |
@@ -97,6 +105,15 @@ jobs:
           # --all: pip and setuptools too. --all-locks: every lockfile in requirements/lock.py.
           pip freeze --all --exclude-editable > "$RUNNER_TEMP/installed.txt"
           "$RUNNER_TEMP/tools/bin/python" requirements/audit.py --requirements "$RUNNER_TEMP/installed.txt" --all-locks
+      - name: Keep Maven's downloads between runs (requirements/README.md)
+        # only the packages: the vulnerabilities are looked up again in every run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-audit-${{ runner.os }}-${{ hashFiles('android-tests/pom.xml', 'engine/tests/cucumber-check/pom.xml', 'engine/tests/java-export/pom.xml', 'engine/testbuddy/cucumber.py', 'live-mode/LiveDevice.java', 'requirements/java_audit.py') }}
+          restore-keys: maven-audit-${{ runner.os }}-
+      - name: Check the kept Maven files (a damaged one is deleted and downloaded again)
+        run: python requirements/download.py maven-cache ~/.m2/repository
       - name: Java packages (OSV; any known vulnerability in the three Maven projects or the two customer snippets fails)
         run: python requirements/java_audit.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
