@@ -95,7 +95,9 @@ jobs:
           python-version: "3.12"
       - name: Install the web packages from the hashed lockfile
         run: python requirements/install.py web --quiet
-      - name: Edge, Firefox and their drivers are on this machine (without them the tests would be skipped)
+      - name: Install Playwright's Chromium (without it, the tests in Edge and Firefox are skipped too)
+        run: python -m playwright install chromium
+      - name: Edge, Firefox and their drivers are on this machine
         run: |
           foreach ($program in "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
                                "$env:ProgramFiles\Mozilla Firefox\firefox.exe",
@@ -103,9 +105,9 @@ jobs:
                                "C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe") {
               "$((Get-Item -LiteralPath $program).VersionInfo.ProductVersion)  $program"
           }
-      - name: Website tests in Edge and Firefox
+      - name: Website tests in Edge and Firefox (all 12 must run; a skipped one fails)
         working-directory: engine
         env:                                   # these drivers, so that Selenium looks for none and downloads none
           SE_EDGEDRIVER: C:\SeleniumWebDrivers\EdgeDriver\msedgedriver.exe
           SE_GECKODRIVER: C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe
-        run: python -m unittest discover -s tests -p test_web.py -k SeleniumEdgeRunTests -k SeleniumFirefoxRunTests -v
+        run: python tests\no_skips.py 12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests

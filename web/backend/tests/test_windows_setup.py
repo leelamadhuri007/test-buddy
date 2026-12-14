@@ -125,8 +125,17 @@ class WorkflowTests(unittest.TestCase):
     def test_the_engine_tests_it_runs(self):
         """The whole engine suite is not part of it (and so neither is the flaky test_selenium_export_passes)."""
         self.assertEqual(re.findall(r"offline_guard\.py ?(.*)", self.text), ["test_security.py", ""])
-        self.assertEqual(re.findall(r"unittest discover (.*)", self.text),
-                         ["-s tests -p test_web.py -k SeleniumEdgeRunTests -k SeleniumFirefoxRunTests -v"])
+        self.assertEqual(re.findall(r"no_skips\.py (.*)", self.text),
+                         ["12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests"])
+        self.assertNotIn("unittest", self.text)                  # it calls skipped tests a success
+
+    def test_the_browser_tests_get_the_chromium_they_need(self):
+        """They are skipped without Playwright's Chromium, also the ones in Edge and Firefox."""
+        job = self.text.partition("\n  windows-browsers:\n")[2]
+        self.assertEqual(re.findall(r"run: (python .*)", job), [
+            "python requirements/install.py web --quiet",
+            "python -m playwright install chromium",
+            r"python tests\no_skips.py 12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests"])
 
     def test_its_checks_have_their_own_names_and_are_documented_as_optional(self):
         guide = (ROOT / "docs" / "branch-protection.md").read_text(encoding="utf-8")
@@ -137,6 +146,44 @@ class WorkflowTests(unittest.TestCase):
         command = guide.partition("## Setup with the GitHub CLI")[2]
         self.assertTrue(command)
         self.assertNotIn("windows-", command)
+
+
+class NoSkipsTests(unittest.TestCase):
+    """engine/tests/no_skips.py: skipped or missing browser tests fail the check instead of passing it."""
+
+    def run_it(self, count, body, *names):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tests").mkdir()
+            (Path(tmp) / "tests" / "test_x.py").write_text("import unittest\n" + body, encoding="utf-8")
+            r = subprocess.run([sys.executable, ROOT / "engine" / "tests" / "no_skips.py", str(count), "test_x.py",
+                                *(names or ("Edge", "Firefox"))], cwd=tmp, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stderr
+
+    EDGE = "class Edge(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
+    FIREFOX = "class Firefox(Edge): pass\n"
+
+    def test_all_ran(self):
+        self.assertEqual(self.run_it(4, self.EDGE + self.FIREFOX)[0], 0)
+        self.assertEqual(self.run_it(2, self.EDGE + self.FIREFOX, "Edge")[0], 0)
+
+    def test_skipped_tests_fail(self):
+        everything = "@unittest.skip('no Chromium')\n" + self.EDGE + self.FIREFOX            # as it was on GitHub
+        one_browser = self.EDGE + "@unittest.skip('no Firefox')\n" + self.FIREFOX
+        while_starting = self.EDGE + "class Firefox(Edge):\n    @classmethod\n    def setUpClass(cls):\n" \
+                                     "        raise unittest.SkipTest('no Firefox')\n"
+        one_test = self.EDGE + "class Firefox(Edge):\n    def test_b(self): self.skipTest('no Firefox')\n"
+        for body, why in ((everything, "no Chromium"), (one_browser, "no Firefox"), (while_starting, "no Firefox"),
+                          (one_test, "no Firefox")):
+            with self.subTest(body):
+                code, printed = self.run_it(4, body)
+                self.assertEqual(code, 1, printed)
+                self.assertRegex(printed, f"NO SKIPS: skipped: .*{why}")
+
+    def test_missing_and_failing_tests_fail(self):
+        code, printed = self.run_it(4, self.EDGE)                                            # a class was renamed
+        self.assertEqual((code, "NO SKIPS: 2 tests ran, not 4" in printed), (1, True), printed)
+        self.assertEqual(self.run_it(2, self.EDGE.replace("test_b(self): pass", "test_b(self): self.fail()"))[0], 1)
+        self.assertEqual(self.run_it(4, "import nothing_like_this\n" + self.EDGE + self.FIREFOX)[0], 1)
 
 
 PIP_CHECK = "-m pip install --dry-run --no-index --disable-pip-version-check pip"

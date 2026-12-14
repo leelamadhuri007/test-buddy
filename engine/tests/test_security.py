@@ -863,6 +863,9 @@ class BrowserTrafficTests(unittest.TestCase):
             self.assertEqual(d._d.title, "A")
             with self.assertRaises(DriverError):
                 d.open(f"http://evil.test:{port}/ok")
+            d.stop()                                                # before the made-up names end
+        self.assertIsNone(d._d, "Chrome still runs after the made-up names ended: a late request of it would look up "
+                                "shop.test for real, and fail the offline run")
 
     def playwright(self, url, browser):
         try:
