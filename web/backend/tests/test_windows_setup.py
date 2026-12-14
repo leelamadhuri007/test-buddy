@@ -1,0 +1,335 @@
+r"""web/setup.ps1, the Windows setup, and what it does when something is missing, too old or broken. From web/backend:
+
+    ..\..\.venv\Scripts\python -m unittest discover -s tests -p "test_windows_setup.py" -v
+
+Nothing is installed or downloaded and this repository's own .venv and node_modules are never touched: each test copies
+the script into a new temporary folder and runs it there, the documented way, with only fake programs on the PATH.
+python, node and npm are all one small fake, compiled here, that writes down how it was called and gives the answer the
+test chose. Those tests need Windows; the checks of the script's text and of the guide run everywhere.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+SETUP = ROOT / "web" / "setup.ps1"
+FRONTEND = ROOT / "web" / "frontend"
+
+# Writes "program <tab> folder it ran in <tab> arguments" to FAKE_LOG. The first line of FAKE_RULES whose text is in
+# "program arguments" gives the exit code and the output; no such line: exit code 0, no output.
+FAKE = r"""
+using System; using System.IO;
+class Fake {
+    static int Main(string[] args) {
+        string me = System.Reflection.Assembly.GetExecutingAssembly().Location, said = string.Join(" ", args);
+        File.AppendAllText(Environment.GetEnvironmentVariable("FAKE_LOG"),
+                           me + "\t" + Environment.CurrentDirectory + "\t" + said + "\n");
+        int code = 0;
+        foreach (string line in File.ReadAllLines(Environment.GetEnvironmentVariable("FAKE_RULES"))) {
+            string[] rule = line.Split('|');
+            if ((me + " " + said).Contains(rule[0])) {
+                code = int.Parse(rule[1]);
+                if (rule[2] != "") Console.WriteLine(rule[2]);
+                break;
+            }
+        }
+        if (code == 0 && said.StartsWith("-m venv ")) {          // like the real one: makes a python.exe
+            string scripts = Path.Combine(args[2], "Scripts");
+            Directory.CreateDirectory(scripts);
+            File.Copy(me, Path.Combine(scripts, "python.exe"));
+        }
+        return code;
+    }
+}
+"""
+
+
+class SetupTextTests(unittest.TestCase):
+    """What can be checked on every computer."""
+
+    def setUp(self):
+        self.text = SETUP.read_text(encoding="utf-8")
+
+    def test_the_web_packages_come_from_the_lockfile(self):
+        self.assertIn("npm ci ", self.text)
+        self.assertNotIn("npm install", self.text)
+
+    def test_the_script_asks_the_question_that_is_tested_here(self):
+        self.assertIn(f"& $venvPython {PIP_CHECK} |", self.text)
+
+    def test_the_guide_explains_the_folder_names_powershell_cannot_open(self):
+        guide = (ROOT / "web" / "README.md").read_text(encoding="utf-8")
+        for words in ("The specified wildcard character pattern is not valid", "`[QA-2026]`", "`QA-2026`"):
+            self.assertIn(words, guide)
+
+    def test_the_node_versions_are_the_ones_the_build_tools_support(self):
+        """If this fails after an update of the web packages: change the check in setup.ps1 and web/README.md too."""
+        packages = json.loads((FRONTEND / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        for name in ("vite", "@vitejs/plugin-react"):
+            self.assertEqual(packages[f"node_modules/{name}"]["engines"]["node"], "^20.19.0 || >=22.12.0", name)
+        self.assertIn("^20.19.0 || >=22.12.0", self.text)
+
+    def test_the_guide_names_the_same_versions(self):
+        guide = (ROOT / "web" / "README.md").read_text(encoding="utf-8")
+        for words in ("Python 3.11 or newer", "20.19", "22.12"):
+            self.assertIn(words, guide)
+        self.assertNotIn("Node.js 20+", guide + self.text)
+
+    def test_the_script_is_plain_ascii(self):
+        self.assertTrue(self.text.isascii(), "Windows PowerShell 5.1 misreads other characters in a file without a BOM")
+
+
+PIP_CHECK = "-m pip install --dry-run --no-index --disable-pip-version-check pip"
+
+
+def only_looks(said):
+    """Is this one of the checks at the start, which change nothing?"""
+    return "sys.version_info" in said or said in ("--version", PIP_CHECK)
+
+
+@unittest.skipUnless(os.name == "nt", "setup.ps1 is for Windows")
+class SetupRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        windows = Path(os.environ["SystemRoot"])
+        cls.powershell = windows / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        cls.system_path = [windows / "System32", cls.powershell.parent]
+        cls.build = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.build.cleanup)
+        source, cls.fake = Path(cls.build.name) / "fake.cs", Path(cls.build.name) / "fake.exe"
+        source.write_text(FAKE, encoding="utf-8")
+        r = subprocess.run([cls.powershell, "-NoProfile", "-NonInteractive", "-Command",
+                            f"Add-Type -Path '{source}' -OutputAssembly '{cls.fake}' -OutputType ConsoleApplication"],
+                           capture_output=True, text=True, timeout=120)
+        if not cls.fake.is_file():
+            raise RuntimeError(f"the fake program could not be compiled: {r.stdout}{r.stderr}")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.make_repository("Test Buddy")
+        self.bin = self.tmp / "bin"
+        for name in ("python", "node", "npm"):
+            self.put_fake(self.bin / f"{name}.exe")
+
+    def make_repository(self, name):
+        self.repo = self.tmp / name
+        (self.repo / "web" / "frontend").mkdir(parents=True)
+        shutil.copy(SETUP, self.repo / "web" / "setup.ps1")
+        shutil.copy(FRONTEND / "package-lock.json", self.repo / "web" / "frontend" / "package-lock.json")
+        data = self.repo / "web" / "data"
+        data.mkdir()
+        (data / "testbuddy.db").write_text("my plans", encoding="utf-8")
+
+    def put_fake(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(self.fake, path)
+
+    def setup_script(self, *rules, node="v24.1.0", python=(0, "python")):
+        """Run setup.ps1 as the guide says. rules: (text in the command, exit code, output), tried first.
+        Returns (exit code, everything printed, without any spaces and line breaks), and fills self.calls."""
+        log, rule_file = self.tmp / "calls.txt", self.tmp / "rules.txt"
+        log.write_text("", encoding="utf-8")
+        rules = [*rules, ("sys.version_info", *python), ("--version", 0, node)]
+        rule_file.write_text("".join(f"{text}|{code}|{said}\n" for text, code, said in rules), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k.upper() not in ("PATH", "PSMODULEPATH")}
+        env.update(PATH=os.pathsep.join(map(str, [self.bin, *self.system_path])), FAKE_LOG=str(log),
+                   FAKE_RULES=str(rule_file))
+        r = subprocess.run([self.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", r"web\setup.ps1"], cwd=self.repo, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=120)
+        self.calls = [line.split("\t") for line in log.read_text(encoding="utf-8").splitlines()]
+        for program, _, _ in self.calls:
+            self.assertTrue(Path(program).resolve().is_relative_to(self.tmp), f"a real program was started: {program}")
+        return r.returncode, self.squeeze(r.stdout + r.stderr)
+
+    @staticmethod
+    def squeeze(text):                                   # PowerShell breaks error messages anywhere, also inside words
+        return re.sub(r"\s+", "", text)
+
+    def arguments(self):
+        return [said for _, _, said in self.calls]
+
+    def assert_stops(self, result, *words):
+        """It failed with this explanation, before anything was installed, and the user's data is still there."""
+        code, printed = result
+        self.assertEqual(code, 1, printed)
+        for text in words:
+            self.assertIn(self.squeeze(text), printed)
+        for said in self.arguments():
+            self.assertTrue(only_looks(said), f"it went on with: {said}")
+        self.assert_data_kept()
+
+    def assert_data_kept(self):
+        self.assertEqual((self.repo / "web" / "data" / "testbuddy.db").read_text(encoding="utf-8"), "my plans")
+
+    def assert_complete(self, result):
+        code, printed = result
+        self.assertEqual(code, 0, printed)
+        self.assertIn(self.squeeze("Done. Start Test Buddy with:"), printed)
+        installs = [(Path(program).name, said) for program, _, said in self.calls
+                    if not only_looks(said) and not said.startswith("-m venv")]
+        frontend = self.repo / "web" / "frontend"
+        self.assertEqual(installs, [
+            ("python.exe", rf"{self.repo}\requirements\install.py web --quiet"),
+            ("python.exe", "-m playwright install chromium"),
+            ("npm.exe", f"ci --prefix {frontend} --no-fund --no-audit"),
+            ("npm.exe", f"run build --prefix {frontend}")])
+        # Full paths only: the folder the programs start in does not matter, and is never PowerShell's own.
+        self.assertEqual({folder.lower() for _, folder, _ in self.calls}, {os.environ["SystemRoot"].lower()})
+        in_venv = [p for p, _, said in self.calls if "install.py" in said or "playwright" in said]
+        self.assertEqual(set(in_venv), {str(self.repo / ".venv" / "Scripts" / "python.exe")})
+        self.assert_data_kept()
+
+    # ---------------------------------------------------------------- it works
+
+    def test_a_first_setup_and_then_a_second(self):
+        self.assert_complete(self.setup_script())
+        self.assertEqual(sum(said.startswith("-m venv") for said in self.arguments()), 1)
+        self.assert_complete(self.setup_script())
+        self.assertFalse(any(said.startswith("-m venv") for said in self.arguments()), "the .venv was made again")
+
+    def test_folder_names_with_square_brackets_and_spaces(self):
+        # Not [QA-2026]: PowerShell itself cannot open a script there (see the guide).
+        for name in ("work [2026]", "[qa]", "a [a-b] c"):
+            with self.subTest(name):
+                self.make_repository(name)
+                self.assert_complete(self.setup_script())
+                self.assert_complete(self.setup_script())        # now with a .venv
+
+    # ---------------------------------------------------------------- Python
+
+    def test_no_python(self):
+        (self.bin / "python.exe").unlink()
+        self.assert_stops(self.setup_script(), "Python was not found. Install Python 3.12")
+
+    def test_python_too_old(self):
+        self.assert_stops(self.setup_script(python=(1, "python")), "older than 3.11. Install Python 3.12")
+        self.assertFalse((self.repo / ".venv").exists())
+
+    def test_the_microsoft_store_shortcut_is_not_python(self):
+        (self.bin / "python.exe").unlink()
+        store = self.tmp / "Microsoft" / "WindowsApps"
+        self.put_fake(store / "python.exe")
+        self.system_path = [store, *self.system_path]
+        for code in (9009, 1, 0):                                # whatever exit code Windows gives it
+            for said in ("", "Python was not found; run without arguments to install from the Microsoft Store"):
+                with self.subTest(code=code, said=said):
+                    self.assert_stops(self.setup_script(python=(code, said)), "Python is not installed",
+                                      "shortcut to the Microsoft Store", "App execution aliases")
+        with self.subTest("a Python really installed from the Microsoft Store"):
+            self.assert_complete(self.setup_script())
+
+    def test_a_python_that_does_not_work(self):
+        result = self.setup_script(python=(3, ""))
+        self.assert_stops(result, str(self.bin / "python.exe"), "does not work")
+        self.assertNotIn(self.squeeze("Microsoft Store"), result[1])
+
+    # ---------------------------------------------------------------- an existing .venv
+
+    def test_an_incomplete_venv_is_explained_and_left_alone(self):
+        leftover = self.repo / ".venv" / "Lib" / "leftover.txt"
+        leftover.parent.mkdir(parents=True)
+        leftover.write_text("x", encoding="utf-8")
+        self.assert_stops(self.setup_script(), ".venv folder is incomplete", "Delete the folder",
+                          str(self.repo / ".venv"), "Your data (web\\data) is not in that folder")
+        self.assertEqual(self.calls, [])
+        self.assertTrue(leftover.is_file())
+
+    def test_a_venv_with_an_old_or_removed_python(self):
+        self.put_fake(self.repo / ".venv" / "Scripts" / "python.exe")
+        for python in ((1, "python"), (103, "")):
+            with self.subTest(python):
+                self.assert_stops(self.setup_script(python=python),
+                                  "uses a Python older than 3.11, or one that was removed")
+        self.assertTrue((self.repo / ".venv" / "Scripts" / "python.exe").is_file())
+
+    def test_a_venv_without_a_working_pip_is_explained_and_left_alone(self):
+        python = self.repo / ".venv" / "Scripts" / "python.exe"
+        self.put_fake(python)
+        leftover = self.repo / ".venv" / "Lib" / "site-packages" / "leftover.txt"
+        leftover.parent.mkdir(parents=True)
+        leftover.write_text("x", encoding="utf-8")
+        for said in ("", "ERROR: No matching distribution found for pip"):
+            with self.subTest(said):
+                self.assert_stops(self.setup_script((PIP_CHECK, 1, said)), ".venv folder is incomplete",
+                                  "its pip is missing or does not work", "Delete the folder", str(self.repo / ".venv"),
+                                  "Your data (web\\data) is not in that folder")
+                self.assertIn([str(python), PIP_CHECK], [[program, text] for program, _, text in self.calls])
+                self.assertTrue(python.is_file() and leftover.is_file())
+        self.assert_complete(self.setup_script())                # the same .venv with a pip that works is used
+        self.assertTrue(leftover.is_file())
+
+    def test_the_pip_check_with_a_real_pip(self):
+        """The fake cannot show that the question is the right one: ask a real .venv, whole and then damaged."""
+        venv = self.tmp / "real"
+        subprocess.run([sys.executable, "-m", "venv", venv], check=True, capture_output=True, timeout=300)
+        packages = venv / "Lib" / "site-packages"
+
+        def answer():
+            before = sorted(p for p in packages.rglob("*") if "__pycache__" not in p.parts)
+            r = subprocess.run([venv / "Scripts" / "python.exe", *PIP_CHECK.split()], cwd=os.environ["SystemRoot"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            self.assertEqual(sorted(p for p in packages.rglob("*") if "__pycache__" not in p.parts), before)
+            return r.returncode
+
+        self.assertEqual(answer(), 0)
+        for part in (next(packages.glob("pip-*.dist-info")), packages / "pip" / "_internal" / "operations",
+                     packages / "pip"):
+            with self.subTest(missing=part.name):
+                part.rename(self.tmp / "away")
+                self.assertNotEqual(answer(), 0)
+                (self.tmp / "away").rename(part)
+        self.assertEqual(answer(), 0)
+
+    # ---------------------------------------------------------------- Node.js
+
+    def test_node_versions(self):
+        for version in ("v20.19.0", "v20.20.1", "v22.12.0", "v22.23.5", "v23.0.0", "v24.22.3", "v26.13.1"):
+            with self.subTest(version):
+                self.assert_complete(self.setup_script(node=version))
+        for version in ("v8.17.0", "v18.20.8", "v20.0.0", "v20.18.3", "v21.7.3", "v22.0.0", "v22.11.0"):
+            with self.subTest(version):
+                self.assert_stops(self.setup_script(node=version), f"Node.js {version} is not supported", "20.19",
+                                  "22.12")
+
+    def test_node_or_npm_missing_or_broken(self):
+        self.assert_stops(self.setup_script(node="something else"), "The Node.js on this computer does not work")
+        self.assert_stops(self.setup_script(("--version", 1, "v24.1.0")), "The Node.js on this computer does not work")
+        (self.bin / "npm.exe").unlink()
+        self.assert_stops(self.setup_script(), "npm was not found, although it comes with Node.js")
+        (self.bin / "node.exe").unlink()
+        self.assert_stops(self.setup_script(), "Node.js was not found")
+        self.assertFalse((self.repo / ".venv").exists(), "a .venv was made before Node.js was checked")
+
+    # ---------------------------------------------------------------- a step fails
+
+    def test_a_step_that_fails_stops_the_setup(self):
+        for step, message in (("-m venv", "Creating the Python environment (.venv) failed"),
+                              ("install.py", "Installing the Python packages failed"),
+                              ("npm.exe ci", "Installing the web interface packages (npm ci) failed"),
+                              ("npm.exe run build", "Building the web interface failed")):
+            with self.subTest(step):
+                code, printed = self.setup_script((step, 7, ""))
+                self.assertEqual(code, 1, printed)
+                self.assertIn(self.squeeze(message), printed)
+                self.assertNotIn(self.squeeze("Done. Start"), printed)
+                program, _, said = self.calls[-1]
+                self.assertIn(step, f"{program} {said}", "it went on after the step that failed")
+                self.assert_data_kept()
+
+    def test_without_the_test_browser_the_setup_goes_on(self):
+        result = self.setup_script(("playwright", 1, ""))
+        self.assert_complete(result)
+        self.assertIn(self.squeeze("The Playwright browser could not be downloaded"), result[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
