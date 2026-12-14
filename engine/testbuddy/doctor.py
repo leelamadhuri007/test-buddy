@@ -14,7 +14,8 @@ def android_devices() -> list[str]:
     if not adb:
         return []
     try:
-        out = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=30).stdout
+        out = subprocess.run([adb, "devices"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=30).stdout
     except (OSError, subprocess.TimeoutExpired):
         return []
     return [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
@@ -70,7 +71,7 @@ def ios_check(appium_url: str = "http://127.0.0.1:4723") -> dict:
         return {"name": name, "ok": None, "detail": "optional: install Xcode from the App Store for iPhone tests"}
     try:
         drivers = subprocess.run(["appium", "driver", "list", "--installed", "--json"], capture_output=True,
-                                 text=True, timeout=60, shell=False).stdout
+                                 text=True, encoding="utf-8", errors="replace", timeout=60, shell=False).stdout
         has = "xcuitest" in drivers
     except (OSError, subprocess.TimeoutExpired):
         has = False
