@@ -8,6 +8,7 @@ are all one small fake, compiled here, that writes down how it was called and gi
 also makes a real, temporary .venv, to ask a real pip. Those tests need Windows; the checks of the script's text, of the
 guide and of the GitHub workflow that runs the real setup (.github/workflows/windows.yml) run everywhere.
 """
+import importlib.util
 import json
 import os
 import re
@@ -89,12 +90,13 @@ class SetupTextTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     """.github/workflows/windows.yml, the real setup on GitHub: it cannot pass by accident, and stays apart from the
     checks that main requires."""
-    CHECKS = ("windows-python-312", "windows-python-311", "windows-browsers")
+    CHECKS = ("windows-python-312", "windows-python-311", "windows-browsers", "windows-engine")
 
     def setUp(self):
         folder = ROOT / ".github" / "workflows"
         self.text = (folder / "windows.yml").read_text(encoding="utf-8")
         self.linux = (folder / "test-buddy.yml").read_text(encoding="utf-8")
+        self.jobs = dict(re.findall(r"(?ms)^  ([a-z-]+):\n(.*?)(?=^  \S|\Z)", self.text.partition("\njobs:\n")[2]))
 
     def test_only_the_pinned_actions_of_the_other_workflow(self):
         used = re.findall(r"uses: (.*)", self.text)
@@ -104,7 +106,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(f"uses: {action}\n", self.linux)
 
     def test_the_machine_and_both_pythons(self):
-        self.assertEqual(re.findall(r"runs-on: (\S+)", self.text), ["windows-2025"] * 2)
+        self.assertEqual(re.findall(r"runs-on: (\S+)", self.text), ["windows-2025"] * 3)
         self.assertEqual(re.findall(r"check: (\S+), python: \"(\S+)\"", self.text),
                          [("windows-python-312", "3.12"), ("windows-python-311", "3.11")])
         self.assertEqual(self.text.count("permissions:"), 1)
@@ -123,19 +125,59 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"if: (.*)", self.text), ["matrix.again"] * 2)          # only the second setup
 
     def test_the_engine_tests_it_runs(self):
-        """The whole engine suite is not part of it (and so neither is the flaky test_selenium_export_passes)."""
+        """The whole engine suite runs in its own check, without the flaky test_selenium_export_passes."""
         self.assertEqual(re.findall(r"offline_guard\.py ?(.*)", self.text), ["test_security.py", ""])
         self.assertEqual(re.findall(r"no_skips\.py (.*)", self.text),
                          ["12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests"])
+        self.assertEqual(re.findall(r"full_suite\.py ?(.*)", self.text), ["499"])
         self.assertNotIn("unittest", self.text)                  # it calls skipped tests a success
 
     def test_the_browser_tests_get_the_chromium_they_need(self):
         """They are skipped without Playwright's Chromium, also the ones in Edge and Firefox."""
-        job = self.text.partition("\n  windows-browsers:\n")[2]
-        self.assertEqual(re.findall(r"run: (python .*)", job), [
+        self.assertEqual(re.findall(r"run: (python .*)", self.jobs["windows-browsers"]), [
             "python requirements/install.py web --quiet",
             "python -m playwright install chromium",
             r"python tests\no_skips.py 12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests"])
+
+    def test_the_whole_engine_suite_gets_everything_it_needs(self):
+        """Every browser, its driver, and the Java packages: without one of them, tests would be skipped."""
+        job = self.jobs["windows-engine"]
+        self.assertIn('python-version: "3.12"\n', job)
+        commands = ["python requirements/install.py ci --quiet", "python -m playwright install chromium firefox webkit",
+                    "python requirements/download.py maven-cache ~/.m2/repository", r"python tests\full_suite.py 499"]
+        self.assertEqual(re.findall(r"run: (python .*)", job), commands)
+        for variable, driver in (("SE_CHROMEDRIVER", r"ChromeDriver\chromedriver.exe"),
+                                 ("SE_EDGEDRIVER", r"EdgeDriver\msedgedriver.exe"),
+                                 ("SE_GECKODRIVER", r"GeckoDriver\geckodriver.exe")):
+            self.assertIn(f"          {variable}: C:\\SeleniumWebDrivers\\{driver}\n", job)
+            self.assertIn(f'"C:\\SeleniumWebDrivers\\{driver}"', job)                      # looked for before the tests
+
+    def test_the_maven_files_are_kept_and_checked_before_maven_runs(self):
+        job = self.jobs["windows-engine"]
+        self.assertEqual(self.text.count("uses: actions/cache@"), 1)
+        cache = job[job.index("uses: actions/cache@"):].partition("      - ")[0]
+        self.assertEqual(cache.partition("with:\n")[2], (
+            "          path: ~/.m2/repository\n"                                             # Maven's files only
+            "          key: maven-engine-${{ runner.os }}-${{ hashFiles('engine/tests/cucumber-check/pom.xml') }}\n"
+            "          restore-keys: maven-engine-${{ runner.os }}-\n"))
+        self.assertTrue((ROOT / "engine" / "tests" / "cucumber-check" / "pom.xml").is_file())
+        self.assertNotIn("maven-engine-", self.linux)
+        self.assertNotIn("cache-hit", self.text)                              # no step is left out because of the cache
+        order = [job.index(step) for step in ("uses: actions/cache@", "download.py maven-cache ", "download.py maven -q",
+                                              "full_suite.py")]
+        self.assertEqual(order, sorted(order))
+
+    def test_maven_runs_with_the_commands_of_the_other_workflow(self):
+        """In bash: Windows PowerShell 5.1 takes -Dname.with=dots apart and writes text files in another encoding."""
+        commands = ("        run: |\n"
+                    "          python ../../../requirements/download.py maven -q -B dependency:build-classpath "
+                    "-Dmdep.outputFile=cp.txt\n"
+                    '          echo "TB_CUCUMBER_CLASSPATH=$(cat cp.txt)" >> "$GITHUB_ENV"\n')
+        self.assertIn(commands, self.linux)
+        self.assertIn("        working-directory: engine/tests/cucumber-check\n        shell: bash\n" + commands,
+                      self.jobs["windows-engine"])
+        self.assertEqual(self.text.count("shell: bash"), 1)
+        self.assertNotRegex(self.text, r"(?m)^ *(run: )?mvn (?!--version)")                  # always with download.py
 
     def test_its_checks_have_their_own_names_and_are_documented_as_optional(self):
         guide = (ROOT / "docs" / "branch-protection.md").read_text(encoding="utf-8")
@@ -184,6 +226,99 @@ class NoSkipsTests(unittest.TestCase):
         self.assertEqual((code, "NO SKIPS: 2 tests ran, not 4" in printed), (1, True), printed)
         self.assertEqual(self.run_it(2, self.EDGE.replace("test_b(self): pass", "test_b(self): self.fail()"))[0], 1)
         self.assertEqual(self.run_it(4, "import nothing_like_this\n" + self.EDGE + self.FIREFOX)[0], 1)
+
+
+class FullSuiteTests(unittest.TestCase):
+    """engine/tests/full_suite.py: the whole suite, in which nothing is skipped, missing or left out unnoticed. Run on a
+    small made-up suite that has the same special tests as the real one."""
+    SCRIPT = ROOT / "engine" / "tests" / "full_suite.py"
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("full_suite", self.SCRIPT)
+        self.script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.script)
+        self.files = {"test_ordinary.py": "class Ordinary(unittest.TestCase):\n    def test_a(self): pass\n"}
+        classes = {}
+        for name in sorted(self.script.MAY_SKIP):
+            file, cls, test = name.split(".")
+            classes.setdefault((file, cls), []).append(f"    def {test}(self): self.skipTest('not here')\n")
+        file, cls, test = self.script.LEFT_OUT.split(".")
+        classes[file, cls] = [f"    def {test}(self): self.fail('it ran')\n", "    def test_other(self): pass\n"]
+        for (file, cls), tests in classes.items():
+            body = f"class {cls}(unittest.TestCase):\n" + "".join(tests)
+            self.files[f"{file}.py"] = self.files.get(f"{file}.py", "") + body
+        self.count = 3 + len(self.script.MAY_SKIP)
+
+    def run_it(self, count=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tests").mkdir()
+            for name, body in self.files.items():
+                (Path(tmp) / "tests" / name).write_text("import unittest\n" + body, encoding="utf-8")
+            r = subprocess.run([sys.executable, self.SCRIPT, str(count or self.count)], cwd=tmp, capture_output=True,
+                               text=True, timeout=60)
+        return r.returncode, r.stderr
+
+    def fails(self, why, count=None):
+        code, printed = self.run_it(count)
+        self.assertEqual(code, 1, printed)
+        self.assertRegex(printed, f"(?m)^FULL SUITE: PROBLEM: {why}")
+
+    def test_everything_as_expected(self):
+        code, printed = self.run_it()
+        self.assertEqual(code, 0, printed)
+        self.assertIn(f"FULL SUITE: left out on purpose: {self.script.LEFT_OUT}", printed)
+        self.assertIn(f"FULL SUITE: {self.count} found, 1 left out, 2 passed, 0 failed, 9 skipped", printed)
+        self.assertNotIn("it ran", printed)
+        self.files["test_new.py"] = self.files["test_ordinary.py"]                           # a new test is no problem
+        self.assertEqual(self.run_it()[0], 0)
+
+    def test_exactly_these_nine_may_be_skipped(self):
+        self.assertEqual(sorted(self.script.MAY_SKIP), [
+            "test_stage9.OnDeviceTests.test_exported_flows_run_in_maestro",
+            "test_stage9.OnDeviceTests.test_gesture_example_passes",
+            "test_web.SeleniumGridRunTests.test_demo_cart_plan_passes",
+            "test_web.SeleniumGridRunTests.test_grid_is_named_in_the_result",
+            "test_web.SeleniumGridRunTests.test_javascript_error_is_diagnosed_as_app_bug",
+            "test_web.SeleniumGridRunTests.test_missing_website_is_environment_problem",
+            "test_web.SeleniumGridRunTests.test_open_press_back_and_password_never_read",
+            "test_web.SeleniumGridRunTests.test_renamed_element_gets_heal_suggestion",
+            "test_web.SeleniumGridRunTests.test_server_error_is_recorded"])
+
+    def test_any_other_skip_fails(self):
+        ordinary = self.files["test_ordinary.py"]
+        for body in ("@unittest.skip('no browser')\n" + ordinary,
+                     ordinary.replace("pass", "self.skipTest('no browser')"),
+                     ordinary + "    @classmethod\n    def setUpClass(cls): raise unittest.SkipTest('no browser')\n",
+                     ordinary.replace("pass", "\n        with self.subTest(1): self.skipTest('no browser')"),
+                     "raise unittest.SkipTest('no browser')\n"):                             # the whole file
+            with self.subTest(body):
+                self.files["test_ordinary.py"] = body
+                self.fails("skipped: .*no browser")
+
+    def test_a_file_that_does_not_load_fails_before_the_tests_run(self):
+        self.files["test_broken.py"] = "import nothing_like_this\n"
+        self.fails("not loaded: .*\\n(.*\\n)*.*nothing_like_this")
+        self.assertNotIn("test_ordinary", self.run_it()[1])
+
+    def test_files_that_use_another_test_file_load(self):
+        """As the real test_java_audit.py and test_java_versions.py do: the suite's folder is on Python's path."""
+        self.files["test_uses_another.py"] = "from tests.test_ordinary import Ordinary as Again\n"
+        code, printed = self.run_it(self.count + 1)
+        self.assertEqual(code, 0, printed)
+
+    def test_missing_tests_fail(self):
+        self.fails(f"{self.count} tests found, not at least {self.count + 1}", self.count + 1)
+        for name in (self.script.LEFT_OUT, sorted(self.script.MAY_SKIP)[0]):                 # renamed
+            with self.subTest(name):
+                before, file = dict(self.files), name.split(".")[0] + ".py"
+                self.files[file] = self.files[file].replace(name.split(".")[2], "test_renamed")
+                self.fails(f"no longer there: {name}")
+                self.files = before
+
+    def test_failing_tests_fail(self):
+        self.files["test_ordinary.py"] = self.files["test_ordinary.py"].replace("pass", "self.fail('a real bug')")
+        code, printed = self.run_it()
+        self.assertEqual((code, "a real bug" in printed, " 1 failed, 9 skipped" in printed), (1, True, True), printed)
 
 
 PIP_CHECK = "-m pip install --dry-run --no-index --disable-pip-version-check pip"

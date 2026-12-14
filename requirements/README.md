@@ -160,13 +160,15 @@ python requirements/java_audit.py
 
 ### Maven's files are kept between runs
 
-Maven Central limits how much one address may download, and GitHub's machines share addresses. So `tests` and
-`dependency-audit` each keep `~/.m2/repository` (only downloaded Java packages) with GitHub's `actions/cache`:
+Maven Central limits how much one address may download, and GitHub's machines share addresses. So `tests`,
+`dependency-audit` and `windows-engine` each keep `~/.m2/repository` (only downloaded Java packages) with GitHub's
+`actions/cache`:
 
 - **Key:** the job, the operating system, and a hash of the files that decide which packages are needed. For `tests`:
   the `pom.xml` of `cucumber-check` and `java-export`. For `dependency-audit`: all three `pom.xml` files, the two files
-  with the customer lists, and `java_audit.py`. Change one of them and a new cache is made; until then the newest older
-  one is the starting point, so only new packages are downloaded. Maven only uses the versions the projects ask for.
+  with the customer lists, and `java_audit.py`. For `windows-engine`: the `pom.xml` of `cucumber-check`.
+  Change one of them and a new cache is made; until then the newest older one is the starting point, so only new
+  packages are downloaded. Maven only uses the versions the projects ask for.
 - **No cache:** everything is downloaded, as before. GitHub deletes a cache that was not used for 7 days. A cache is
   only saved when the job passed.
 - **Checked every time:** strict mode only looks at files while they are downloaded, so `download.py maven-cache` first
