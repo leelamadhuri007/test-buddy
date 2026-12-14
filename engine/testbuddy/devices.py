@@ -98,7 +98,9 @@ def _adb(*args: str, timeout: float = 20) -> str:
     if not adb:
         return ""
     try:
-        return subprocess.run([adb, *args], capture_output=True, text=True, timeout=timeout).stdout
+        # adb writes UTF-8; without saying so, Windows would read it in its own text encoding
+        return subprocess.run([adb, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 

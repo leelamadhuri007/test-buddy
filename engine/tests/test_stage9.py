@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -18,7 +19,8 @@ from pathlib import Path
 from unittest import mock
 
 from testbuddy.cli import main
-from testbuddy.devices import Device, choose, explain_install_error, parse_adb_devices
+from testbuddy.devices import Device, choose, explain_install_error, list_devices, parse_adb_devices
+from testbuddy.doctor import android_devices, ios_check
 from testbuddy.drivers import DriverError
 from testbuddy.drivers.android import AndroidDriver
 from testbuddy.drivers.fake import FakeDriver
@@ -290,6 +292,54 @@ adb-1A2B._adb-tls-connect._tcp offline transport_id:6
         text = out.getvalue()
         self.assertIn("[NOT READY] ZY22GHK", text)
         self.assertIn("Several devices are ready", text)
+
+
+class ProgramOutputTests(unittest.TestCase):
+    """adb and Appium write UTF-8, whatever the language of Windows. A real program prints the bytes here, so that they
+    are read as they are from adb. (On Linux and Mac, text is UTF-8 anyway: there only the broken bytes show a mistake.)"""
+
+    def printing(self, answer):
+        """A stand-in for subprocess.run: answer(the command) gives the bytes that the program prints."""
+        real = subprocess.run
+
+        def run(command, **kw):
+            code = f"import sys; sys.stdout.buffer.write({answer(command)!r})"
+            return real([sys.executable, "-c", code], **kw)
+        return mock.patch("subprocess.run", run)
+
+    def phone(self, maker, model=b"M1"):
+        def answer(command):
+            if "devices" in command:
+                return b"List of devices attached\nR58M123 device usb:1-1 model:" + model + b" transport_id:3\n"
+            return (b"15" if "ro.build.version.release" in command else maker) + b"\n"
+        with mock.patch("shutil.which", return_value="adb"), self.printing(answer):
+            return list_devices()
+
+    def test_phone_makers_in_any_language(self):
+        for maker in ("Samsung", "M\u00fcller", "\u5c0f\u7c73"):                        # the last one: Xiaomi, in Chinese
+            with self.subTest(maker=ascii(maker)):
+                [phone] = self.phone(maker.encode("utf-8"), model=maker.encode("utf-8"))
+                self.assertEqual((phone.udid, phone.state, phone.manufacturer, phone.model, phone.android),
+                                 ("R58M123", "device", maker, maker, "15"))
+                self.assertEqual(phone.label(), f"{maker} {maker} (phone, Android 15)")
+
+    def test_broken_characters_do_not_hide_the_phone(self):
+        [phone] = self.phone(b"Good\xff\x90Phone", model=b"M\x81")
+        self.assertEqual((phone.udid, phone.ready, phone.android), ("R58M123", True, "15"))
+        self.assertEqual((phone.manufacturer, phone.model), ("Good\ufffd\ufffdphone", "M\ufffd"))
+
+    def test_the_check_command_reads_adb_the_same_way(self):
+        out = "List of devices attached\nR58M123\tdevice\n\u5c0f\u7c73-1\tdevice\nM\u00fcller\toffline\n".encode("utf-8")
+        with mock.patch("shutil.which", return_value="adb"), self.printing(lambda command: out + b"bad\x81\tdevice\n"):
+            self.assertEqual(android_devices(), ["R58M123", "\u5c0f\u7c73-1", "bad\ufffd"])
+
+    def test_the_appium_driver_list(self):
+        for name in ("M\u00fcller".encode("utf-8"), "\u5c0f\u7c73".encode("utf-8"), b"\xff\x81"):
+            for driver, ok in ((b"xcuitest", True), (b"uiautomator2", None)):
+                out = b'{"' + driver + b'": {"installPath": "/Users/' + name + b'/.appium"}}'
+                with self.subTest(name=name, driver=driver), mock.patch("shutil.which", return_value="xcrun"), \
+                        mock.patch("sys.platform", "darwin"), self.printing(lambda command: out):
+                    self.assertIs(ios_check()["ok"], ok)
 
 
 class MaestroTests(unittest.TestCase):
