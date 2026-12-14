@@ -8,7 +8,14 @@ not reachable from other computers: hosting it for a team (HTTPS, a server) come
 
 ## One-time setup
 
-Needs Python 3.11 or newer (3.12 recommended) and Node.js 20+. From the repository folder:
+Needs:
+
+- **Python 3.11 or newer** (3.12 recommended), from [python.org](https://www.python.org/downloads/). Tick *Add python.exe
+  to PATH* in its installer.
+- **Node.js 20.19 or newer in version 20, or 22.12 or newer** (not 21), from [nodejs.org](https://nodejs.org/). The LTS
+  version is a good choice.
+
+Open a new PowerShell window after installing them. From the repository folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File web\setup.ps1
@@ -19,6 +26,26 @@ This creates `.venv` (Python packages, the exact hash-checked versions from the 
 about 150 MB, once) and builds the web interface. Nothing is installed system-wide. If that browser download is
 blocked (some work networks), setup continues: choose **Selenium** in Devices & settings to test websites with the
 Chrome or Edge already on the computer.
+
+Setup checks Python and Node.js first and stops with an explanation, before it creates or downloads anything, if one is
+missing or too old. It is safe to run again, for example after an update: it keeps `.venv` and your data (`web/data`),
+and replaces `web/frontend/node_modules` with exactly the versions in `package-lock.json`, which it never changes
+(`npm ci`). Stop Test Buddy and `npm run dev` first, because Windows cannot replace files that are in use.
+
+| If setup says | Do this |
+|---|---|
+| Python is only a shortcut to the Microsoft Store | Install Python from python.org and open a new window. If it is already installed, turn the shortcut off: Windows Settings > search for *App execution aliases* > `python.exe` |
+| Node.js is not found or not supported | Install the LTS version from nodejs.org and open a new window |
+| The `.venv` folder is incomplete | An earlier setup was interrupted, so Python or pip is missing in it: delete the `.venv` folder and run setup again. Setup never deletes it itself |
+| Running scripts is disabled on this system | `-ExecutionPolicy Bypass` covers this one command and changes no setting on the computer, but a company policy can overrule it: ask your IT team |
+| The specified wildcard character pattern is not valid | The folder's name stops PowerShell from opening the script: see *Square brackets in folder names* below |
+
+**Square brackets in folder names:** Windows PowerShell reads `[...]` in a path as a search pattern. With some names, such
+as `[QA-2026]` or `[2025-2026]`, it cannot open any script in that folder or in a folder inside it, so setup never starts
+and only *The specified wildcard character pattern is not valid* is shown. Other names, such as `[2026]`, work. The
+solution is to rename the folder without the brackets, for example `QA-2026` or `(QA-2026)`, or to move Test Buddy to
+another folder. Do this before the first setup: a `.venv` remembers where it was made, so if you rename or move the folder
+later, delete `.venv` and run setup again (your data in `web/data` stays).
 
 **Upgrading from Python 3.9 or 3.10** (no longer supported): install Python 3.12, delete the `.venv` folder (it keeps
 the Python it was made with) and run the setup again. Your plans, runs and accounts are in `web/data`, not in `.venv`.
