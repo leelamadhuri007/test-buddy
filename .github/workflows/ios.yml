@@ -8,6 +8,7 @@ on:
     paths:
       - "engine/testbuddy/**"
       - "engine/examples/ios-*.json"
+      - "engine/tests/ios_ready.py"
       - "requirements/**"
       - ".github/workflows/ios.yml"
   push:
@@ -15,6 +16,7 @@ on:
     paths:
       - "engine/testbuddy/**"
       - "engine/examples/ios-*.json"
+      - "engine/tests/ios_ready.py"
       - "requirements/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
@@ -24,7 +26,10 @@ permissions:
 
 env:
   DEMO_APP_VERSION: "2.3.0"            # github.com/saucelabs/my-demo-app-ios/releases
-  TB_IOS_START_TIMEOUT: "1500"         # the first start builds WebDriverAgent: over 10 minutes on GitHub's Intel Mac
+  # Pinned, so that a new version comes in when we choose it: change them here, in a pull request of its own.
+  APPIUM_VERSION: "4.1.0"
+  XCUITEST_DRIVER_VERSION: "13.10.0"
+  TB_IOS_START_TIMEOUT: "600"          # seconds to open the app; WebDriverAgent is already built by then
 
 # The actions are pinned to the exact commit of an official release (the comment names it): a tag can be moved to other
 # code, a commit cannot. To update one, take the commit of the new release from the action's own repository on GitHub.
@@ -32,6 +37,8 @@ jobs:
   iphone-simulator:
     # Intel Mac: GitHub's Apple-chip Macs often had no free machine (the job was cancelled unstarted)
     runs-on: macos-26-intel
+    # Every step has its own limit, above the slowest run seen, so that a stuck Mac stops at a step with a name. Together
+    # they are longer than the job may take: on a Mac that is slow everywhere, this limit ends the job.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -43,15 +50,17 @@ jobs:
           node-version: "22"
 
       - name: Install Test Buddy, Appium and its iPhone driver
+        timeout-minutes: 12
         run: |
           # the same hashed lockfile as the Linux tests job, so this Mac also checks it installs on macOS
           python requirements/install.py ci
-          npm install -g appium
-          appium driver install xcuitest
+          npm install -g "appium@$APPIUM_VERSION"
+          appium driver install "xcuitest@$XCUITEST_DRIVER_VERSION"
           appium --version
           xcodebuild -version
 
       - name: Download the demo app (simulator build)
+        timeout-minutes: 5
         run: |
           mkdir -p "$RUNNER_TEMP/demo-app"
           curl -fsSL -o "$RUNNER_TEMP/demo-app.zip" \
@@ -63,7 +72,8 @@ jobs:
           BIN="$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
           echo "This Mac: $(uname -m). The app is built for: $(lipo -archs "$BIN")"
 
-      - name: Start an iPhone simulator
+      - name: Choose an iPhone simulator
+        timeout-minutes: 5
         run: |
           read -r UDID NAME VERSION < <(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -75,27 +85,60 @@ jobs:
                       version = runtime.rsplit("iOS-", 1)[-1].replace("-", ".")
                       print(phones[0]["udid"], phones[0]["name"].replace(" ", "_"), version)
                       break
+          else:
+              sys.exit("The Mac lists no iPhone simulator")
           ')
           echo "Simulator: ${NAME//_/ } (iOS $VERSION) $UDID"
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
           { echo "TB_UDID=$UDID"; echo "TB_IOS_DEVICE=${NAME//_/ }"; echo "TB_IOS_VERSION=$VERSION"; } >> "$GITHUB_ENV"
 
-      - name: Start Appium
+      - name: Build WebDriverAgent, Appium's helper app
+        # 10 to 26 minutes on GitHub's Intel Mac. Before the simulator starts, so that they do not slow each other down
+        timeout-minutes: 30
+        run: appium driver run xcuitest build-wda --name "$TB_IOS_DEVICE" --sdk "$TB_IOS_VERSION"
+
+      - name: Start the iPhone simulator
+        timeout-minutes: 18
         run: |
-          # --keep-alive-timeout: Appium hangs up a request after 600 s by default, shorter than the first start
+          xcrun simctl boot "$TB_UDID"
+          xcrun simctl bootstatus "$TB_UDID" -b
+
+      - name: Start Appium
+        timeout-minutes: 8
+        run: |
+          # --keep-alive-timeout: Appium hangs up a request after 600 s by default, sooner than Test Buddy does
+          # isHeadless: without it, Appium restarts a simulator that has no window (2 to 4 minutes)
+          # usePrebuiltWDA: use the WebDriverAgent built above
           nohup appium --address 127.0.0.1 --port 4723 --log "$RUNNER_TEMP/appium.log" --log-level info \
-            --keep-alive-timeout 1800 > /dev/null 2>&1 &
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:4723/status && break; sleep 2; done
+            --keep-alive-timeout 1800 \
+            --default-capabilities '{"appium:isHeadless": true, "appium:usePrebuiltWDA": true}' \
+            > "$RUNNER_TEMP/appium-start.log" 2>&1 &
+          # it has needed almost 4 minutes on a slow Mac
+          until curl -sf --max-time 10 http://127.0.0.1:4723/status; do
+            if (( SECONDS > 360 )); then
+              echo "Appium did not answer within 6 minutes. What it said:"
+              cat "$RUNNER_TEMP/appium-start.log"
+              exit 1
+            fi
+            sleep 2
+          done
 
       - name: Check the setup
+        timeout-minutes: 5
         working-directory: engine
-        # a report for people reading the log: a problem shows as a failed step (not hidden), and the plan run
-        # below fails by itself if the setup cannot run the plans
+        # a report for people reading the log: a problem shows as a failed step (not hidden), and the next step
+        # fails by itself if the setup cannot run the plans
         continue-on-error: true
         run: python -m testbuddy doctor
 
+      - name: Check that the iPhone is ready
+        # opens Apple's Settings app through Appium. Only this may try again (3 times, each error is shown)
+        timeout-minutes: 20
+        working-directory: engine
+        run: python tests/ios_ready.py http://127.0.0.1:4723 "$TB_UDID"
+
       - name: Run the iPhone plans
+        # each plan once: a plan that fails is a failure
+        timeout-minutes: 25
         working-directory: engine
         run: |
           # navigation first: it expects the empty cart of a fresh install
@@ -106,6 +149,7 @@ jobs:
 
       - name: Keep the results
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: iphone-simulator-results
@@ -114,4 +158,5 @@ jobs:
             engine/ios-results.xml
             engine/ios-summary.md
             ${{ runner.temp }}/appium.log
+            ${{ runner.temp }}/appium-start.log
           retention-days: 14

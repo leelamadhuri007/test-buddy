@@ -28,8 +28,18 @@ names to the required status checks, in the settings page or in the command belo
 Why `iphone-simulator` is not required:
 - It only runs when certain files change. A required check that does not run leaves every other pull request
   waiting for it forever ("Expected — Waiting for status to be reported").
-- It depends on a macOS simulator booting in time; it has failed on `main` for that reason alone ("did not finish
-  booting within 120000ms"). Look at it on pull requests that change the engine, and re-run it when it fails.
+- It depends on GitHub having a free Mac that is fast enough. From 11 to 14 December 2026, 11 of 42 runs did not pass,
+  and none of them pointed to a fault in the tested app.
+
+When `iphone-simulator` fails, look at which step failed before re-running anything:
+
+| Step | What it means |
+|---|---|
+| No step ran, or "Install" / "Download" | GitHub had no free Mac, or a download failed |
+| "Build WebDriverAgent", "Start the iPhone simulator" or "Start Appium" | The Mac was too slow, or Apple's or Appium's tools failed |
+| "Check that the iPhone is ready" | Appium could not use the simulator. It tried up to three times and shows each error; no plan was run |
+| "Run the iPhone plans" | Most likely a real problem: the iPhone worked just before. Each plan runs once and is never repeated |
+| "Check the setup" | Only a report; it does not fail the check |
 
 Why the Windows checks are not required:
 - They are new, and they also only run when certain files change (see above).
