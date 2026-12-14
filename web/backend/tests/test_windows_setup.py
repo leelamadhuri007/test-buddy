@@ -2,10 +2,11 @@ r"""web/setup.ps1, the Windows setup, and what it does when something is missing
 
     ..\..\.venv\Scripts\python -m unittest discover -s tests -p "test_windows_setup.py" -v
 
-Nothing is installed or downloaded and this repository's own .venv and node_modules are never touched: each test copies
-the script into a new temporary folder and runs it there, the documented way, with only fake programs on the PATH.
-python, node and npm are all one small fake, compiled here, that writes down how it was called and gives the answer the
-test chose. Those tests need Windows; the checks of the script's text and of the guide run everywhere.
+Nothing is downloaded and this repository's own .venv and node_modules are never touched: each test copies the script into
+a new temporary folder and runs it there, the documented way, with only fake programs on the PATH. python, node and npm
+are all one small fake, compiled here, that writes down how it was called and gives the answer the test chose. One test
+also makes a real, temporary .venv, to ask a real pip. Those tests need Windows; the checks of the script's text, of the
+guide and of the GitHub workflow that runs the real setup (.github/workflows/windows.yml) run everywhere.
 """
 import json
 import os
@@ -83,6 +84,106 @@ class SetupTextTests(unittest.TestCase):
 
     def test_the_script_is_plain_ascii(self):
         self.assertTrue(self.text.isascii(), "Windows PowerShell 5.1 misreads other characters in a file without a BOM")
+
+
+class WorkflowTests(unittest.TestCase):
+    """.github/workflows/windows.yml, the real setup on GitHub: it cannot pass by accident, and stays apart from the
+    checks that main requires."""
+    CHECKS = ("windows-python-312", "windows-python-311", "windows-browsers")
+
+    def setUp(self):
+        folder = ROOT / ".github" / "workflows"
+        self.text = (folder / "windows.yml").read_text(encoding="utf-8")
+        self.linux = (folder / "test-buddy.yml").read_text(encoding="utf-8")
+
+    def test_only_the_pinned_actions_of_the_other_workflow(self):
+        used = re.findall(r"uses: (.*)", self.text)
+        self.assertEqual(len(used), self.text.count("uses:"))
+        for action in used:
+            self.assertRegex(action, r"^actions/[a-z-]+@[0-9a-f]{40}  # v\d+\.\d+\.\d+$")
+            self.assertIn(f"uses: {action}\n", self.linux)
+
+    def test_the_machine_and_both_pythons(self):
+        self.assertEqual(re.findall(r"runs-on: (\S+)", self.text), ["windows-2025"] * 2)
+        self.assertEqual(re.findall(r"check: (\S+), python: \"(\S+)\"", self.text),
+                         [("windows-python-312", "3.12"), ("windows-python-311", "3.11")])
+        self.assertEqual(self.text.count("permissions:"), 1)
+        self.assertIn("\npermissions:\n  contents: read\n\n", self.text)
+
+    def test_the_real_setup_runs_with_the_command_of_the_guide(self):
+        command = "powershell -ExecutionPolicy Bypass -File web\\setup.ps1"
+        self.assertIn(f"\n{command}\n", (ROOT / "web" / "README.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.text.count(f"        shell: cmd\n        run: {command}\n"), 2)
+        check = r"run: .venv\Scripts\python web\backend\tests\check_windows_setup.py --python ${{ matrix.python }}"
+        self.assertEqual(self.text.count(check), 2)
+
+    def test_no_problem_is_hidden_or_tried_again(self):
+        for words in ("continue-on-error", "|| true", "SilentlyContinue", "|| exit 0", "retry"):
+            self.assertNotIn(words, self.text)
+        self.assertEqual(re.findall(r"if: (.*)", self.text), ["matrix.again"] * 2)          # only the second setup
+
+    def test_the_engine_tests_it_runs(self):
+        """The whole engine suite is not part of it (and so neither is the flaky test_selenium_export_passes)."""
+        self.assertEqual(re.findall(r"offline_guard\.py ?(.*)", self.text), ["test_security.py", ""])
+        self.assertEqual(re.findall(r"no_skips\.py (.*)", self.text),
+                         ["12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests"])
+        self.assertNotIn("unittest", self.text)                  # it calls skipped tests a success
+
+    def test_the_browser_tests_get_the_chromium_they_need(self):
+        """They are skipped without Playwright's Chromium, also the ones in Edge and Firefox."""
+        job = self.text.partition("\n  windows-browsers:\n")[2]
+        self.assertEqual(re.findall(r"run: (python .*)", job), [
+            "python requirements/install.py web --quiet",
+            "python -m playwright install chromium",
+            r"python tests\no_skips.py 12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests"])
+
+    def test_its_checks_have_their_own_names_and_are_documented_as_optional(self):
+        guide = (ROOT / "docs" / "branch-protection.md").read_text(encoding="utf-8")
+        for check in self.CHECKS:
+            self.assertRegex(self.text, rf"(check: {check},|(?m:^  {check}:$))")
+            self.assertNotIn(check, self.linux)
+            self.assertRegex(guide, rf"(?m)^\| `{check}` \| Windows \(`windows\.yml`\) \| .* \| \*\*no\*\*: .* \|$")
+        command = guide.partition("## Setup with the GitHub CLI")[2]
+        self.assertTrue(command)
+        self.assertNotIn("windows-", command)
+
+
+class NoSkipsTests(unittest.TestCase):
+    """engine/tests/no_skips.py: skipped or missing browser tests fail the check instead of passing it."""
+
+    def run_it(self, count, body, *names):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tests").mkdir()
+            (Path(tmp) / "tests" / "test_x.py").write_text("import unittest\n" + body, encoding="utf-8")
+            r = subprocess.run([sys.executable, ROOT / "engine" / "tests" / "no_skips.py", str(count), "test_x.py",
+                                *(names or ("Edge", "Firefox"))], cwd=tmp, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stderr
+
+    EDGE = "class Edge(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
+    FIREFOX = "class Firefox(Edge): pass\n"
+
+    def test_all_ran(self):
+        self.assertEqual(self.run_it(4, self.EDGE + self.FIREFOX)[0], 0)
+        self.assertEqual(self.run_it(2, self.EDGE + self.FIREFOX, "Edge")[0], 0)
+
+    def test_skipped_tests_fail(self):
+        everything = "@unittest.skip('no Chromium')\n" + self.EDGE + self.FIREFOX            # as it was on GitHub
+        one_browser = self.EDGE + "@unittest.skip('no Firefox')\n" + self.FIREFOX
+        while_starting = self.EDGE + "class Firefox(Edge):\n    @classmethod\n    def setUpClass(cls):\n" \
+                                     "        raise unittest.SkipTest('no Firefox')\n"
+        one_test = self.EDGE + "class Firefox(Edge):\n    def test_b(self): self.skipTest('no Firefox')\n"
+        for body, why in ((everything, "no Chromium"), (one_browser, "no Firefox"), (while_starting, "no Firefox"),
+                          (one_test, "no Firefox")):
+            with self.subTest(body):
+                code, printed = self.run_it(4, body)
+                self.assertEqual(code, 1, printed)
+                self.assertRegex(printed, f"NO SKIPS: skipped: .*{why}")
+
+    def test_missing_and_failing_tests_fail(self):
+        code, printed = self.run_it(4, self.EDGE)                                            # a class was renamed
+        self.assertEqual((code, "NO SKIPS: 2 tests ran, not 4" in printed), (1, True), printed)
+        self.assertEqual(self.run_it(2, self.EDGE.replace("test_b(self): pass", "test_b(self): self.fail()"))[0], 1)
+        self.assertEqual(self.run_it(4, "import nothing_like_this\n" + self.EDGE + self.FIREFOX)[0], 1)
 
 
 PIP_CHECK = "-m pip install --dry-run --no-index --disable-pip-version-check pip"

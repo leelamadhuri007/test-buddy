@@ -5,7 +5,7 @@ once, by hand in the GitHub page or with the GitHub CLI below.
 
 ## What to require
 
-The checks come from the two workflows in `.github/workflows/`. Their exact names, as GitHub reports them:
+The checks come from the three workflows in `.github/workflows/`. Their exact names, as GitHub reports them:
 
 | Check | Workflow | Runs on | Require it? |
 |---|---|---|---|
@@ -15,6 +15,9 @@ The checks come from the two workflows in `.github/workflows/`. Their exact name
 | `tests-python-311` | Test Buddy (`test-buddy.yml`) | every pull request | **optional**: the same steps as `tests`, on Python 3.11 |
 | `demo-plans-python-311` | Test Buddy (`test-buddy.yml`) | every pull request | **optional**: the same steps as `demo-plans`, on Python 3.11 |
 | `iphone-simulator` | iPhone simulator (`ios.yml`) | only pull requests that change the engine, the iPhone example plans or `ios.yml` | **no** |
+| `windows-python-312` | Windows (`windows.yml`) | only pull requests that change `web/`, `engine/`, `requirements/` or `windows.yml` | **no**: the real `web\setup.ps1` on a clean Windows machine, then the security and web tests |
+| `windows-python-311` | Windows (`windows.yml`) | the same | **no**: the same on Python 3.11, without the second setup |
+| `windows-browsers` | Windows (`windows.yml`) | the same | **no**: website tests in Edge and Firefox |
 
 The Python 3.11 checks: `tests`, `dependency-audit` and `demo-plans` run on Python 3.12 (recommended). Python 3.11 is the
 oldest supported version and has its own two checks. While they are not required, GitHub allows a merge even if one of
@@ -26,6 +29,12 @@ Why `iphone-simulator` is not required:
   waiting for it forever ("Expected — Waiting for status to be reported").
 - It depends on a macOS simulator booting in time; it has failed on `main` for that reason alone ("did not finish
   booting within 120000ms"). Look at it on pull requests that change the engine, and re-run it when it fails.
+
+Why the Windows checks are not required:
+- They are new, and they also only run when certain files change (see above).
+- They download from PyPI, npm and Playwright, so one of those being away can fail them. Look at which step failed before
+  re-running anything. After about ten clean runs, decide whether to require `windows-python-312`; first remove `paths`
+  from `windows.yml`, so that it runs on every pull request.
 
 Recommended rules for `main`:
 
