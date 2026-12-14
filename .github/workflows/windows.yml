@@ -1,9 +1,9 @@
 # Test Buddy on Windows: the real setup (web\setup.ps1) on a clean machine, then what only Windows can show. Linux
-# already runs the vulnerability audits, the Java checks, the Selenium Grid and the demo plans (test-buddy.yml).
+# already runs the vulnerability audits, the Selenium Grid and the demo plans (test-buddy.yml).
 #
-# Not required for merging (docs/branch-protection.md): it downloads from PyPI, npm and Playwright, so look at why it
-# failed before running it again. It only runs when these files change; before a check here is made required, remove
-# "paths", or every other pull request waits for it forever.
+# Not required for merging (docs/branch-protection.md): it downloads from PyPI, npm, Playwright and Maven Central, so look
+# at why it failed before running it again. It only runs when these files change; before a check here is made required,
+# remove "paths", or every other pull request waits for it forever.
 name: Windows
 
 on:
@@ -111,3 +111,49 @@ jobs:
           SE_EDGEDRIVER: C:\SeleniumWebDrivers\EdgeDriver\msedgedriver.exe
           SE_GECKODRIVER: C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe
         run: python tests\no_skips.py 12 test_web.py SeleniumEdgeRunTests SeleniumFirefoxRunTests
+
+  windows-engine:
+    # The whole engine suite. Apart from the setup checks too, and on one Python only: Linux runs it on both.
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install every extra from the hashed lockfile
+        run: python requirements/install.py ci --quiet
+      - name: Install Playwright's browsers
+        run: python -m playwright install chromium firefox webkit
+      - name: The browsers, their drivers, Java and Maven are on this machine
+        run: |
+          foreach ($program in "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+                               "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+                               "$env:ProgramFiles\Mozilla Firefox\firefox.exe",
+                               "C:\SeleniumWebDrivers\ChromeDriver\chromedriver.exe",
+                               "C:\SeleniumWebDrivers\EdgeDriver\msedgedriver.exe",
+                               "C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe",
+                               (Get-Command java).Source, (Get-Command javac).Source, (Get-Command mvn).Source) {
+              "$((Get-Item -LiteralPath $program).VersionInfo.ProductVersion)  $program"
+          }
+      - name: Keep Maven's downloads between runs (requirements/README.md)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-engine-${{ runner.os }}-${{ hashFiles('engine/tests/cucumber-check/pom.xml') }}
+          restore-keys: maven-engine-${{ runner.os }}-
+      - name: Check the kept Maven files (a damaged one is deleted and downloaded again)
+        run: python requirements/download.py maven-cache ~/.m2/repository
+      - name: Get the Cucumber jars (in bash, with the commands of test-buddy.yml)
+        working-directory: engine/tests/cucumber-check
+        shell: bash
+        run: |
+          python ../../../requirements/download.py maven -q -B dependency:build-classpath -Dmdep.outputFile=cp.txt
+          echo "TB_CUCUMBER_CLASSPATH=$(cat cp.txt)" >> "$GITHUB_ENV"
+      - name: Engine tests (an unexpected skip fails, and so do fewer than 499 tests)
+        working-directory: engine
+        env:                                   # these drivers, so that Selenium looks for none and downloads none
+          SE_CHROMEDRIVER: C:\SeleniumWebDrivers\ChromeDriver\chromedriver.exe
+          SE_EDGEDRIVER: C:\SeleniumWebDrivers\EdgeDriver\msedgedriver.exe
+          SE_GECKODRIVER: C:\SeleniumWebDrivers\GeckoDriver\geckodriver.exe
+        run: python tests\full_suite.py 499

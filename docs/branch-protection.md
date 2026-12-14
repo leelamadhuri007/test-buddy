@@ -18,6 +18,7 @@ The checks come from the three workflows in `.github/workflows/`. Their exact na
 | `windows-python-312` | Windows (`windows.yml`) | only pull requests that change `web/`, `engine/`, `requirements/` or `windows.yml` | **no**: the real `web\setup.ps1` on a clean Windows machine, then the security and web tests |
 | `windows-python-311` | Windows (`windows.yml`) | the same | **no**: the same on Python 3.11, without the second setup |
 | `windows-browsers` | Windows (`windows.yml`) | the same | **no**: website tests in Edge and Firefox |
+| `windows-engine` | Windows (`windows.yml`) | the same | **no**: all engine tests, except `test_selenium_export_passes` and the nine that need a Selenium Grid or a phone |
 
 The Python 3.11 checks: `tests`, `dependency-audit` and `demo-plans` run on Python 3.12 (recommended). Python 3.11 is the
 oldest supported version and has its own two checks. While they are not required, GitHub allows a merge even if one of
@@ -32,9 +33,9 @@ Why `iphone-simulator` is not required:
 
 Why the Windows checks are not required:
 - They are new, and they also only run when certain files change (see above).
-- They download from PyPI, npm and Playwright, so one of those being away can fail them. Look at which step failed before
-  re-running anything. After about ten clean runs, decide whether to require `windows-python-312`; first remove `paths`
-  from `windows.yml`, so that it runs on every pull request.
+- They download from PyPI, npm, Playwright and (`windows-engine`) Maven Central, so one of those being away can fail them.
+  Look at which step failed before re-running anything. After about ten clean runs, decide whether to require
+  `windows-python-312`; first remove `paths` from `windows.yml`, so that it runs on every pull request.
 
 Recommended rules for `main`:
 

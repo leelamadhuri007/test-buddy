@@ -1,5 +1,6 @@
 """Website testing: plans, locators, and real runs in a headless browser against the local Buddy Shop demo.
 The browser tests are skipped when Playwright or its Chromium browser is not installed."""
+import ctypes
 import importlib.util
 import json
 import os
@@ -330,6 +331,58 @@ class SeleniumPasswordCheckOptionsTests(unittest.TestCase):
                 self.assertNotRegex(arg, r"^--(user-data-dir|profile-directory)")
 
 
+def windows_administrator() -> bool:
+    return sys.platform == "win32" and bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def chrome_temp_folder() -> Path:
+    """The one folder in which Chrome makes its temporary profiles: the user's own folder for temporary files, or
+    Windows' protected one for an administrator (as on GitHub's Windows machines)."""
+    if windows_administrator():
+        return Path(os.environ["SystemRoot"]) / "SystemTemp"
+    return Path(tempfile.gettempdir())
+
+
+def temporary_profile(test, folder) -> Path:
+    """Chrome's profile folder, after checking that it is a temporary one."""
+    profile, temp = Path(folder).resolve(), chrome_temp_folder().resolve()
+    test.assertIn(temp, profile.parents,                                       # not the user's own Chrome
+                  f"Chrome's profile is {profile}, which is not inside {temp} (administrator: {windows_administrator()})")
+    return profile
+
+
+class TemporaryProfileTests(unittest.TestCase):
+    """Which profile folders temporary_profile accepts. No browser is started and no profile is opened."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve()
+        self.user_temp, self.system_temp = home / "Local" / "Temp", home / "Windows" / "SystemTemp"
+        self.refused = [home / "Local" / "Google" / "Chrome" / "User Data",            # the user's own Chrome
+                        home / "Windows", home / "Windows" / "SystemTemp2" / "scoped_dir1"]
+        self.refused += [temp / ".." / "scoped_dir1" for temp in (self.user_temp, self.system_temp)]
+        for patch in (mock.patch.dict(os.environ, {"SystemRoot": str(home / "Windows")}),
+                      mock.patch.object(tempfile, "tempdir", str(self.user_temp))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def check(self, administrator, good, other):
+        with mock.patch(f"{__name__}.windows_administrator", return_value=administrator):
+            self.assertEqual(temporary_profile(self, good / "scoped_dir1"), good / "scoped_dir1")
+            for folder in (good, other, other / "scoped_dir1", *self.refused):
+                with self.subTest(folder), self.assertRaises(AssertionError) as e:
+                    temporary_profile(self, folder)
+                self.assertIn(f"Chrome's profile is {folder.resolve()}, which is not inside {good} "
+                              f"(administrator: {administrator})", str(e.exception))
+
+    def test_only_the_users_temporary_folder(self):
+        self.check(False, self.user_temp, self.system_temp)
+
+    def test_only_the_system_one_for_an_administrator(self):
+        self.check(True, self.system_temp, self.user_temp)
+
+
 @unittest.skipUnless("Chrome" in SELENIUM_BROWSERS, "Selenium with Chrome is not available")
 class SeleniumPasswordCheckTests(unittest.TestCase):
     """The same in a real Chrome. Every connection that is not to this computer is refused, so Google is never reached."""
@@ -362,8 +415,7 @@ class SeleniumPasswordCheckTests(unittest.TestCase):
         self.addCleanup(self.d.stop)
 
     def test_set_in_a_temporary_profile(self):
-        profile = Path(self.d._d.capabilities["chrome"]["userDataDir"]).resolve()
-        self.assertIn(Path(tempfile.gettempdir()).resolve(), profile.parents)      # not the user's own Chrome
+        profile = temporary_profile(self, self.d._d.capabilities["chrome"]["userDataDir"])
         prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
         self.assertIs(prefs["profile"]["password_manager_leak_detection"], False)
 
