@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import re
 import socket
 import sys
@@ -22,6 +23,8 @@ import ios_ready  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 UDID = "6BB964B5-D0D5-4AEB-AFAE-2F834031F90B"
 SETTINGS = {"start": "main", "bundle_id": "com.apple.Preferences", "screens": {"main": {"elements": []}}}
+DEMO_ID = "com.saucelabs.mydemo.app.ios"
+DEMO = dict(SETTINGS, bundle_id=DEMO_ID)
 LOOKUP_ERROR = f"Unknown device or simulator UDID: '{UDID}'"
 
 # Answers like "xcrun simctl list devices -j": the n-th call gives the n-th line of answers.txt (then the last one again)
@@ -68,11 +71,23 @@ class ReadyTests(unittest.TestCase):
     def mac_says(self, *answers):
         (self.folder / "answers.txt").write_text("\n".join(json.dumps(a) for a in answers), encoding="utf-8")
 
-    def ready(self, url):
+    def ready(self, url, *app):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = ios_ready.main([url, UDID])
+            code = ios_ready.main([url, UDID, *app])
         return code, out.getvalue()
+
+    def demo_app(self, info=None) -> str:
+        """A simulator build like the demo app's: a .app folder whose binary Info.plist names the app."""
+        app = self.folder / "My Demo App.app"
+        app.mkdir()
+        if info is not False:
+            (app / "Info.plist").write_bytes(plistlib.dumps(
+                {"CFBundleIdentifier": DEMO_ID} if info is None else info, fmt=plistlib.FMT_BINARY))
+        return str(app)
+
+    def mac_calls(self):
+        return (self.folder / "calls.txt").read_text().splitlines()
 
     @staticmethod
     def sessions(phone):
@@ -198,8 +213,86 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("first line%0Asecond line 100%25", out)
 
+    def test_the_demo_app_is_installed_and_opened(self):
+        """CI gives the demo app: its slow first launch then happens here, where it may be tried again."""
+        app = self.demo_app()
+        with FakeXCUITestServer(DEMO) as (url, phone):
+            code, out = self.ready(url, app)
+        self.assertEqual(code, 0, out)
+        self.assertIn("READY after 1 of 3 tries", out)
+        self.assertEqual(self.mac_calls(), ["list devices -j", f"install {UDID} {app}"])
+        self.assertIn("The Mac installed the app", out)
+        self.assertEqual(phone.session_caps["appium:bundleId"], DEMO_ID)   # read from the app, not Settings
+        self.assertEqual(phone.session_caps["appium:udid"], UDID)
+        self.assertNotIn("appium:app", phone.session_caps)
+        query = [body for method, path, body in phone.calls if path.endswith("/execute/sync")]
+        self.assertEqual([q["args"] for q in query], [[{"bundleId": DEMO_ID}]])
+        self.assertIn(f"Appium opened the app {DEMO_ID} and closed the session", out)
+        self.assertEqual(self.sessions(phone), [("POST", "/session"), ("DELETE", "/session/ios-1")])
+
+    def test_a_failed_install_is_tried_again(self):
+        app = self.demo_app()
+        self.mac_says(simulators("Booted"), {"code": 1, "err": "Failed to install the app"}, simulators("Booted"))
+        with FakeXCUITestServer(DEMO) as (url, phone):
+            code, out = self.ready(url, app)
+        self.assertEqual(code, 0, out)
+        self.assertIn("READY after 2 of 3 tries", out)
+        self.assertIn("simctl could not install the app, exit code 1: Failed to install the app", out)
+        self.assertEqual(out.count("::warning"), 1)
+        self.assertEqual(self.sessions(phone), [("POST", "/session"), ("DELETE", "/session/ios-1")])  # only after it
+
+    def test_an_install_without_an_answer_is_shown(self):
+        app = self.demo_app()
+        self.mac_says(simulators("Booted"), dict(simulators("Booted"), sleep=30))
+        with mock.patch.object(ios_ready, "INSTALL_LIMIT", 0.5), FakeXCUITestServer(DEMO) as (url, phone):
+            code, out = self.ready(url, app)
+        self.assertEqual(code, 1)
+        self.assertIn("did not install the app within 0.5 seconds", out)
+        self.assertEqual(phone.calls, [])
+
+    def test_a_demo_app_that_did_not_open_is_not_ready(self):
+        app = self.demo_app()
+        with FakeXCUITestServer(DEMO) as (url, phone):
+            phone.running = False
+            code, out = self.ready(url, app)
+        self.assertEqual(code, 1)
+        self.assertIn(f"the app {DEMO_ID} is not open", out)
+        self.assertEqual(self.mac_calls().count(f"install {UDID} {app}"), 3)
+
+    def test_an_app_that_cannot_be_used_stops_at_once(self):
+        """Trying again cannot fix a wrong path or an app without an id: one clear error, nothing tried."""
+        for info, says in ((False, "there is no app at"), ({"CFBundleName": "My Demo App"}, "names no app id")):
+            with self.subTest(says=says):
+                folder = tempfile.TemporaryDirectory()
+                self.addCleanup(folder.cleanup)
+                self.folder = Path(folder.name)
+                (self.folder / "simctl.py").write_text(FAKE_SIMCTL, encoding="utf-8")
+                self.mac_says(simulators("Booted"))
+                app = self.demo_app(info)
+                with mock.patch.object(ios_ready, "SIMCTL", [sys.executable, str(self.folder / "simctl.py")]), \
+                        FakeXCUITestServer(DEMO) as (url, phone):
+                    code, out = self.ready(url, app)
+                self.assertEqual(code, 1)
+                self.assertIn(says, out)
+                self.assertEqual(out.count("::error"), 1)
+                self.assertIn("The simulator was not tried", out)
+                self.assertNotIn("Try 1", out)
+                self.assertEqual(phone.calls, [])
+                self.assertFalse((self.folder / "calls.txt").exists())
+                self.assertEqual(self.waits, [])
+
+    def test_an_unreadable_info_plist_stops_at_once(self):
+        app = self.demo_app(False)
+        (Path(app) / "Info.plist").write_bytes(b"not a plist")
+        with FakeXCUITestServer(DEMO) as (url, phone):
+            code, out = self.ready(url, app)
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read", out)
+        self.assertEqual(phone.calls, [])
+
     def test_wrong_use_is_an_error(self):
-        for args in ([], ["http://127.0.0.1:4723"], ["http://127.0.0.1:4723", ""]):
+        for args in ([], ["http://127.0.0.1:4723"], ["http://127.0.0.1:4723", ""], ["http://127.0.0.1:4723", UDID, ""],
+                     ["http://127.0.0.1:4723", UDID, "My Demo App.app", "more"]):
             with self.assertRaises(SystemExit) as e:
                 ios_ready.main(args)
             self.assertNotIn(e.exception.code, (0, None))
@@ -263,8 +356,15 @@ class WorkflowTests(unittest.TestCase):
                                                     r" +if \(\( SECONDS > 360 \)\); then\n(?: +.*\n)*? +exit 1\n")
 
     def test_the_readiness_check_comes_before_the_plans(self):
-        self.assertIn('run: python tests/ios_ready.py http://127.0.0.1:4723 "$TB_UDID"\n', self.step("is ready"))
+        self.assertIn('run: python tests/ios_ready.py http://127.0.0.1:4723 "$TB_UDID" "$TB_APP"\n', self.step("is ready"))
         self.assertEqual(self.code.count("ios_ready.py http"), 1)
+
+    def test_the_readiness_check_opens_the_app_the_plans_test(self):
+        """The demo app's slow first launch happens in the check (3 tries), not in a plan (1 run)."""
+        ready, plans = self.step("is ready"), self.step("Run the iPhone plans")
+        self.assertIn('"$TB_APP"', ready)
+        self.assertIn('--app "$TB_APP"', plans)
+        self.assertNotIn("Settings", ready)
 
     def test_each_plan_runs_exactly_once(self):
         plans = self.step("Run the iPhone plans")
@@ -288,8 +388,8 @@ class WorkflowTests(unittest.TestCase):
         for name, text in self.steps.items():
             if not name.startswith("uses: "):
                 self.assertLess(self.limit(text), 60, name)
-        slowest = (ios_ready.LAST_TRY_STARTS_BEFORE + ios_ready.LOOKUP_LIMIT + ios_ready.SESSION_LIMIT
-                   + 2 * ios_ready.CALL_LIMIT)
+        slowest = (ios_ready.LAST_TRY_STARTS_BEFORE + ios_ready.LOOKUP_LIMIT + ios_ready.INSTALL_LIMIT
+                   + ios_ready.SESSION_LIMIT + 2 * ios_ready.CALL_LIMIT)
         self.assertLess(slowest, 60 * self.limit(self.step("is ready")))       # it ends by itself, and says why
         self.assertLess(ios_ready.WDA_LIMIT + ios_ready.LOOKUP_LIMIT, ios_ready.SESSION_LIMIT)
 

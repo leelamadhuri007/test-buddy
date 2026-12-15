@@ -131,10 +131,11 @@ jobs:
         run: python -m testbuddy doctor
 
       - name: Check that the iPhone is ready
-        # opens Apple's Settings app through Appium. Only this may try again (3 times, each error is shown)
+        # installs the demo app and opens it once through Appium, so that its slow first launch (it went over the 30 s
+        # Apple's XCUITest allows) happens here and not in a plan. Only this may try again (3 times, each error is shown)
         timeout-minutes: 20
         working-directory: engine
-        run: python tests/ios_ready.py http://127.0.0.1:4723 "$TB_UDID"
+        run: python tests/ios_ready.py http://127.0.0.1:4723 "$TB_UDID" "$TB_APP"
 
       - name: Run the iPhone plans
         # each plan once: a plan that fails is a failure

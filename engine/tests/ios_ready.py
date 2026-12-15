@@ -1,26 +1,31 @@
-"""Is the iPhone simulator ready for tests? Opens Apple's Settings app through Appium and closes it again.
-CI runs this before the iPhone plans (.github/workflows/ios.yml).
+"""Is the iPhone simulator ready for tests? Opens an app through Appium and closes it again.
+CI runs this before the iPhone plans (.github/workflows/ios.yml), with the app the plans test: the first launch of a
+newly installed app can be slower than the 30 seconds Apple's XCUITest allows, and here it may be tried again.
+Without an app, it opens Apple's Settings app.
 
 It may try three times, and shows every error. The plans themselves run once: a problem of the Mac shows here, so a plan
 that fails afterwards is worth looking at.
 
 From engine/:
-    python tests/ios_ready.py <Appium's address> <the simulator's UDID>
+    python tests/ios_ready.py <Appium's address> <the simulator's UDID> [<the app (.app folder) to install and open>]
 """
 import json
+import plistlib
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 SIMCTL = ["xcrun", "simctl"]
-APP = "com.apple.Preferences"           # Settings: on every iPhone, and not the app the plans test
+SETTINGS = "com.apple.Preferences"      # Settings: on every iPhone, opened when no app is given
 IN_FRONT = 4                            # XCUITest's number for an app that is open and in front
 
 TRIES = 3
 PAUSE = 15                              # all times are in seconds
 LOOKUP_LIMIT = 60                       # the Mac lists its simulators
+INSTALL_LIMIT = 90                      # the Mac installs the app (17 s on GitHub's Intel Mac)
 WDA_LIMIT = 240                         # Appium starts WebDriverAgent, its helper app, which is already built
 SESSION_LIMIT = 420                     # Appium's answer. Longer than WDA_LIMIT, so that Appium gives up first
 CALL_LIMIT = 60                         # any other answer of Appium
@@ -35,6 +40,41 @@ class NotReady(Exception):
 
 class Busy(NotReady):
     """Appium may still be working on a session: a second one on the same iPhone would get in its way."""
+
+
+class WrongApp(Exception):
+    """The app given cannot be used: trying again does not help."""
+
+
+def app_id(app: str) -> str:
+    """The app's own bundle id, from its Info.plist (simulator builds keep it in the .app folder itself)."""
+    info = Path(app) / "Info.plist"
+    try:
+        with info.open("rb") as f:
+            bundle = plistlib.load(f).get("CFBundleIdentifier")
+    except FileNotFoundError:
+        raise WrongApp(f"there is no app at {app} (no {info})") from None
+    except (OSError, plistlib.InvalidFileException, ValueError, AttributeError) as e:
+        raise WrongApp(f"cannot read {info}: {e}") from None
+    if not isinstance(bundle, str) or not bundle:
+        raise WrongApp(f"{info} names no app id (CFBundleIdentifier)")
+    return bundle
+
+
+def install(udid: str, app: str) -> None:
+    """Installing an app that is already there replaces it, so every try may do it."""
+    start = time.monotonic()
+    try:
+        answer = subprocess.run([*SIMCTL, "install", udid, app], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=INSTALL_LIMIT)
+    except subprocess.TimeoutExpired:
+        raise NotReady(f"simctl did not install the app within {INSTALL_LIMIT} seconds") from None
+    except OSError as e:
+        raise NotReady(f"simctl (to install the app) cannot be started: {e}") from None
+    if answer.returncode:
+        raise NotReady(f"simctl could not install the app, exit code {answer.returncode}: "
+                       f"{answer.stderr.strip() or answer.stdout.strip()}")
+    print(f"The Mac installed the app ({time.monotonic() - start:.0f} s)", flush=True)
 
 
 def look_up(udid: str) -> None:
@@ -84,10 +124,10 @@ def ask(server: str, method: str, path: str, body: dict | None = None, limit: fl
         raise Busy(f"no usable answer from Appium to {method} {path} (waited up to {limit} seconds): {e!r}") from None
 
 
-def open_settings(server: str, udid: str) -> None:
+def open_app(server: str, udid: str, bundle: str, name: str) -> None:
     start = time.monotonic()
     session = ask(server, "POST", "/session", {"capabilities": {"alwaysMatch": {
-        "platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": udid, "appium:bundleId": APP,
+        "platformName": "iOS", "appium:automationName": "XCUITest", "appium:udid": udid, "appium:bundleId": bundle,
         "appium:wdaLaunchTimeout": WDA_LIMIT * 1000, "appium:wdaConnectionTimeout": WDA_LIMIT * 1000,
         "appium:wdaStartupRetries": 1}}}, limit=SESSION_LIMIT)
     try:
@@ -97,9 +137,9 @@ def open_settings(server: str, udid: str) -> None:
     problem = None
     try:
         state = ask(server, "POST", f"{path}/execute/sync",
-                    {"script": "mobile: queryAppState", "args": [{"bundleId": APP}]})
+                    {"script": "mobile: queryAppState", "args": [{"bundleId": bundle}]})
         if state != IN_FRONT:
-            problem = NotReady(f"the Settings app is not open (its state is {state}, not {IN_FRONT})")
+            problem = NotReady(f"the {name} is not open (its state is {state}, not {IN_FRONT})")
     except NotReady as e:
         problem = e
     try:
@@ -108,7 +148,7 @@ def open_settings(server: str, udid: str) -> None:
         raise Busy(f"{problem}; and " * bool(problem) + f"the session cannot be closed: {e}") from None
     if problem:
         raise problem
-    print(f"Appium opened the Settings app and closed the session ({time.monotonic() - start:.0f} s)", flush=True)
+    print(f"Appium opened the {name} and closed the session ({time.monotonic() - start:.0f} s)", flush=True)
 
 
 def note(kind: str, text: str) -> None:
@@ -118,15 +158,26 @@ def note(kind: str, text: str) -> None:
 
 
 def main(args: list[str]) -> int:
-    if len(args) != 2 or not all(args):
+    if len(args) not in (2, 3) or not all(args):
         sys.exit(__doc__)
-    server, udid = args
+    server, udid, app = (*args, "")[:3]
+    if app:
+        try:
+            bundle = app_id(app)
+        except WrongApp as e:
+            note("error", f"The simulator was not tried, so no plan was run: {e}")
+            return 1
+        name = f"app {bundle}"
+    else:
+        bundle, name = SETTINGS, "Settings app"
     start = time.monotonic()
     for number in range(1, TRIES + 1):
         print(f"Try {number} of {TRIES}", flush=True)
         try:
             look_up(udid)
-            open_settings(server, udid)
+            if app:
+                install(udid, app)
+            open_app(server, udid, bundle, name)
         except NotReady as e:
             problem, why_stop = str(e), ""
             note("warning", f"Try {number} of {TRIES}: {problem}")

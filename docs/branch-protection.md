@@ -37,8 +37,8 @@ When `iphone-simulator` fails, look at which step failed before re-running anyth
 |---|---|
 | No step ran, or "Install" / "Download" | GitHub had no free Mac, or a download failed |
 | "Build WebDriverAgent", "Start the iPhone simulator" or "Start Appium" | The Mac was too slow, or Apple's or Appium's tools failed |
-| "Check that the iPhone is ready" | Appium could not use the simulator. It tried up to three times and shows each error; no plan was run |
-| "Run the iPhone plans" | Most likely a real problem: the iPhone worked just before. Each plan runs once and is never repeated |
+| "Check that the iPhone is ready" | Appium could not install or open the demo app on the simulator. It tried up to three times and shows each error; no plan was run |
+| "Run the iPhone plans" | Most likely a real problem: the iPhone and the demo app worked just before. Each plan runs once and is never repeated. If the error says "Timed out attempting to launch app", the Mac was too slow to open the app within the 30 seconds Apple allows: look at `appium.log` in the run's `iphone-simulator-results` |
 | "Check the setup" | Only a report; it does not fail the check |
 
 Why the Windows checks are not required:
