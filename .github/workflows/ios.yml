@@ -143,8 +143,10 @@ jobs:
         working-directory: engine
         run: |
           # navigation first: it expects the empty cart of a fresh install
+          # --timeout 60: each plan restarts the app, and on a slow Mac its loading screen stayed up over 30 s. Only a
+          # step that has to wait uses it: a step whose screen is there goes on at once
           python -m testbuddy run examples/ios-demo-navigation.json examples/ios-demo-cart.json \
-            --app "$TB_APP" --udid "$TB_UDID" --timeout 30 --no-open \
+            --app "$TB_APP" --udid "$TB_UDID" --timeout 60 --no-open \
             --junit ios-results.xml --summary ios-summary.md
           cat ios-summary.md >> "$GITHUB_STEP_SUMMARY"
 

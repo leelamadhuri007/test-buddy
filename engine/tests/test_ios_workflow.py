@@ -374,6 +374,12 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.code.count(plan), 1)
         self.assertNotRegex(plans, r"\b(for|while|until|retry|retries|rerun)\b")
 
+    def test_the_plans_wait_long_enough_for_the_app_to_load(self):
+        """Each plan restarts the app; on a slow Mac its loading screen stayed up over 30 s (15 December 2026)."""
+        plans = self.step("Run the iPhone plans")
+        self.assertEqual(re.findall(r"--timeout (\d+)", self.code), ["60"])
+        self.assertIn("--timeout 60 --no-open", plans)
+
     def test_no_failure_is_hidden(self):
         allowed = self.step("Check the setup")
         self.assertIn("run: python -m testbuddy doctor", allowed)
