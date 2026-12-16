@@ -1,4 +1,5 @@
 """Tests for the screen reader, healing, bug detective, visual comparison and bug report (fake device)."""
+import json
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from testbuddy.bugreport import bug_report
 from testbuddy.diagnose import diagnose
 from testbuddy.drivers.fake import FakeDriver
 from testbuddy.heal import similarity, suggest
+from testbuddy.notify import load_run
 from testbuddy.plan import plan_from_dict
 from testbuddy.report import write_report
 from testbuddy.runner import ERROR, FAILED, run_plan
@@ -170,6 +172,64 @@ class DiagnoseTests(unittest.TestCase):
         html = write_report(r).read_text(encoding="utf-8")
         self.assertIn("What went wrong", html)
         self.assertTrue((Path(r.folder) / "bug-report.md").exists())
+
+
+class BugReportPlatformTests(unittest.TestCase):
+    """The bug report names the plan's platform, also when the device, browser or first request never started."""
+    PLANS = {
+        "android": {"app": {"package": PKG}, "steps": [{"action": "tap", "target": "id=loginBtn"}]},
+        "ios": {"app": {"bundle_id": PKG}, "steps": [{"action": "tap", "target": "id=loginBtn"}]},
+        "web": {"app": {"url": "https://shop.example.com"}, "steps": [{"action": "tap", "target": "id=loginBtn"}]},
+        "api": {"app": {"url": "https://api.example.com"}, "steps": [{"action": "request", "target": "GET /cart"}]},
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def never_started(self, platform):
+        p = plan_from_dict({"name": "Shop test", "platform": platform, **self.PLANS[platform]})
+        r = run_plan(p, FakeDriver(APP, fail_start=True), self.tmp.name, timeout=0)
+        self.assertEqual((r.status, r.device), (ERROR, {}))
+        return r
+
+    def test_an_app_that_never_opened_names_its_platform(self):
+        for platform, name in (("ios", "(iOS)"), ("android", "(Android)")):
+            with self.subTest(platform):
+                text = bug_report(self.never_started(platform))
+                self.assertIn(f"- Device: unknown {name}", text)
+                if platform == "ios":
+                    self.assertNotIn("Android", text)
+
+    def test_a_website_or_api_that_never_started_gets_its_own_section(self):
+        web = bug_report(self.never_started("web"))
+        self.assertIn("- Website: unknown", web)
+        self.assertNotIn("Android", web)
+        self.assertNotIn("- Device:", web)
+        api = bug_report(self.never_started("api"))
+        self.assertIn("- API: unknown", api)
+        self.assertNotIn("Android", api)
+
+    def test_a_started_run_keeps_its_device_details(self):
+        r = run_plan(plan({"action": "tap", "target": "id=zzzQqq"}), FakeDriver(APP), self.tmp.name, timeout=0)
+        self.assertEqual(r.status, FAILED)
+        self.assertIn("- Device: fake-device (Android 14)", bug_report(r))
+
+    def test_results_json_has_the_platform_and_the_html_report_is_unchanged(self):
+        r = self.never_started("ios")
+        saved = json.loads((Path(r.folder) / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["platform"], saved["device"]), ("ios", {}))
+        self.assertIn("unknown (the device did not start)", write_report(r).read_text(encoding="utf-8"))
+
+    def test_an_old_run_without_a_platform_says_unknown(self):
+        r = self.never_started("android")
+        results = Path(r.folder) / "results.json"
+        saved = json.loads(results.read_text(encoding="utf-8"))
+        del saved["platform"]                               # saved before Test Buddy recorded it
+        results.write_text(json.dumps(saved), encoding="utf-8")
+        text = bug_report(load_run(r.folder))
+        self.assertIn("- Device: unknown (unknown)", text)
+        self.assertNotIn("Android", text)
 
 
 class VisualTests(unittest.TestCase):

@@ -61,6 +61,7 @@ class RunResult:
     message: str = ""
     folder: str = ""
     app_package: str = ""
+    platform: str = ""              # the plan's: android, ios, web or api (known even when the device never starts)
     diagnosis: dict = field(default_factory=dict)   # filled for failed / error runs (see diagnose.py)
     test_data: dict = field(default_factory=dict)   # the data row and made-up values used (see testdata.py)
 
@@ -257,6 +258,7 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     (folder / "screens").mkdir(parents=True, exist_ok=True)
     result = RunResult(name=plan.name, instruction=plan.instruction, status=PASSED,
                        started=now.isoformat(timespec="seconds"), folder=str(folder), app_package=plan.app_package,
+                       platform=plan.platform,
                        test_data=dict(plan.extra.get("test_data") or {}))
     result.steps = [StepResult(number=i, action=s.action, target=shown_target(s, s.target), value=shown_value(s),
                                summary=shown_target(s, s.summary()))
