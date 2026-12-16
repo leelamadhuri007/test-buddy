@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+PLATFORM_NAMES = {"android": "Android", "ios": "iOS", "web": "Web", "api": "API"}
+
 
 def bug_report(result, diagnosis: dict | None = None) -> str:
     d = diagnosis or getattr(result, "diagnosis", None) or {}
@@ -15,15 +17,17 @@ def bug_report(result, diagnosis: dict | None = None) -> str:
     if d:
         lines += [f"**Type:** {d.get('label', '')} ({d.get('sure', 'likely')})", "", d.get("explanation", ""), ""]
     device = result.device or {}
-    if device.get("platform") == "API":
+    # a device that never started recorded nothing: fall back to the plan's platform (old runs have none)
+    platform = device.get("platform") or PLATFORM_NAMES.get(getattr(result, "platform", None) or "", "unknown")
+    if platform == "API":
         env = [f"- API: {device.get('url', 'unknown')}"]
-    elif device.get("platform") == "Web":
+    elif platform == "Web":
         env = [f"- Website: {device.get('url', 'unknown')}", f"- Browser: {device.get('browser', 'unknown')}",
                f"- Window: {device.get('screen', 'unknown')}"]
     else:
         env = [f"- App: {device.get('app') or getattr(result, 'app_package', '') or 'unknown'}",
                f"- Device: {device.get('model') or device.get('device') or 'unknown'}"
-               f" ({device.get('platform', 'Android')} {device.get('os_version', '')})".rstrip(),
+               f" ({platform} {device.get('os_version', '')}".rstrip() + ")",
                f"- Screen: {device.get('screen', 'unknown')}"]
     lines += ["## Environment", "", *env, f"- Run: {result.started} (Test Buddy)", "",
               "## Steps to reproduce", ""]
