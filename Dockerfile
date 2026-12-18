@@ -30,7 +30,10 @@ ENV PATH=/opt/venv/bin:$PATH \
 COPY --from=python /opt/venv /opt/venv
 COPY --from=python /app /app
 COPY --from=page /src/web/frontend/dist /app/web/frontend/dist
-RUN python -m playwright install --with-deps chromium \
+# libatomic1: Playwright's own Node.js needs it before it can install anything (the slim image lacks it)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin testbuddy \
     && mkdir /data && chown testbuddy:testbuddy /data
