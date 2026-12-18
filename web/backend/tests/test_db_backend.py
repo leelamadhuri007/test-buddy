@@ -2,9 +2,13 @@ r"""The database layer's SQLite backend (E5.2 M1): the same schema, the same sto
 before the backend seam. The expected values were recorded from the database layer of main at 8bcb74f, before the
 change, so any difference here is a change in what SQLite stores or how it behaves.
 
+Since E5.2 M2a also: which database the server opens (SQLite unless a database server is set, which is refused).
+
 Run:  cd web/backend/tests && python -m unittest test_db_backend"""
 from __future__ import annotations
 
+import os
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -12,6 +16,7 @@ import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -185,6 +190,62 @@ class BehaviourTests(unittest.TestCase):
         self.db.list_projects()
         self.db.create_project("Via backend")
         self.assertEqual(len(calls), 2)
+
+
+class DatabaseSelectionTests(unittest.TestCase):
+    URL = "postgresql://ada:s3cret-pw@db.example:5432/testbuddy"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def no_database_settings(self):
+        """The server's environment, without either database setting (whatever this computer has)."""
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in dbmod.DATABASE_SETTINGS:
+            os.environ.pop(name, None)
+
+    def test_sqlite_is_the_default(self):
+        self.no_database_settings()
+        for env in (None, {}, {"TB_DATABASE_URL": "", "TB_DATABASE_URL_FILE": "  "}):
+            with self.subTest(env=env):
+                db = dbmod.open_database(self.dir, env)
+                self.assertIsInstance(db, Database)
+                self.assertIsInstance(db._b, dbmod.SQLiteBackend)
+                self.assertEqual(Path(db.path), self.dir / "testbuddy.db")
+                self.assertEqual(schema(db.path), EXPECTED_SCHEMA)
+
+    def test_a_database_server_is_refused_never_replaced_by_sqlite(self):
+        missing = str(self.dir / "no-such-file")                   # read, it would raise FileNotFoundError instead
+        for env in ({"TB_DATABASE_URL": self.URL}, {"TB_DATABASE_URL_FILE": missing},
+                    {"TB_DATABASE_URL": self.URL, "TB_DATABASE_URL_FILE": missing}):
+            with self.subTest(env=list(env)), \
+                    mock.patch.object(socket.socket, "connect", side_effect=AssertionError("a connection was tried")):
+                with self.assertRaises(RuntimeError) as caught:
+                    dbmod.open_database(self.dir, env)
+                message = str(caught.exception)
+                for name in env:
+                    self.assertIn(name, message)
+                self.assertNotIn("s3cret", message)                       # a setting may hold a password
+                self.assertNotIn("db.example", message)
+                self.assertFalse((self.dir / "testbuddy.db").exists())    # no SQLite made in its place
+        self.assertNotIn("psycopg", sys.modules)
+
+    def test_the_server_and_its_commands_open_the_database_this_way(self):
+        from testbuddy_web import __main__ as cli
+        from testbuddy_web.app import create_app
+        self.no_database_settings()
+        os.environ["TB_DATABASE_URL"] = self.URL
+        with mock.patch("builtins.print"), mock.patch("getpass.getpass") as asked:
+            for start in (lambda: create_app(self.dir), lambda: cli.create_admin("ada", str(self.dir)),
+                          lambda: cli.reset_password("ada", str(self.dir))):
+                with self.assertRaises(RuntimeError):
+                    start()
+        asked.assert_not_called()
+        self.assertFalse((self.dir / "testbuddy.db").exists())
 
 
 # recorded from main at 8bcb74f (before the backend seam)

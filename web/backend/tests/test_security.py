@@ -496,11 +496,9 @@ class PersistentLoginLimitTests(Base):
         self.assertEqual(self.app.state.db.login_attempt_rows(), 2)       # only the new attempt (name + client)
 
     def test_nothing_readable_is_stored(self):
-        import sqlite3
-        from contextlib import closing
         self.anon().post("/api/auth/login", json={"username": "my secret words 77", **self.WRONG})
-        with closing(sqlite3.connect(os.path.join(self.tmp.name, "testbuddy.db"))) as c:
-            rows = c.execute("SELECT kind, key FROM login_attempts").fetchall()
+        with self.app.state.db._b.connect() as c:                       # the app's own database, through its backend
+            rows = [tuple(r) for r in c.execute("SELECT kind, key FROM login_attempts")]
         self.assertTrue(rows)
         for kind, key in rows:
             self.assertRegex(key, r"^[0-9a-f]{64}$")

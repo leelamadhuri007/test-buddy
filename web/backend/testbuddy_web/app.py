@@ -23,7 +23,7 @@ from testbuddy.plan import Plan, PlanError, app_file_exists, plan_from_dict
 from . import accounts, appfiles
 from .accounts import audit, can_see, current_project, me
 from .api_recorder import ApiRecorder, ApiRecorderError
-from .db import Database, now as _now
+from .db import now as _now, open_database
 from .explorer import Explorer, ExplorerError
 from .recorder import Recorder, RecorderError
 from .runs import RunBusy, RunManager
@@ -265,7 +265,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                doctor: Callable[[str], list] = checks,
                ai_provider: Callable[[], Any] = ai.get_provider) -> FastAPI:
     data_dir = Path(data_dir or DEFAULT_DATA)
-    db = Database(data_dir / "testbuddy.db")
+    db = open_database(data_dir)
     runs_dir = (data_dir / "runs").resolve()
     apps_root = data_dir / "apps"                 # the only app files a run, recording or exploration may install
     driver_factory = appfiles.guard(driver_factory, apps_root)

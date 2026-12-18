@@ -3,6 +3,7 @@ One file, no server to install."""
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sqlite3
 import threading
@@ -489,3 +490,18 @@ class Database:
                 self._exec("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=?",
                            (k, str(v), str(v)))
         return self.settings()
+
+
+DATABASE_SETTINGS = ("TB_DATABASE_URL", "TB_DATABASE_URL_FILE")
+
+
+def open_database(data_dir: str | Path, env=None) -> Database:
+    """The database the server uses: SQLite at <data dir>/testbuddy.db unless a database server is set. A server
+    (TB_DATABASE_URL or TB_DATABASE_URL_FILE) is refused, never silently replaced by SQLite: it is not supported
+    yet. The setting's value is never read further or shown (it may hold a password)."""
+    env = os.environ if env is None else env
+    named = [name for name in DATABASE_SETTINGS if (env.get(name) or "").strip()]
+    if named:
+        raise RuntimeError(f"{' and '.join(named)} is set, but this version of Test Buddy can only use its own "
+                           "SQLite database. Remove the setting to use SQLite in the data folder.")
+    return Database(Path(data_dir) / "testbuddy.db")
