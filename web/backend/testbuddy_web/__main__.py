@@ -1,7 +1,10 @@
 """Start Test Buddy: python -m testbuddy_web [--port 8765] [--no-open]
 
 Locked out? On the computer that runs Test Buddy:  python -m testbuddy_web --reset-password USERNAME
-(asks for the new password twice, unlocks the account and ends its sessions)."""
+(asks for the new password twice, unlocks the account and ends its sessions).
+
+In a container (docs/docker.md) the first admin is made with  --create-admin USERNAME  inside the container:
+the setup page only accepts this computer, and a container's visitors arrive from Docker's network."""
 import argparse
 import getpass
 import sys
@@ -48,15 +51,49 @@ def reset_password(username: str, data_dir: str | None) -> int:
     return 0
 
 
+def create_admin(username: str, data_dir: str | None) -> int:
+    """The first account (an admin), made on the server itself: the same rules as the setup page, which refuses
+    visitors from elsewhere. Only while there are no accounts."""
+    from . import auth
+    from .app import DEFAULT_DATA
+    from .db import Database
+    db = Database(Path(data_dir or DEFAULT_DATA) / "testbuddy.db")
+    if db.count_users():
+        print("Test Buddy is already set up: log in instead (or use --reset-password). Nothing changed.")
+        return 1
+    name = auth.clean_username(username)
+    if not name:
+        print("Username: 2-40 lower-case letters, digits, dots, dashes or underscores. Nothing changed.")
+        return 1
+    first = getpass.getpass(f"Password for {name}: ")
+    if getpass.getpass("Again: ") != first:
+        print("The two passwords are different. Nothing changed.")
+        return 1
+    problem = auth.password_problem(first, name)
+    if problem:
+        print(problem + " Nothing changed.")
+        return 1
+    uid = db.create_user(name, name, auth.hash_password(first), "admin")
+    db.set_user_projects(uid, [p["id"] for p in db.list_projects()])
+    db.add_audit("(command line)", "setup", name, "first admin account, on the server computer")
+    print(f"Done: {name} is the first admin and can log in.")
+    return 0
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="testbuddy_web")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on (default 127.0.0.1, this computer only; 0.0.0.0 only inside a container)")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
     p.add_argument("--reset-password", metavar="USERNAME", help="set a new password for an account, then exit")
-    p.add_argument("--data-dir", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--create-admin", metavar="USERNAME", help="make the first admin account (no accounts yet), then exit")
+    p.add_argument("--data-dir", default=None, help="folder for the database, runs and apps (default web/data)")
     a = p.parse_args()
     if a.reset_password:
         sys.exit(reset_password(a.reset_password, a.data_dir))
+    if a.create_admin:
+        sys.exit(create_admin(a.create_admin, a.data_dir))
     import uvicorn
 
     from testbuddy.envfile import load_env
@@ -67,7 +104,7 @@ def main() -> None:
     print(f"Test Buddy is starting at {url}  (press Ctrl+C to stop)")
     if not a.no_open:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    uvicorn.run(create_app(a.data_dir), host="127.0.0.1", port=a.port, log_level="warning",   # this computer only
+    uvicorn.run(create_app(a.data_dir), host=a.host, port=a.port, log_level="warning",   # default: this computer only
                 **server_options())
 
 

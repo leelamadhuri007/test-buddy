@@ -195,6 +195,25 @@ HTTPS_PROXY=http://proxy.example.com:8080
 NO_PROXY=localhost,127.0.0.1
 ```
 
+## Docker
+
+[docker.md](docker.md) runs Test Buddy in one container. What changes there:
+
+- **No `.env` file is used.** The image never holds one. Docker Compose would read a `.env` in the repository folder
+  for its own settings, so docker.md starts it with `--env-file` and an empty file of your own. Settings and
+  secrets are given explicitly, in a Compose file kept outside the repository (docker.md, "Secrets and settings").
+- **Secrets in the container are visible** to anyone who can use Docker on that computer (`docker inspect`), as
+  for any environment variable in Docker.
+- **Chromium's sandbox is off**, as in a normal install (Playwright's default). A web page that exploits Chromium
+  could reach Test Buddy's data and environment variables inside the container (docker.md, "Security").
+- **The first admin** is made inside the container with `--create-admin`. The setup page refuses visitors that
+  arrive through Docker's network.
+- **The port** is published on `127.0.0.1` only. Before publishing it anywhere else, follow
+  [Hosted deployment](#hosted-deployment): `TB_DEPLOYMENT=hosted`, HTTPS through a reverse proxy, and
+  `TB_TRUSTED_PROXIES` naming that proxy as the container sees it.
+- **In local mode, "this computer"** is the container: `127.0.0.1` is the container itself, and Docker's networks
+  count as the private network.
+
 ## Hosted deployment
 
 For a Test Buddy shared by a team. Test Buddy listens only on `127.0.0.1` and has no HTTPS of its own: put a reverse

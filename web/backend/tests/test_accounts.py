@@ -192,6 +192,45 @@ class AccountTests(unittest.TestCase):
         c = logged_in(self.app, "admin", "rescue words 8812")               # and the lock is gone
         self.assertIn("user.reset_password", [a["action"] for a in c.get("/api/audit").json()])
 
+    def test_create_admin_command(self):
+        """The first admin from the server's command line (how a container is set up): the setup page's rules,
+        only while there are no accounts, and the setup page still refuses visitors from elsewhere."""
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        good = "fresh words 5521"
+        with mock.patch("builtins.print"):
+            for name, words, why in [("a b", [], "bad name"), ("ada", [good, "other words 1234"], "different"),
+                                     ("ada", ["short"] * 2, "too short"), ("ada", ["password123"] * 2, "guessable")]:
+                with self.subTest(why), mock.patch("getpass.getpass", side_effect=words):
+                    self.assertEqual(cli.create_admin(name, data.name), 1)
+            self.assertEqual(Database(Path(data.name) / "testbuddy.db").count_users(), 0)
+            with mock.patch("getpass.getpass", side_effect=[good, good]):
+                self.assertEqual(cli.create_admin("Ada", data.name), 0)
+            with mock.patch("getpass.getpass") as asked:                    # set up now: refused, nothing asked
+                self.assertEqual(cli.create_admin("bob", data.name), 1)
+            asked.assert_not_called()
+        app = create_app(data.name, driver_factory=lambda plan, s: FakeDriver(SHOP), doctor=fake_doctor)
+        ada = logged_in(app, "ada", good)
+        me = ada.get("/api/auth/state").json()["user"]
+        self.assertEqual((me["username"], me["role"]), ("ada", "admin"))
+        self.assertEqual([p["id"] for p in ada.get("/api/projects").json()], [1])
+        self.assertIn("setup", [a["action"] for a in ada.get("/api/audit").json()])
+        self.assertNotIn(good, (Path(data.name) / "testbuddy.db").read_bytes().decode("latin-1"))
+        fresh = tempfile.TemporaryDirectory()                                 # a new server, seen through Docker
+        self.addCleanup(fresh.cleanup)
+        docker = TestClient(create_app(fresh.name, driver_factory=lambda plan, s: FakeDriver(SHOP), doctor=fake_doctor),
+                            headers={"X-TestBuddy": "1"}, client=("172.17.0.1", 5000))
+        self.assertEqual(docker.post("/api/auth/setup", json={"username": "eve", "password": good}).status_code, 403)
+
+    def test_listen_address(self):
+        """127.0.0.1 unless --host says otherwise (only a container listens on 0.0.0.0)."""
+        for args, host in [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")]:
+            with self.subTest(args), mock.patch("sys.argv", ["testbuddy_web", "--no-open", *args]), \
+                    mock.patch("uvicorn.run") as run, mock.patch("testbuddy.envfile.load_env"), \
+                    mock.patch("testbuddy_web.app.create_app"), mock.patch("builtins.print"):
+                cli.main()
+            self.assertEqual(run.call_args.kwargs["host"], host)
+
     # ------------------------------------------------------------ roles
 
     def test_viewer_can_only_look(self):

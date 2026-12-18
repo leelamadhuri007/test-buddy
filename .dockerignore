@@ -1,0 +1,44 @@
+# Only what the image needs is sent to Docker: everything is left out, then the needed folders are let back in.
+# Secrets and data must never reach the build: .env files, live.properties and web/data are left out again below,
+# even inside the folders that are let in (a later line wins).
+*
+!Dockerfile
+!requirements/
+!engine/
+!web/backend/
+!web/frontend/
+
+# never: secrets, local settings and the app's data (also a secrets file saved in a folder that is let in by
+# mistake; none of Test Buddy's own files has such a name: the Docker check in CI lists what the image holds)
+**/.env
+**/.env.*
+**/*.env.yaml
+**/*.env.yml
+**/live.properties
+web/data/
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/id_rsa*
+**/id_ed25519*
+**/*secret*
+**/*Secret*
+**/*SECRET*
+**/*credential*
+**/*Credential*
+
+# never: things made on this computer
+**/node_modules/
+**/dist/
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/
+**/.pytest_cache/
+**/build/
+**/target/
+web/frontend/.vite/
