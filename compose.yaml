@@ -1,0 +1,32 @@
+# Test Buddy in one container. Never start it with a plain "docker compose": use the full command in docs/docker.md,
+# docker compose --env-file <empty file outside the repo> -f compose.yaml -f <your secrets file outside the repo> ...
+#
+# Secrets: none here, and nothing that could pull one in. There is no env_file, no ${...} substitution and no
+# variable listed without a value, because Compose fills those from a .env file next to this file: a .env file
+# must never reach the container. Give secrets explicitly when you need them, with a file of your own kept outside
+# the repository (docs/docker.md, "Secrets and settings").
+name: testbuddy
+
+services:
+  testbuddy:
+    build: .
+    image: testbuddy:local
+    ports:
+      - "127.0.0.1:8765:8765"          # this computer only; see docs/docker.md before changing it
+    volumes:
+      - testbuddy-data:/data           # Docker's own volume: never the web/data folder of a normal install
+    environment:
+      TB_DEPLOYMENT: local             # hosted mode: see docs/security-configuration.md
+    read_only: true                    # the image cannot be changed while it runs; data goes to /data
+    tmpfs:
+      - /tmp                           # caches and browser profiles, in memory
+    shm_size: "1gb"                    # Chromium needs more shared memory than Docker's default 64 MB
+    mem_limit: "2g"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  testbuddy-data:

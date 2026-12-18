@@ -63,6 +63,9 @@ the Python it was made with) and run the setup again. Your plans, runs and accou
 
 The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 
+**Docker** (website and API tests, and the first step towards hosting): see
+[docs/docker.md](../docs/docker.md). It runs separately from this install and never uses its `web/data` folder.
+
 ## Accounts, roles and projects
 
 - **First start:** the page asks you to create the first account. It is an admin. This only works on the computer

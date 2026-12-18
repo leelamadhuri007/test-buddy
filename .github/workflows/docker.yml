@@ -1,0 +1,177 @@
+# The Docker image (Dockerfile, compose.yaml, docs/docker.md): built from a clean checkout and started with the
+# command docs/docker.md gives (an empty --env-file and an override file outside the repository), then checked from
+# outside: the page, the first admin, a demo website test, data kept over a restart, no secrets and no data in the
+# image, and a .env file in the repository ignored by Compose. Fake secrets only, never printed. Not a required check.
+name: Docker
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Actions pinned to the commit of an official release, as in test-buddy.yml.
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      URL: http://127.0.0.1:8765
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Docker and Docker Compose versions
+        run: |
+          docker version --format 'Docker Engine {{.Server.Version}} (client {{.Client.Version}})'
+          docker compose version
+
+      - name: Fake secrets (masked), the files docs/docker.md describes, and planted files a real install keeps
+        run: |
+          canary="tb-canary-$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
+          fake="tb-fake-$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
+          echo "::add-mask::$canary"
+          echo "::add-mask::$fake"
+          demo_pw=buddy123                 # the demo shop's public dummy password, as in test-buddy.yml
+          echo "::add-mask::$demo_pw"
+          { echo "CANARY=$canary"; echo "FAKE=$fake"; } >> "$GITHUB_ENV"
+          # outside the repository, as docs/docker.md says: an empty env file and the override with a secret and
+          # the password the demo website test types
+          : > "$RUNNER_TEMP/testbuddy-empty.env"
+          printf 'services:\n  testbuddy:\n    environment:\n      TB_CI_FAKE_SECRET: "%s"\n      TB_WEB_PASSWORD: "%s"\n' \
+              "$fake" "$demo_pw" > "$RUNNER_TEMP/testbuddy-secrets.yaml"
+          echo "DC=docker compose --env-file $RUNNER_TEMP/testbuddy-empty.env -f compose.yaml -f $RUNNER_TEMP/testbuddy-secrets.yaml" >> "$GITHUB_ENV"
+          # inside the repository: what must never reach the build, the image or the container. The .env also tries
+          # to change Compose's project name, to show whether Compose read it.
+          printf 'COMPOSE_PROJECT_NAME=tbcanaryproject\nTB_PERFECTO_TOKEN=%s\nANTHROPIC_API_KEY=%s\n' "$canary" "$canary" > .env
+          for f in engine/.env web/backend/.env.local engine/live.properties live-mode/live.properties \
+                   web/data/canary.txt engine/my-secrets.yaml web/backend/testbuddy-secrets.env.yaml; do
+            mkdir -p "$(dirname "$f")"
+            printf 'TB_PERFECTO_TOKEN=%s\n' "$canary" > "$f"
+          done
+
+      - name: Compose ignores the repository's .env with --env-file (and reads it without, so the test means something)
+        run: |
+          name_of() { docker compose "$@" config --format json | python3 -c "import sys, json; print(json.load(sys.stdin)['name'])"; }
+          plain=$(name_of -f compose.yaml)
+          echo "Project name with plain 'docker compose' (reads .env): $plain"
+          documented=$(name_of --env-file "$RUNNER_TEMP/testbuddy-empty.env" -f compose.yaml -f "$RUNNER_TEMP/testbuddy-secrets.yaml")
+          echo "Project name with the documented command (--env-file): $documented"
+          test "$documented" = "testbuddy" || { echo "the repository's .env was read despite --env-file"; exit 1; }
+          if docker compose --env-file "$RUNNER_TEMP/testbuddy-empty.env" -f compose.yaml config | grep -F "$CANARY" > /dev/null; then
+            echo "a value from the repository's .env reached the Compose settings"; exit 1; fi
+          echo "OK: the documented command does not use the repository's .env"
+
+      - name: Build and start (the documented command)
+        timeout-minutes: 20
+        run: $DC up --detach --build --wait --wait-timeout 120
+
+      - name: The fake secret from the override file is in the container, and in neither the image nor its files
+        run: |
+          test "$($DC exec -T testbuddy printenv TB_CI_FAKE_SECRET)" = "$FAKE" \
+              || { echo "the override file's secret did not reach the container"; exit 1; }
+          if docker image inspect testbuddy:local --format '{{json .Config}}' | grep -F "$FAKE" > /dev/null; then
+            echo "the secret is in the image settings"; exit 1; fi
+          if docker history --no-trunc testbuddy:local --format '{{.CreatedBy}}' | grep -F "$FAKE" > /dev/null; then
+            echo "the secret is in the image history"; exit 1; fi
+          if docker run --rm --entrypoint grep testbuddy:local -rsqF "$FAKE" /app /opt/venv /etc; then
+            echo "the secret is in the image's files"; exit 1; fi
+          echo "OK: the override file's secret reached the running container only"
+
+      - name: No planted secret, data or .env in the image or the container; the app's files are all there; not root
+        run: |
+          if $DC exec -T testbuddy env | grep -F "$CANARY" > /dev/null; then echo "a planted secret reached the container"; exit 1; fi
+          if docker run --rm --entrypoint grep testbuddy:local -rsqF "$CANARY" /app /opt/venv /data /etc; then
+            echo "a planted secret or data file is in the image"; exit 1; fi
+          found=$(docker run --rm --entrypoint find testbuddy:local / -xdev \( -name '.env' -o -name '.env.*' \
+                  -o -name '*.env.yaml' -o -name 'live.properties' -o -name '*secret*' -o -path '/app/web/data' \) \
+                  -not -path '/proc/*' -not -path '/usr/*' -not -path '/opt/venv/*' -not -path '/opt/ms-playwright/*' -print 2> /dev/null || true)
+          if [ -n "$found" ]; then echo "found in the image: $found"; exit 1; fi
+          # every file of the app (from git) is in the image: the ignore rules dropped nothing it needs
+          git ls-files requirements engine web/backend | sort > "$RUNNER_TEMP/wanted.txt"
+          docker run --rm --entrypoint sh testbuddy:local -c 'cd /app && find requirements engine web/backend -type f' \
+              | sort > "$RUNNER_TEMP/image.txt"
+          missing=$(comm -23 "$RUNNER_TEMP/wanted.txt" "$RUNNER_TEMP/image.txt")
+          if [ -n "$missing" ]; then echo "missing from the image: $missing"; exit 1; fi
+          docker run --rm --entrypoint test testbuddy:local -f /app/web/frontend/dist/index.html
+          test "$($DC exec -T testbuddy id -u)" = "10001"
+          docker image inspect testbuddy:local --format '{{json .Config.Env}}' > "$RUNNER_TEMP/env.txt"
+          docker history --no-trunc testbuddy:local --format '{{.CreatedBy}}' > "$RUNNER_TEMP/history.txt"
+          if grep -qE '(TOKEN|API_KEY|PASSWORD|SECRET|WEBHOOK)=' "$RUNNER_TEMP/env.txt" "$RUNNER_TEMP/history.txt"; then
+            echo "the image has a secret-looking setting"; exit 1; fi
+          cat "$RUNNER_TEMP/env.txt"; echo
+          docker image ls testbuddy:local --format 'Image size: {{.Size}}'
+
+      - name: First admin only from inside the container; a demo website test passes; data kept over a restart
+        run: |
+          PW=$(python3 -c "import secrets; print('ci words ' + secrets.token_hex(8))")
+          echo "::add-mask::$PW"
+          export PW
+          python3 - <<'EOF'
+          import json, os, urllib.request
+          url = os.environ["URL"]
+          def call(opener, method, path, body=None, expect=200):
+              req = urllib.request.Request(url + path, method=method, headers={"X-TestBuddy": "1",
+                  "Content-Type": "application/json"}, data=None if body is None else json.dumps(body).encode())
+              try:
+                  r = opener.open(req, timeout=30); code, text = r.status, r.read().decode()
+              except urllib.error.HTTPError as e:
+                  code, text = e.code, e.read().decode()
+              assert code == expect, f"{method} {path}: {code} (wanted {expect}) {text[:300]}"
+              return json.loads(text) if text.startswith(("{", "[")) else text
+          plain = urllib.request.build_opener()
+          page = call(plain, "GET", "/")
+          assert '<div id="root">' in page, "the built page is not served"
+          assert call(plain, "GET", "/api/auth/state")["setup_needed"] is True
+          # a visitor through Docker's port is not "this computer": the setup page must refuse
+          call(plain, "POST", "/api/auth/setup", {"username": "eve", "password": os.environ["PW"]}, expect=403)
+          print("page served; setup page refused from outside the container")
+          EOF
+          printf '%s\n%s\n' "$PW" "$PW" | $DC exec -T testbuddy \
+              python -m testbuddy_web --create-admin ci-admin --data-dir /data
+          python3 - <<'EOF'
+          import json, os, time, urllib.request, http.cookiejar
+          url = os.environ["URL"]
+          def call(opener, method, path, body=None, expect=200):
+              req = urllib.request.Request(url + path, method=method, headers={"X-TestBuddy": "1",
+                  "Content-Type": "application/json"}, data=None if body is None else json.dumps(body).encode())
+              r = opener.open(req, timeout=30)
+              assert r.status == expect, f"{method} {path}: {r.status}"
+              return json.loads(r.read().decode())
+          me = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          call(me, "POST", "/api/auth/login", {"username": "ci-admin", "password": os.environ["PW"]})
+          plan = json.load(open("engine/examples/web-demo-cart.json", encoding="utf-8"))
+          pid = call(me, "POST", "/api/plans", {"plan": plan}, expect=201)["id"]
+          rid = call(me, "POST", f"/api/plans/{pid}/run", expect=202)["run_id"]
+          for _ in range(180):
+              run = call(me, "GET", f"/api/runs/{rid}")
+              if run["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):
+                  break
+              time.sleep(1)
+          print("demo website run:", run["status"], run.get("message", ""))
+          assert run["status"] == "PASSED", json.dumps(run, indent=1)[:3000]
+          open(os.environ["RUNNER_TEMP"] + "/run_id", "w").write(str(rid))
+          EOF
+          $DC restart
+          $DC up --detach --wait --wait-timeout 120
+          python3 - <<'EOF'
+          import json, os, urllib.request, http.cookiejar
+          url, rid = os.environ["URL"], open(os.environ["RUNNER_TEMP"] + "/run_id").read()
+          me = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          h = {"X-TestBuddy": "1", "Content-Type": "application/json"}
+          me.open(urllib.request.Request(url + "/api/auth/login", method="POST", headers=h, data=json.dumps(
+              {"username": "ci-admin", "password": os.environ["PW"]}).encode()), timeout=30)
+          run = json.loads(me.open(urllib.request.Request(url + f"/api/runs/{rid}", headers=h), timeout=30).read())
+          assert run["status"] == "PASSED", run["status"]
+          print("after a restart: the admin logs in and the run is still there")
+          EOF
+
+      - name: Logs (on failure)
+        if: failure()
+        run: $DC logs --no-color --tail 300
+
+      - name: Clean up
+        if: always()
+        run: $DC down --volumes || true
