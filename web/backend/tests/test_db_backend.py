@@ -1,0 +1,404 @@
+r"""The database layer's SQLite backend (E5.2 M1): the same schema, the same stored rows and the same transactions as
+before the backend seam. The expected values were recorded from the database layer of main at 8bcb74f, before the
+change, so any difference here is a change in what SQLite stores or how it behaves.
+
+Run:  cd web/backend/tests && python -m unittest test_db_backend"""
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from testbuddy_web import db as dbmod  # noqa: E402
+from testbuddy_web.db import Database  # noqa: E402
+
+# when something is written (times and random values) differs on every run: left out of the comparison
+VARYING = {"created", "updated", "started", "finished", "at", "last_login", "last_seen"}
+
+
+def schema(path) -> list[tuple]:
+    """Everything SQLite keeps about the tables and indexes, in a fixed order."""
+    with closing(sqlite3.connect(path)) as c:
+        return c.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+
+
+def rows(path) -> dict[str, list[dict]]:
+    """Every row of every table, without the columns that hold times or random values."""
+    out = {}
+    with closing(sqlite3.connect(path)) as c:
+        c.row_factory = sqlite3.Row
+        for (table,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                                  "ORDER BY name").fetchall():
+            out[table] = [{k: r[k] for k in r.keys() if k not in VARYING and not (table == "server_secrets"
+                                                                                and k == "value")}
+                          for r in c.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+    return out
+
+
+def scenario(db: Database) -> None:
+    """A fixed set of calls that writes to every table."""
+    pid = db.create_plan({"name": "Cart", "platform": "web", "steps": [{"action": "tap", "target": "id=buy"}]})
+    db.update_plan(pid, {"name": "Cart 2", "platform": "web", "steps": []})
+    second = db.create_project("Shop")
+    run = db.create_run(pid, "Cart 2", [{"number": 1, "status": "PENDING"}], second, "ada")
+    db.update_run(run, status="PASSED", seconds=1.5, steps=[{"number": 1, "status": "PASSED"}],
+                  device={"name": "fake"}, test_data={"row": 2, "values": {"q": "1"}},
+                  diagnosis={"category": "none"}, approval=None, folder="runs/x")
+    db.create_run(None, "Loose", [], None, "")
+    db.set_baseline(pid, run)
+    uid = db.create_user("ada", "Ada", "scrypt$hash", "admin")
+    db.create_user("bob", "Bob", "scrypt$hash2", "tester")
+    db.set_user_projects(uid, [second, db.first_project_id(), second])
+    db.update_user(uid, display_name="Ada L", ignored="x")
+    db.create_session("t" * 64, uid)
+    db.add_audit("ada", "plan.create", "plan 1", "x" * 600)
+    db.add_ai_usage("plan", True, [{"provider": "p", "model": "m", "input_tokens": 3, "output_tokens": 4,
+                                    "seconds": 0.5, "cost_usd": 0.01}])
+    db.add_ai_usage("plan", False, [], "p2", "m2")
+    db.save_settings({"timeout": 20, "not_a_setting": "x"})
+    db.server_secret("login_limits")
+    wait, ids = db.reserve_login(uid, [("name", "k1", 5), ("client", "k2", 20)], 1000.0, 900.0, 5, 900.0)
+    db.reserve_login(None, [("client", "k3", 20)], 1001.0, 900.0, 5, 900.0)
+    db.login_succeeded(uid, ids[:1])
+
+
+class SchemaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "testbuddy.db"
+
+    def test_fresh_schema_is_unchanged(self):
+        Database(self.path)
+        self.assertEqual(schema(self.path), EXPECTED_SCHEMA)
+
+    def test_old_database_upgrades_to_the_same_schema(self):
+        with closing(sqlite3.connect(self.path)) as c, c:            # a database from before the later columns
+            c.executescript("""CREATE TABLE plans (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                body TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL);""")
+        Database(self.path)
+        Database(self.path)                                            # opening again changes nothing
+        got = {(t, n): s for t, n, _, s in schema(self.path)}
+        want = {(t, n): s for t, n, _, s in EXPECTED_SCHEMA}
+        self.assertEqual(got.keys(), want.keys())
+        for key in want:
+            if key != ("table", "plans"):                               # plans was made by the old version
+                self.assertEqual(got[key], want[key], key)
+        with closing(sqlite3.connect(self.path)) as c:
+            cols = [r[1] for r in c.execute("PRAGMA table_info(plans)")]
+        self.assertEqual(cols, ["id", "name", "body", "created", "updated", "baseline_run_id", "project_id"])
+
+
+class StoredRowsTests(unittest.TestCase):
+    def test_the_same_calls_store_the_same_rows(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "testbuddy.db"
+        db = Database(path)
+        scenario(db)
+        self.maxDiff = None
+        self.assertEqual(rows(path), EXPECTED_ROWS)
+        self.assertTrue(db.flaky(1) is False and db.count_users() == 2 and db.count_admins() == 1)
+
+
+class BehaviourTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "testbuddy.db"
+        self.db = Database(self.path)
+
+    def test_counts_and_first_project(self):
+        self.assertEqual((self.db.count_users(), self.db.count_admins(), self.db.first_project_id()), (0, 0, 1))
+        self.db.create_user("ada", "Ada", "h", "admin")
+        self.db.create_user("vic", "Vic", "h", "viewer")
+        self.assertEqual((self.db.count_users(), self.db.count_admins()), (2, 1))
+        self.db.create_project("Later")
+        self.assertEqual(self.db.first_project_id(), 1)
+        self.assertEqual(self.db.login_attempt_rows(), 0)
+
+    def test_server_secret_is_made_once(self):
+        first = self.db.server_secret("login_limits")
+        self.assertEqual(len(first), 32)
+        got = []
+        threads = [threading.Thread(target=lambda: got.append(self.db.server_secret("login_limits")))
+                   for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(got, [first] * 10)
+        self.assertEqual(Database(self.path).server_secret("login_limits"), first)     # also after a restart
+        self.assertNotEqual(self.db.server_secret("other"), first)
+
+    def test_a_failed_statement_writes_nothing(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.create_user("ada", "Ada", None, "admin")           # password_hash NOT NULL
+        self.assertEqual(self.db.count_users(), 0)
+        self.db.create_user("ada", "Ada", "h", "admin")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.create_user("ada", "Again", "h", "admin")          # username UNIQUE
+        self.assertEqual([u["display_name"] for u in self.db.list_users()], ["Ada"])
+
+    def test_login_check_waits_for_other_writers(self):
+        """A login is counted inside a write transaction: while another connection is writing, it waits, then counts
+        exactly once (how attempts sent at the same moment are counted one at a time)."""
+        uid = self.db.create_user("ada", "Ada", "h", "admin")
+        done = threading.Event()
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            t = threading.Thread(target=lambda: (self.db.reserve_login(uid, [("name", "k", 5)], 10.0, 900.0, 5,
+                                                                     900.0), done.set()))
+            t.start()
+            self.assertFalse(done.wait(1.0))                           # waiting for the other writer
+            other.execute("COMMIT")
+        t.join(10)
+        self.assertTrue(done.is_set())
+        self.assertEqual(self.db.login_attempt_rows(), 1)
+        self.assertEqual(self.db.user_row("ada")["failures"], 1)
+
+    def test_a_login_check_that_fails_halfway_counts_nothing(self):
+        uid = self.db.create_user("ada", "Ada", "h", "admin")
+        with self.assertRaises(sqlite3.Error):
+            self.db.reserve_login(uid, [("name", "k", 5), ("name", None, 5)], 10.0, 900.0, 5, 900.0)  # key NOT NULL
+        self.assertEqual(self.db.login_attempt_rows(), 0)
+        self.assertEqual(self.db.user_row("ada")["failures"], 0)
+
+    def test_queries_go_through_the_backend(self):
+        """Everything SQLite-specific is in one place (the seam M2 builds on)."""
+        b = self.db._b
+        self.assertIsInstance(b, dbmod.SQLiteBackend)
+        self.assertEqual(b.json_field("r.test_data", "row"), "json_extract(r.test_data, '$.row')")
+        calls = []
+        connect = b.connect
+
+        def counted():
+            calls.append(1)
+            return connect()
+        b.connect = counted
+        self.db.list_projects()
+        self.db.create_project("Via backend")
+        self.assertEqual(len(calls), 2)
+
+
+# recorded from main at 8bcb74f (before the backend seam)
+EXPECTED_SCHEMA = [('index',
+  'login_attempts_by_key',
+  'login_attempts',
+  'CREATE INDEX login_attempts_by_key ON login_attempts (kind, key, at)'),
+ ('index', 'sqlite_autoindex_project_members_1', 'project_members', None),
+ ('index', 'sqlite_autoindex_projects_1', 'projects', None),
+ ('index', 'sqlite_autoindex_server_secrets_1', 'server_secrets', None),
+ ('index', 'sqlite_autoindex_sessions_1', 'sessions', None),
+ ('index', 'sqlite_autoindex_settings_1', 'settings', None),
+ ('index', 'sqlite_autoindex_users_1', 'users', None),
+ ('table',
+  'ai_usage',
+  'ai_usage',
+  'CREATE TABLE ai_usage (\n'
+  '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+  '    created TEXT NOT NULL,\n'
+  '    task TEXT NOT NULL,              -- e.g. "plan"\n'
+  '    provider TEXT NOT NULL,\n'
+  '    model TEXT NOT NULL,\n'
+  '    mock INTEGER NOT NULL DEFAULT 0,\n'
+  '    ok INTEGER NOT NULL,\n'
+  '    input_tokens INTEGER NOT NULL DEFAULT 0,\n'
+  '    output_tokens INTEGER NOT NULL DEFAULT 0,\n'
+  '    seconds REAL NOT NULL DEFAULT 0,\n'
+  '    cost_usd REAL                    -- NULL when the price is not known\n'
+  ')'),
+ ('table',
+  'audit',
+  'audit',
+  'CREATE TABLE audit (\n'
+  '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+  '    at TEXT NOT NULL,\n'
+  '    username TEXT NOT NULL,          -- who ("" before login)\n'
+  '    action TEXT NOT NULL,            -- e.g. login, plan.create, run.approve\n'
+  "    target TEXT NOT NULL DEFAULT '',\n"
+  "    detail TEXT NOT NULL DEFAULT ''  -- never passwords or keys\n"
+  ')'),
+ ('table',
+  'login_attempts',
+  'login_attempts',
+  'CREATE TABLE login_attempts (\n'
+  "    kind TEXT NOT NULL,              -- name (a username with no account) or client (the connection's address)\n"
+  '    key TEXT NOT NULL,               -- keyed hash (HMAC-SHA256) of the name or address, never the value '
+  'itself\n'
+  '    at REAL NOT NULL                 -- rows older than the waiting time are deleted\n'
+  ')'),
+ ('table',
+  'plans',
+  'plans',
+  'CREATE TABLE plans (\n'
+  '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+  '    name TEXT NOT NULL,\n'
+  '    body TEXT NOT NULL,              -- the plan JSON (same format as engine/examples)\n'
+  '    created TEXT NOT NULL,\n'
+  '    updated TEXT NOT NULL\n'
+  ', baseline_run_id INTEGER, project_id INTEGER)'),
+ ('table',
+  'project_members',
+  'project_members',
+  'CREATE TABLE project_members (\n'
+  '    project_id INTEGER NOT NULL,\n'
+  '    user_id INTEGER NOT NULL,\n'
+  '    PRIMARY KEY (project_id, user_id)\n'
+  ')'),
+ ('table',
+  'projects',
+  'projects',
+  'CREATE TABLE projects (\n'
+  '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+  '    name TEXT NOT NULL UNIQUE,\n'
+  '    created TEXT NOT NULL\n'
+  ')'),
+ ('table',
+  'runs',
+  'runs',
+  'CREATE TABLE runs (\n'
+  '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+  '    plan_id INTEGER,\n'
+  '    plan_name TEXT NOT NULL,\n'
+  '    status TEXT NOT NULL,            -- QUEUED STARTING RUNNING WAITING_APPROVAL PASSED FAILED BLOCKED ERROR\n'
+  "    message TEXT NOT NULL DEFAULT '',\n"
+  '    created TEXT NOT NULL,\n'
+  '    started TEXT,\n'
+  '    finished TEXT,\n'
+  '    seconds REAL,\n'
+  '    folder TEXT,\n'
+  "    device TEXT NOT NULL DEFAULT '{}',\n"
+  "    steps TEXT NOT NULL DEFAULT '[]',\n"
+  '    current_step INTEGER,\n'
+  '    approval TEXT                    -- JSON {step, summary, reason} while waiting for a person\n'
+  ', diagnosis TEXT, project_id INTEGER, started_by TEXT, test_data TEXT)'),
+ ('table',
+  'server_secrets',
+  'server_secrets',
+  'CREATE TABLE server_secrets (\n'
+  '    name TEXT PRIMARY KEY,\n'
+  '    value TEXT NOT NULL              -- random, made on first use; never shown in the page or the API\n'
+  ')'),
+ ('table',
+  'sessions',
+  'sessions',
+  'CREATE TABLE sessions (\n'
+  '    token_hash TEXT PRIMARY KEY,     -- SHA-256 of the cookie value; the cookie value itself is not stored\n'
+  '    user_id INTEGER NOT NULL,\n'
+  '    created REAL NOT NULL,\n'
+  '    last_seen REAL NOT NULL\n'
+  ')'),
+ ('table',
+  'settings',
+  'settings',
+  'CREATE TABLE settings (\n    key TEXT PRIMARY KEY,\n    value TEXT NOT NULL\n)'),
+ ('table', 'sqlite_sequence', 'sqlite_sequence', 'CREATE TABLE sqlite_sequence(name,seq)'),
+ ('table',
+  'users',
+  'users',
+  'CREATE TABLE users (\n'
+  '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+  '    username TEXT NOT NULL UNIQUE,   -- lower case\n'
+  '    display_name TEXT NOT NULL,\n'
+  '    password_hash TEXT NOT NULL,     -- scrypt (see auth.py); never the password\n'
+  '    role TEXT NOT NULL,              -- viewer tester admin\n'
+  '    active INTEGER NOT NULL DEFAULT 1,\n'
+  '    failures INTEGER NOT NULL DEFAULT 0,\n'
+  '    locked_until REAL NOT NULL DEFAULT 0,\n'
+  '    created TEXT NOT NULL,\n'
+  '    last_login TEXT\n'
+  ')')]
+
+EXPECTED_ROWS = {'ai_usage': [{'id': 1,
+               'task': 'plan',
+               'provider': 'p',
+               'model': 'm',
+               'mock': 0,
+               'ok': 1,
+               'input_tokens': 3,
+               'output_tokens': 4,
+               'seconds': 0.5,
+               'cost_usd': 0.01},
+              {'id': 2,
+               'task': 'plan',
+               'provider': 'p2',
+               'model': 'm2',
+               'mock': 0,
+               'ok': 0,
+               'input_tokens': 0,
+               'output_tokens': 0,
+               'seconds': 0.0,
+               'cost_usd': None}],
+ 'audit': [{'id': 1,
+            'username': 'ada',
+            'action': 'plan.create',
+            'target': 'plan 1',
+            'detail': 'x' * 500}],
+ 'login_attempts': [{'kind': 'client', 'key': 'k2'}, {'kind': 'client', 'key': 'k3'}],
+ 'plans': [{'id': 1,
+            'name': 'Cart 2',
+            'body': '{"name": "Cart 2", "platform": "web", "steps": []}',
+            'baseline_run_id': 1,
+            'project_id': 1}],
+ 'project_members': [{'project_id': 1, 'user_id': 1}, {'project_id': 2, 'user_id': 1}],
+ 'projects': [{'id': 1, 'name': 'Default project'}, {'id': 2, 'name': 'Shop'}],
+ 'runs': [{'id': 1,
+           'plan_id': 1,
+           'plan_name': 'Cart 2',
+           'status': 'PASSED',
+           'message': '',
+           'seconds': 1.5,
+           'folder': 'runs/x',
+           'device': '{"name": "fake"}',
+           'steps': '[{"number": 1, "status": "PASSED"}]',
+           'current_step': None,
+           'approval': None,
+           'diagnosis': '{"category": "none"}',
+           'project_id': 2,
+           'started_by': 'ada',
+           'test_data': '{"row": 2, "values": {"q": "1"}}'},
+          {'id': 2,
+           'plan_id': None,
+           'plan_name': 'Loose',
+           'status': 'QUEUED',
+           'message': '',
+           'seconds': None,
+           'folder': None,
+           'device': '{}',
+           'steps': '[]',
+           'current_step': None,
+           'approval': None,
+           'diagnosis': None,
+           'project_id': 1,
+           'started_by': '',
+           'test_data': None}],
+ 'server_secrets': [{'name': 'login_limits'}],
+ 'sessions': [{'token_hash': 'tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt', 'user_id': 1}],
+ 'settings': [{'key': 'timeout', 'value': '20'}],
+ 'users': [{'id': 1,
+            'username': 'ada',
+            'display_name': 'Ada L',
+            'password_hash': 'scrypt$hash',
+            'role': 'admin',
+            'active': 1,
+            'failures': 0,
+            'locked_until': 0.0},
+           {'id': 2,
+            'username': 'bob',
+            'display_name': 'Bob',
+            'password_hash': 'scrypt$hash2',
+            'role': 'tester',
+            'active': 1,
+            'failures': 0,
+            'locked_until': 0.0}]}
+
+
+if __name__ == "__main__":
+    unittest.main()

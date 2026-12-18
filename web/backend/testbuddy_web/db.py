@@ -110,53 +110,88 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-class Database:
-    def __init__(self, path: str | Path):
-        self.path = str(path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        with self._conn() as c:
-            c.executescript(SCHEMA)
-            for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER"),
-                                        ("plans", "project_id", "INTEGER"), ("runs", "project_id", "INTEGER"),
-                                        ("runs", "started_by", "TEXT"), ("runs", "test_data", "TEXT")):
-                if column not in [r[1] for r in c.execute(f"PRAGMA table_info({table})")]:
-                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
-            # projects arrived in version 0.7: everything made before belongs to the Default project
-            if not c.execute("SELECT 1 FROM projects LIMIT 1").fetchall():
-                c.execute("INSERT INTO projects (name, created) VALUES ('Default project', ?)", (now(),))
-            first = c.execute("SELECT MIN(id) FROM projects").fetchone()[0]
-            c.execute("UPDATE plans SET project_id=? WHERE project_id IS NULL", (first,))
-            c.execute("UPDATE runs SET project_id=? WHERE project_id IS NULL", (first,))
-            # a run that was in progress when the server stopped can never finish: say so
-            c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
-                      "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
+class SQLiteBackend:
+    """Everything that is specific to SQLite: connections, the login write transaction, making the tables, the id
+    of a new row and reading a field of the JSON kept in a text column. Database holds the SQL that is the same."""
+
+    def __init__(self, path: str):
+        self.path = path
 
     @contextmanager
-    def _conn(self):
+    def connect(self):
         """A connection that commits on success and is always closed (Windows keeps open files locked)."""
         with closing(sqlite3.connect(self.path, timeout=10)) as c:
             c.row_factory = sqlite3.Row
             with c:
                 yield c
 
+    @contextmanager
+    def write_transaction(self):
+        """One write transaction that starts by taking the database's write lock (BEGIN IMMEDIATE): other threads and
+        other server processes wait. Commits when the block ends, rolls back on any error."""
+        with closing(sqlite3.connect(self.path, timeout=10, isolation_level=None)) as c:
+            c.row_factory = sqlite3.Row
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                yield c
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+            c.execute("COMMIT")
+
+    def create_schema(self, c) -> None:
+        c.executescript(SCHEMA)
+        for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER"),
+                                    ("plans", "project_id", "INTEGER"), ("runs", "project_id", "INTEGER"),
+                                    ("runs", "started_by", "TEXT"), ("runs", "test_data", "TEXT")):
+            if column not in [r[1] for r in c.execute(f"PRAGMA table_info({table})")]:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+    def insert(self, c, sql: str, args: tuple) -> int:
+        """Runs an INSERT; the id of the new row."""
+        return c.execute(sql, args).lastrowid
+
+    def json_field(self, column: str, key: str) -> str:
+        """SQL for one top-level field of the JSON text in a column."""
+        return f"json_extract({column}, '$.{key}')"
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._b = SQLiteBackend(self.path)
+        with self._b.connect() as c:
+            self._b.create_schema(c)
+            # projects arrived in version 0.7: everything made before belongs to the Default project
+            if not c.execute("SELECT 1 FROM projects LIMIT 1").fetchall():
+                c.execute("INSERT INTO projects (name, created) VALUES ('Default project', ?)", (now(),))
+            first = c.execute("SELECT MIN(id) AS id FROM projects").fetchone()["id"]
+            c.execute("UPDATE plans SET project_id=? WHERE project_id IS NULL", (first,))
+            c.execute("UPDATE runs SET project_id=? WHERE project_id IS NULL", (first,))
+            # a run that was in progress when the server stopped can never finish: say so
+            c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
+                      "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
+
     def _exec(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
-        with self._lock, self._conn() as c:
+        with self._lock, self._b.connect() as c:
             cur = c.execute(sql, args)
             return cur.fetchall()
 
     def _insert(self, sql: str, args: tuple) -> int:
-        with self._lock, self._conn() as c:
-            return c.execute(sql, args).lastrowid
+        with self._lock, self._b.connect() as c:
+            return self._b.insert(c, sql, args)
 
     # ---------------------------------------------------------------- plans
 
     def list_plans(self, project_id: int | None = None) -> list[dict]:
-        rows = self._exec("""SELECT p.id, p.name, p.updated, p.body,
+        data_row = self._b.json_field("r.test_data", "row")
+        rows = self._exec(f"""SELECT p.id, p.name, p.updated, p.body,
                              (SELECT status FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_status,
                              (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run,
                              EXISTS (SELECT 1 FROM runs r WHERE r.plan_id = p.id AND r.created >= p.updated
-                                AND r.status IN ('PASSED','FAILED') GROUP BY COALESCE(json_extract(r.test_data, '$.row'), 0)
+                                AND r.status IN ('PASSED','FAILED') GROUP BY COALESCE({data_row}, 0)
                                 HAVING COUNT(DISTINCT r.status) = 2) AS flaky,
                              p.baseline_run_id
                              FROM plans p WHERE (? IS NULL OR p.project_id = ?) ORDER BY p.updated DESC""",
@@ -187,9 +222,10 @@ class Database:
 
     def flaky(self, plan_id: int) -> bool:
         """Passed and failed since its last edit. With test data, per row: different rows may rightly differ."""
-        rows = self._exec("""SELECT 1 FROM runs r JOIN plans p ON p.id = r.plan_id
+        data_row = self._b.json_field("r.test_data", "row")
+        rows = self._exec(f"""SELECT 1 FROM runs r JOIN plans p ON p.id = r.plan_id
                              WHERE p.id=? AND r.created >= p.updated AND r.status IN ('PASSED','FAILED')
-                             GROUP BY COALESCE(json_extract(r.test_data, '$.row'), 0)
+                             GROUP BY COALESCE({data_row}, 0)
                              HAVING COUNT(DISTINCT r.status) = 2""", (plan_id,))
         return bool(rows)
 
@@ -276,10 +312,10 @@ class Database:
     USER_COLS = "id, username, display_name, role, active, created, last_login"
 
     def count_users(self) -> int:
-        return self._exec("SELECT COUNT(*) FROM users")[0][0]
+        return self._exec("SELECT COUNT(*) AS n FROM users")[0]["n"]
 
     def count_admins(self) -> int:
-        return self._exec("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1")[0][0]
+        return self._exec("SELECT COUNT(*) AS n FROM users WHERE role='admin' AND active=1")[0]["n"]
 
     def create_user(self, username: str, display_name: str, password_hash: str, role: str) -> int:
         return self._insert("INSERT INTO users (username, display_name, password_hash, role, created) "
@@ -305,10 +341,11 @@ class Database:
 
     def server_secret(self, name: str) -> bytes:
         """A random secret kept in this database (made on first use; the same in every server process)."""
-        with self._lock, self._conn() as c:
+        with self._lock, self._b.connect() as c:
             c.execute("INSERT OR IGNORE INTO server_secrets (name, value) VALUES (?,?)",
                       (name, secrets.token_bytes(32).hex()))
-            return bytes.fromhex(c.execute("SELECT value FROM server_secrets WHERE name=?", (name,)).fetchone()[0])
+            return bytes.fromhex(c.execute("SELECT value FROM server_secrets WHERE name=?",
+                                           (name,)).fetchone()["value"])
 
     def reserve_login(self, user_id: int | None, keys: list[tuple[str, str, int]], t: float, window: float,
                       max_failures: int, lock_seconds: float) -> tuple[float, list[int]]:
@@ -317,39 +354,32 @@ class Database:
         keys: (kind, hashed key, limit) for login_attempts; user_id: an account, whose failures and locked_until are
         counted the same way (the fifth failure locks it). Returns (seconds to wait, nothing counted) when a limit
         is reached, else (0, the login_attempts rows counted, which a successful login gives back)."""
-        with self._lock, closing(sqlite3.connect(self.path, timeout=10, isolation_level=None)) as c:
-            c.execute("BEGIN IMMEDIATE")
-            try:
-                c.execute("DELETE FROM login_attempts WHERE at <= ?", (t - window,))      # expired: cleaned up
-                waits = []
-                for kind, key, limit in keys:
-                    recent = c.execute("SELECT at FROM login_attempts WHERE kind=? AND key=? ORDER BY at DESC "
-                                       "LIMIT ?", (kind, key, limit)).fetchall()
-                    if len(recent) >= limit:
-                        waits.append(recent[-1][0] + window - t)
-                account = None
-                if user_id is not None:
-                    account = c.execute("SELECT failures, locked_until FROM users WHERE id=?", (user_id,)).fetchone()
-                    if account and account[1] > t:
-                        waits.append(account[1] - t)
-                if waits:
-                    c.execute("COMMIT")
-                    return max(waits), []
-                ids = [c.execute("INSERT INTO login_attempts (kind, key, at) VALUES (?,?,?)", (kind, key, t)).lastrowid
-                       for kind, key, _ in keys]
-                if account:
-                    failures = (0 if account[1] else account[0]) + 1          # a lock that ran out starts over
-                    c.execute("UPDATE users SET failures=?, locked_until=? WHERE id=?",
-                              (failures, t + lock_seconds if failures >= max_failures else 0, user_id))
-                c.execute("COMMIT")
-                return 0.0, ids
-            except BaseException:
-                c.execute("ROLLBACK")
-                raise
+        with self._lock, self._b.write_transaction() as c:
+            c.execute("DELETE FROM login_attempts WHERE at <= ?", (t - window,))      # expired: cleaned up
+            waits = []
+            for kind, key, limit in keys:
+                recent = c.execute("SELECT at FROM login_attempts WHERE kind=? AND key=? ORDER BY at DESC "
+                                   "LIMIT ?", (kind, key, limit)).fetchall()
+                if len(recent) >= limit:
+                    waits.append(recent[-1]["at"] + window - t)
+            account = None
+            if user_id is not None:
+                account = c.execute("SELECT failures, locked_until FROM users WHERE id=?", (user_id,)).fetchone()
+                if account and account["locked_until"] > t:
+                    waits.append(account["locked_until"] - t)
+            if waits:
+                return max(waits), []
+            ids = [self._b.insert(c, "INSERT INTO login_attempts (kind, key, at) VALUES (?,?,?)", (kind, key, t))
+                   for kind, key, _ in keys]
+            if account:
+                failures = (0 if account["locked_until"] else account["failures"]) + 1   # an expired lock starts over
+                c.execute("UPDATE users SET failures=?, locked_until=? WHERE id=?",
+                          (failures, t + lock_seconds if failures >= max_failures else 0, user_id))
+            return 0.0, ids
 
     def login_succeeded(self, user_id: int, attempt_ids: list[int]) -> None:
         """The password was right: this attempt does not count, and the account's failures start over."""
-        with self._lock, self._conn() as c:
+        with self._lock, self._b.connect() as c:
             c.executemany("DELETE FROM login_attempts WHERE rowid=?", [(i,) for i in attempt_ids])
             c.execute("UPDATE users SET failures=0, locked_until=0, last_login=? WHERE id=?", (now(), user_id))
 
@@ -391,7 +421,7 @@ class Database:
     # ---------------------------------------------------------------- projects
 
     def first_project_id(self) -> int:
-        return self._exec("SELECT MIN(id) FROM projects")[0][0]
+        return self._exec("SELECT MIN(id) AS id FROM projects")[0]["id"]
 
     def list_projects(self) -> list[dict]:
         rows = self._exec("SELECT p.id, p.name, p.created, (SELECT COUNT(*) FROM plans WHERE project_id=p.id) plans, "
@@ -412,8 +442,8 @@ class Database:
         self._exec("DELETE FROM projects WHERE id=?", (project_id,))
 
     def user_project_ids(self, user_id: int) -> list[int]:
-        return [r[0] for r in self._exec("SELECT project_id FROM project_members WHERE user_id=? ORDER BY project_id",
-                                         (user_id,))]
+        return [r["project_id"] for r in self._exec("SELECT project_id FROM project_members WHERE user_id=? "
+                                                    "ORDER BY project_id", (user_id,))]
 
     def set_user_projects(self, user_id: int, project_ids: list[int]) -> None:
         self._exec("DELETE FROM project_members WHERE user_id=?", (user_id,))
