@@ -64,15 +64,16 @@ class AndroidDriver:
                 "(WebDriverAgent), which can take over 10 minutes, and Appium hangs up after 10 minutes by default: "
                 "start Appium with  appium --keep-alive-timeout 1800  and allow the same time with "
                 "TB_IOS_START_TIMEOUT=1500, or run it again (the next start is much faster)." if slow_start else
-                f" ({method} {path}). Appium may have stopped or restarted: check its window, then try again.")) \
-                from None
+                f" ({method} {path}). Appium may have stopped or restarted: check its window, then try again.")
+                + self._late_session(path, body)) from None
         except TimeoutError:
             what = "open the app" if path == "/session" else f"answer {method} {path}"
             raise DriverError(f"Appium did not {what} within {int(timeout)} seconds." + (
                 " The first iPhone test on a simulator builds Appium's helper app (WebDriverAgent), which can take "
                 "10 to 20 minutes on a slow Mac: allow more time with TB_IOS_START_TIMEOUT (seconds), or run it "
                 "again (the next start is much faster)." if getattr(self, "platform", "") == "ios" and path == "/session" else
-                " The device or Appium may be stuck: restart Appium and try again.")) from None
+                " The device or Appium may be stuck: restart Appium and try again.")
+                + self._late_session(path, body)) from None
         except urllib.error.URLError as e:
             if isinstance(e.reason, TimeoutError):
                 raise DriverError(f"Appium at {self.server} did not answer within {int(timeout)} seconds.") from None
@@ -86,6 +87,23 @@ class AndroidDriver:
             message = str(value.get("message", "")).splitlines()[0][:300] if value.get("message") else ""
             raise _W3CError(value.get("error", ""), self.cloud.redact(message) if self.cloud else message)
         return value
+
+    def _late_session(self, path: str, body: dict | None) -> str:
+        """What becomes of a session that is still being opened after Test Buddy stopped waiting: it never got the
+        session's id, so it cannot close it, and closing one it cannot tell apart from someone else's would be worse."""
+        if path != "/session":
+            return ""
+        if self.cloud:                                  # the cloud's own rules end it: promise no time
+            name = self.cloud.label
+            return (f" {name} may still open the app later. If it does, the device stays in use until {name} ends "
+                    f"that session: Test Buddy cannot close it, because it never received the session's id. "
+                    f"Check your open sessions in {name}.")
+        idle = ((body or {}).get("capabilities") or {}).get("alwaysMatch", {}).get("appium:newCommandTimeout")
+        if not idle:
+            return (" Appium may still open the app later. Test Buddy cannot close that session, because it never "
+                    "received its id: stop it in Appium.")
+        return (f" Appium may still open the app later. If it does, Appium closes that session itself after {idle} "
+                "seconds without commands (appium:newCommandTimeout).")
 
     def _s(self, path: str) -> str:
         if not self.session:

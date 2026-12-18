@@ -579,3 +579,79 @@ class CloudTests(unittest.TestCase):
             driver_for(ios_plan(LOGIN))
         os.environ.update(TB_PERFECTO_CLOUD="mycompany", TB_PERFECTO_TOKEN="t")
         self.assertIn("mycompany.perfectomobile.com", driver_for(ios_plan(LOGIN)).server)
+
+
+class LateSessionTests(unittest.TestCase):
+    """Test Buddy stopped waiting while Appium was still opening the app (it timed out, or Appium hung up). Appium
+    may still open it, and Test Buddy never got that session's id: the message says who ends it. A local Appium
+    closes it after the idle time sent; a cloud ends it by its own rules, so no time is promised there."""
+    TOKEN = "fake-token-123"
+    FAILURES = {"timeout": TimeoutError(), "hang-up": ConnectionResetError()}
+
+    def drivers(self, cloud=None, idle_timeout=300):
+        from testbuddy.drivers.android import AndroidDriver
+        server = cloud.url if cloud else "http://127.0.0.1:4723"
+        return {"android": AndroidDriver(server, app_package="com.example.app", check_device=False,
+                                         idle_timeout=idle_timeout, cloud=cloud),
+                "ios": IOSDriver(server, bundle_id="com.example.shop", idle_timeout=idle_timeout, cloud=cloud)}
+
+    def messages(self, cloud=None, idle_timeout=300):
+        """(platform, failure, message, capabilities sent) for each driver and way of failing."""
+        out = []
+        for platform, driver in self.drivers(cloud, idle_timeout).items():
+            for failure, error in self.FAILURES.items():
+                with mock.patch("urllib.request.urlopen", side_effect=error) as urlopen:
+                    with self.assertRaises(DriverError) as e:
+                        driver.start()
+                sent = json.loads(urlopen.call_args.args[0].data)["capabilities"]["alwaysMatch"]
+                self.assertEqual(driver.session, "")             # nothing to close: stop() stays a no-op
+                out.append((platform, failure, str(e.exception), sent))
+        return out
+
+    def perfecto(self, **more):
+        from testbuddy.cloud import cloud_from
+        return cloud_from({}, env={"TB_CLOUD": "perfecto", "TB_PERFECTO_TOKEN": self.TOKEN,
+                                   "TB_CLOUD_URL": "https://mycompany.perfectomobile.com/nexperience/perfectomobile/wd/hub",
+                                   **more})
+
+    def test_a_local_appium_closes_it_after_the_idle_time_sent(self):
+        for idle in (300, 120):
+            for platform, failure, text, sent in self.messages(idle_timeout=idle):
+                with self.subTest(platform=platform, failure=failure, idle=idle):
+                    self.assertEqual(sent["appium:newCommandTimeout"], idle)
+                    self.assertIn("Appium may still open the app later. If it does, Appium closes that session "
+                                  f"itself after {idle} seconds without commands", text)
+
+    def test_the_earlier_advice_is_kept(self):
+        found = {(p, f): text for p, f, text, _ in self.messages()}
+        self.assertIn("did not open the app within 660 seconds", found["ios", "timeout"])
+        self.assertIn("TB_IOS_START_TIMEOUT", found["ios", "timeout"])
+        self.assertIn("keep-alive-timeout 1800", found["ios", "hang-up"])
+        self.assertIn("did not open the app within 300 seconds", found["android", "timeout"])
+        self.assertIn("restart Appium and try again", found["android", "timeout"])
+        self.assertIn("(POST /session). Appium may have stopped", found["android", "hang-up"])
+
+    def test_a_cloud_ends_it_by_its_own_rules_and_no_time_is_promised(self):
+        for caps in ("", '{"appium:newCommandTimeout": 900}'):          # also with the idle time changed
+            more = {"TB_CLOUD_CAPS": caps} if caps else {}
+            for platform, failure, text, sent in self.messages(cloud=self.perfecto(**more)):
+                with self.subTest(platform=platform, failure=failure, caps=caps):
+                    self.assertEqual(sent["appium:newCommandTimeout"], 900 if caps else 300)
+                    self.assertIn("Perfecto may still open the app later. If it does, the device stays in use "
+                                  "until Perfecto ends that session", text)
+                    self.assertIn("Test Buddy cannot close it, because it never received the session's id", text)
+                    self.assertNotIn("closes that session itself", text)
+                    added = text[text.index("Perfecto may still open"):]    # the earlier advice is about start time
+                    for time in ("seconds", "minute", "newCommandTimeout", "300", "900"):
+                        self.assertNotIn(time, added)
+                    self.assertNotIn(self.TOKEN, text)
+
+    def test_other_requests_get_no_extra_sentence(self):
+        driver = self.drivers()["android"]
+        driver.session = "abc"
+        for failure, error in self.FAILURES.items():
+            with self.subTest(failure):
+                with mock.patch("urllib.request.urlopen", side_effect=error):
+                    with self.assertRaises(DriverError) as e:
+                        driver._call("GET", driver._s("/source"), timeout=1)
+                self.assertNotIn("may still open the app", str(e.exception))

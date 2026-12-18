@@ -153,6 +153,11 @@ A real iPhone also needs WebDriverAgent signed with your Apple developer team (A
 `xcodeSigningId`); Test Buddy explains this when the session cannot start. A crash shows as "the app is no longer
 running" (iOS keeps the crash report on the phone or the Mac).
 
+**When opening the app takes too long** (Android or iPhone), Test Buddy stops waiting, but Appium may still finish
+opening it. Test Buddy never received that session's id, so it cannot close it, and it never closes a session it
+cannot tell apart from someone else's. Appium closes the session itself after the idle time Test Buddy sent
+(`appium:newCommandTimeout`, 300 seconds); the message says how long.
+
 Without a Mac: `.github/workflows/ios.yml` runs the iPhone examples (`examples/ios-demo-*.json`, the free Sauce Labs
 My Demo App, simulator build 2.3.0) on GitHub's macOS machines (free for public repositories), with Appium's
 XCUITest driver on a real iPhone simulator. Results, screenshots and Appium's log are kept as the run's artifact.
@@ -192,6 +197,10 @@ python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany 
   It has only been tried against a fake cloud here, not real Perfecto. If Perfecto asks for something else
   (for example which Appium version), add it with `TB_CLOUD_CAPS`.
 - The exported code (Export as code) still targets a local Appium; it does not include the Perfecto settings yet.
+- **When opening the app takes too long:** Perfecto may still open it after Test Buddy stopped waiting. Test Buddy
+  cannot close that session (it never received its id), so the device stays in use until Perfecto ends it, by
+  Perfecto's own rules. Whether Perfecto follows `appium:newCommandTimeout` is not confirmed, so Test Buddy promises
+  no time: check your open sessions in Perfecto.
 
 ## Rules the engine always follows
 
