@@ -192,6 +192,16 @@ class _Connection:
         return _Cursor(cur)
 
 
+def unavailable(problem: str):
+    """Raises DatabaseUnavailable with nothing behind it. Raised inside a with block, Python would attach the driver's
+    error being handled there (as __context__), and its text with it."""
+    try:
+        raise DatabaseUnavailable(problem)
+    except DatabaseUnavailable as e:
+        e.__context__ = None
+        raise                                                  # a bare raise attaches nothing again
+
+
 class PostgresBackend:
     """The PostgreSQL counterpart of db.SQLiteBackend (same members), with a small pool of connections."""
     nullable_id = "CAST(? AS BIGINT)"      # psycopg sends None without a type: PostgreSQL needs one for "IS NULL"
@@ -280,7 +290,7 @@ class PostgresBackend:
         except self._pool_timeout as e:
             problem = self._unreachable(e)
         if problem:
-            raise DatabaseUnavailable(problem)
+            unavailable(problem)
         try:
             try:
                 with conn:                                     # commits, or rolls back on an error
@@ -290,7 +300,7 @@ class PostgresBackend:
                     raise
                 problem = self._unreachable(e)
             if problem:
-                raise DatabaseUnavailable(problem)
+                unavailable(problem)
         finally:
             self._pool.putconn(conn)                           # a broken connection is replaced by the pool
 
