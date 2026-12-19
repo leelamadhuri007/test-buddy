@@ -2,7 +2,7 @@
 # The packages and their ranges come from engine/pyproject.toml and web/backend/pyproject.toml; do not list them
 # here. Regenerate the lock as described in requirements/README.md.
 -e ./engine[visual,web,selenium,claude,maestro]
--e ./web/backend[test]
+-e ./web/backend[test,postgres]
 # Build backend, so our own packages are installed with --no-build-isolation from a pinned, hashed setuptools.
 setuptools>=68
 # pip itself, pinned and hashed: install.py installs it in the same hash-checked step as everything else, so no
