@@ -11,6 +11,7 @@ import time
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plans (
@@ -493,15 +494,47 @@ class Database:
 
 
 DATABASE_SETTINGS = ("TB_DATABASE_URL", "TB_DATABASE_URL_FILE")
+MAX_URL_FILE = 4096           # an address is one short line; anything bigger is the wrong file
+
+
+def database_url(env=None) -> tuple[str, str] | None:
+    """(setting, address) of the PostgreSQL database the server is told to use, or None for SQLite. The address comes
+    from TB_DATABASE_URL, or the first line of the file named by TB_DATABASE_URL_FILE (a Docker secret). Errors name
+    the setting, never its value or the file's content: an address may hold a password."""
+    env = os.environ if env is None else env
+    url, file = ((env.get(name) or "").strip() for name in DATABASE_SETTINGS)
+    if url and file:
+        raise RuntimeError("TB_DATABASE_URL and TB_DATABASE_URL_FILE are both set: set only one of them.")
+    if file:
+        setting = "TB_DATABASE_URL_FILE"
+        try:
+            if Path(file).stat().st_size > MAX_URL_FILE:
+                raise RuntimeError(f"The file named by {setting} is too big for a database address.")
+            text = Path(file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            raise RuntimeError(f"The file named by {setting} cannot be read as text.") from None
+        url = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        if not url:
+            raise RuntimeError(f"The file named by {setting} is empty.")
+    elif url:
+        setting = "TB_DATABASE_URL"
+    else:
+        return None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        parts = None
+    if not parts or parts.scheme not in ("postgresql", "postgres") or not parts.path.strip("/"):
+        raise RuntimeError(f"{setting} must be a postgresql:// address that names the database, "
+                           "e.g. postgresql://user@host:5432/testbuddy.")
+    return setting, url
 
 
 def open_database(data_dir: str | Path, env=None) -> Database:
-    """The database the server uses: SQLite at <data dir>/testbuddy.db unless a database server is set. A server
-    (TB_DATABASE_URL or TB_DATABASE_URL_FILE) is refused, never silently replaced by SQLite: it is not supported
-    yet. The setting's value is never read further or shown (it may hold a password)."""
-    env = os.environ if env is None else env
-    named = [name for name in DATABASE_SETTINGS if (env.get(name) or "").strip()]
-    if named:
-        raise RuntimeError(f"{' and '.join(named)} is set, but this version of Test Buddy can only use its own "
-                           "SQLite database. Remove the setting to use SQLite in the data folder.")
+    """The database the server uses: SQLite at <data dir>/testbuddy.db unless a database server is set. A server is
+    refused, never silently replaced by SQLite: it is not supported yet."""
+    server = database_url(env)
+    if server:
+        raise RuntimeError(f"{server[0]} is set, but this version of Test Buddy can only use its own SQLite "
+                           "database. Remove the setting to use SQLite in the data folder.")
     return Database(Path(data_dir) / "testbuddy.db")
