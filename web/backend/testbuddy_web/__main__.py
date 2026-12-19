@@ -89,16 +89,17 @@ def main() -> None:
     p.add_argument("--create-admin", metavar="USERNAME", help="make the first admin account (no accounts yet), then exit")
     p.add_argument("--data-dir", default=None, help="folder for the database, runs and apps (default web/data)")
     a = p.parse_args()
+    from testbuddy.envfile import load_env
+    # optional .env next to where Test Buddy starts (never committed), read before every command, so --reset-password
+    # and --create-admin open the same database as the server
+    load_env()
     if a.reset_password:
         sys.exit(reset_password(a.reset_password, a.data_dir))
     if a.create_admin:
         sys.exit(create_admin(a.create_admin, a.data_dir))
     import uvicorn
 
-    from testbuddy.envfile import load_env
-
     from .app import create_app
-    load_env()               # optional .env next to where Test Buddy starts (never committed)
     url = f"http://127.0.0.1:{a.port}"
     print(f"Test Buddy is starting at {url}  (press Ctrl+C to stop)")
     if not a.no_open:

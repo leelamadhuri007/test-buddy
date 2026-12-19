@@ -2,7 +2,8 @@ r"""The database layer's SQLite backend (E5.2 M1): the same schema, the same sto
 before the backend seam. The expected values were recorded from the database layer of main at 8bcb74f, before the
 change, so any difference here is a change in what SQLite stores or how it behaves.
 
-Since E5.2 M2a also: which database the server opens (SQLite unless a database server is set, which is refused).
+Since E5.2 M2a also: which database the server opens (SQLite unless a database server is set, which is refused),
+and since M2b-1 how the database settings are checked and that both commands read .env first.
 
 Run:  cd web/backend/tests && python -m unittest test_db_backend"""
 from __future__ import annotations
@@ -13,6 +14,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -246,6 +248,116 @@ class DatabaseSelectionTests(unittest.TestCase):
                     start()
         asked.assert_not_called()
         self.assertFalse((self.dir / "testbuddy.db").exists())
+
+
+class DatabaseSettingsTests(unittest.TestCase):
+    """TB_DATABASE_URL / TB_DATABASE_URL_FILE: checked strictly, and never shown (an address may hold a password).
+    Every settings file here is a made-up one in a temporary folder."""
+    SECRETS = ("s3cret", "db.example")
+    GOOD = "postgresql://ada:s3cret@db.example:5432/testbuddy"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        patch = mock.patch.dict(os.environ)                       # whatever the commands' .env sets is undone
+        patch.start()
+        self.addCleanup(patch.stop)
+        for name in (*dbmod.DATABASE_SETTINGS, "TB_ENV_FILE"):
+            os.environ.pop(name, None)
+
+    def file(self, content: str | bytes, name="db-url") -> str:
+        f = self.dir / name
+        f.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+        return str(f)
+
+    def assert_nothing_shown(self, error: BaseException):
+        shown = "".join(traceback.format_exception(error))        # what a log or a console would print
+        for secret in self.SECRETS:
+            self.assertNotIn(secret, shown)
+
+    def refused(self, env: dict, *settings: str) -> str:
+        with self.assertNoLogs(level="DEBUG"), self.assertRaises(RuntimeError) as caught:
+            dbmod.open_database(self.dir, env)
+        for name in settings:
+            self.assertIn(name, str(caught.exception))
+        self.assert_nothing_shown(caught.exception)
+        self.assertFalse((self.dir / "testbuddy.db").exists())    # no SQLite made in its place
+        return str(caught.exception)
+
+    def test_valid_addresses_are_read_but_not_used_yet(self):
+        for url in (self.GOOD, "postgres://db.example/testbuddy", "POSTGRESQL://db.example/tb?sslmode=verify-full"):
+            with self.subTest(url=url):
+                self.assertEqual(dbmod.database_url({"TB_DATABASE_URL": f"  {url} "}), ("TB_DATABASE_URL", url))
+                self.assertIn("only use its own SQLite", self.refused({"TB_DATABASE_URL": url}, "TB_DATABASE_URL"))
+        # a Docker secret file: the first non-empty line, also with a byte order mark and Windows line endings
+        path = self.file("\ufeff\r\n   " + self.GOOD + "  \r\nnot this line\r\n")
+        self.assertEqual(dbmod.database_url({"TB_DATABASE_URL_FILE": path}), ("TB_DATABASE_URL_FILE", self.GOOD))
+        self.refused({"TB_DATABASE_URL_FILE": path}, "TB_DATABASE_URL_FILE")
+
+    def test_no_setting_means_sqlite(self):
+        for env in ({}, {"TB_DATABASE_URL": " ", "TB_DATABASE_URL_FILE": ""}):
+            with self.subTest(env=env):
+                self.assertIsNone(dbmod.database_url(env))
+                self.assertIsInstance(dbmod.open_database(self.dir, env)._b, dbmod.SQLiteBackend)
+
+    def test_both_settings_are_refused(self):
+        self.refused({"TB_DATABASE_URL": self.GOOD, "TB_DATABASE_URL_FILE": self.file(self.GOOD)},
+                     "TB_DATABASE_URL", "TB_DATABASE_URL_FILE")
+
+    def test_addresses_that_are_not_postgresql_with_a_database_are_refused(self):
+        for url in ("sqlite:///s3cret.db", "mysql://ada:s3cret@db.example/tb", "http://ada:s3cret@db.example/tb",
+                    "host=db.example dbname=tb password=s3cret", "db.example/s3cret",
+                    "postgresql://ada:s3cret@db.example:5432", "postgresql://ada:s3cret@db.example:5432/",
+                    "postgresql://ada:s3cret@[db.example/tb"):
+            with self.subTest(url=url):
+                self.refused({"TB_DATABASE_URL": url}, "TB_DATABASE_URL")
+                self.refused({"TB_DATABASE_URL_FILE": self.file(url)}, "TB_DATABASE_URL_FILE")
+
+    def test_unusable_settings_files_are_refused(self):
+        cases = {"missing": str(self.dir / "no-such-file"),
+                 "a folder": str(self.dir),
+                 "empty": self.file(" \r\n\t\n", "empty"),
+                 "not text": self.file(b"\xff\xfe\x00" + self.GOOD.encode(), "binary"),
+                 "too big": self.file(self.GOOD + "\n" + "#" * dbmod.MAX_URL_FILE, "big")}
+        for why, path in cases.items():
+            with self.subTest(why):
+                self.refused({"TB_DATABASE_URL_FILE": path}, "TB_DATABASE_URL_FILE")
+
+    def run_command(self, *args: str, passwords=()):
+        """python -m testbuddy_web <args>, with the made-up .env; returns its exit code."""
+        from testbuddy_web import __main__ as cli
+        with mock.patch("sys.argv", ["testbuddy_web", *args]), mock.patch("builtins.print"), \
+                mock.patch("getpass.getpass", side_effect=list(passwords)) as asked:
+            try:
+                cli.main()
+            except SystemExit as done:
+                return done.code
+            finally:
+                self.asked = asked.call_count
+        self.fail("the command did not exit")
+
+    def test_both_commands_read_env_first_and_open_the_servers_database(self):
+        data = self.dir / "data"
+        os.environ["TB_ENV_FILE"] = self.file("TB_DATABASE_URL=" + self.GOOD + "\n", "made-up.env")
+        for command in ("--create-admin", "--reset-password"):
+            with self.subTest(command), self.assertRaises(RuntimeError) as caught:
+                self.run_command(command, "ada", "--data-dir", str(data))
+            self.assertIn("TB_DATABASE_URL", str(caught.exception))   # the .env setting reached the command
+            self.assert_nothing_shown(caught.exception)
+            self.assertEqual(self.asked, 0)                            # stopped before asking for a password
+            os.environ.pop("TB_DATABASE_URL")                          # read from .env again by the next command
+        self.assertFalse(data.exists())                                # no SQLite made instead
+
+    def test_both_commands_still_use_sqlite_without_a_database_setting(self):
+        data = self.dir / "data"
+        os.environ["TB_ENV_FILE"] = self.file("TB_SOME_OTHER_SETTING=1\n", "made-up.env")
+        good, new = "fresh words 5521", "other words 6620"
+        self.assertEqual(self.run_command("--create-admin", "ada", "--data-dir", str(data), passwords=[good, good]), 0)
+        self.assertEqual(self.run_command("--reset-password", "ada", "--data-dir", str(data), passwords=[new, new]), 0)
+        db = Database(data / "testbuddy.db")
+        self.assertEqual([u["username"] for u in db.list_users()], ["ada"])
+        self.assertEqual(os.environ.get("TB_SOME_OTHER_SETTING"), "1")  # .env was read
 
 
 # recorded from main at 8bcb74f (before the backend seam)
