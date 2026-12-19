@@ -115,6 +115,10 @@ def now() -> str:
 class SQLiteBackend:
     """Everything that is specific to SQLite: connections, the login write transaction, making the tables, the id
     of a new row and reading a field of the JSON kept in a text column. Database holds the SQL that is the same."""
+    # SQL that differs between databases (postgres.PostgresBackend has its own); these are SQLite's, unchanged
+    nullable_id = "?"                     # a parameter compared with IS NULL
+    row_id = "rowid"                      # the column that identifies a login_attempts row
+    insert_ignore_secret = "INSERT OR IGNORE INTO server_secrets (name, value) VALUES (?,?)"
 
     def __init__(self, path: str):
         self.path = path
@@ -158,12 +162,17 @@ class SQLiteBackend:
         return f"json_extract({column}, '$.{key}')"
 
 
+class DatabaseUnavailable(RuntimeError):
+    """The database server cannot be reached (only for a database server; SQLite is a file)."""
+
+
 class Database:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, backend=None):
+        """backend: SQLiteBackend at path unless another is given (postgres.PostgresBackend; not switched on yet)."""
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._b = SQLiteBackend(self.path)
+        self._b = backend or SQLiteBackend(self.path)
         with self._b.connect() as c:
             self._b.create_schema(c)
             # projects arrived in version 0.7: everything made before belongs to the Default project
@@ -188,7 +197,7 @@ class Database:
     # ---------------------------------------------------------------- plans
 
     def list_plans(self, project_id: int | None = None) -> list[dict]:
-        data_row = self._b.json_field("r.test_data", "row")
+        data_row, n = self._b.json_field("r.test_data", "row"), self._b.nullable_id
         rows = self._exec(f"""SELECT p.id, p.name, p.updated, p.body,
                              (SELECT status FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_status,
                              (SELECT created FROM runs r WHERE r.plan_id = p.id ORDER BY r.id DESC LIMIT 1) AS last_run,
@@ -196,7 +205,7 @@ class Database:
                                 AND r.status IN ('PASSED','FAILED') GROUP BY COALESCE({data_row}, 0)
                                 HAVING COUNT(DISTINCT r.status) = 2) AS flaky,
                              p.baseline_run_id
-                             FROM plans p WHERE (? IS NULL OR p.project_id = ?) ORDER BY p.updated DESC""",
+                             FROM plans p WHERE ({n} IS NULL OR p.project_id = ?) ORDER BY p.updated DESC""",
                           (project_id, project_id))
         out = []
         for r in rows:
@@ -272,10 +281,11 @@ class Database:
 
     def analytics_records(self, project_id: int | None, since: str, limit: int = 5000) -> list[dict]:
         """Finished runs since a time, as run records for testbuddy.analytics (one key per plan and data row)."""
-        rows = self._exec("""SELECT r.id, r.plan_id, r.plan_name, r.status, r.started, r.created, r.seconds, r.steps,
+        n = self._b.nullable_id
+        rows = self._exec(f"""SELECT r.id, r.plan_id, r.plan_name, r.status, r.started, r.created, r.seconds, r.steps,
                              r.diagnosis, r.test_data, p.updated AS plan_updated FROM runs r
                              LEFT JOIN plans p ON p.id = r.plan_id
-                             WHERE (? IS NULL OR r.project_id = ?) AND r.created >= ?
+                             WHERE ({n} IS NULL OR r.project_id = ?) AND r.created >= ?
                              AND r.status IN ('PASSED','FAILED','BLOCKED','ERROR') ORDER BY r.id DESC LIMIT ?""",
                           (project_id, project_id, since, limit))
         out = []
@@ -298,7 +308,8 @@ class Database:
         return self._run_dict(rows[0]) if rows else None
 
     def list_runs(self, limit: int = 100, plan_id: int | None = None, project_id: int | None = None) -> list[dict]:
-        rows = self._exec("SELECT * FROM runs WHERE (? IS NULL OR plan_id=?) AND (? IS NULL OR project_id=?) "
+        n = self._b.nullable_id
+        rows = self._exec(f"SELECT * FROM runs WHERE ({n} IS NULL OR plan_id=?) AND ({n} IS NULL OR project_id=?) "
                           "ORDER BY id DESC LIMIT ?", (plan_id, plan_id, project_id, project_id, limit))
         out = []
         for r in rows:
@@ -344,8 +355,7 @@ class Database:
     def server_secret(self, name: str) -> bytes:
         """A random secret kept in this database (made on first use; the same in every server process)."""
         with self._lock, self._b.connect() as c:
-            c.execute("INSERT OR IGNORE INTO server_secrets (name, value) VALUES (?,?)",
-                      (name, secrets.token_bytes(32).hex()))
+            c.execute(self._b.insert_ignore_secret, (name, secrets.token_bytes(32).hex()))
             return bytes.fromhex(c.execute("SELECT value FROM server_secrets WHERE name=?",
                                            (name,)).fetchone()["value"])
 
@@ -382,7 +392,7 @@ class Database:
     def login_succeeded(self, user_id: int, attempt_ids: list[int]) -> None:
         """The password was right: this attempt does not count, and the account's failures start over."""
         with self._lock, self._b.connect() as c:
-            c.executemany("DELETE FROM login_attempts WHERE rowid=?", [(i,) for i in attempt_ids])
+            c.executemany(f"DELETE FROM login_attempts WHERE {self._b.row_id}=?", [(i,) for i in attempt_ids])
             c.execute("UPDATE users SET failures=0, locked_until=0, last_login=? WHERE id=?", (now(), user_id))
 
     def login_attempt_rows(self) -> int:

@@ -123,6 +123,46 @@ jobs:
         working-directory: web/frontend
         run: npm audit --package-lock-only --audit-level=high
 
+  tests-postgres:
+    # E5.2 (M2b-2): Test Buddy's PostgreSQL storage against a real PostgreSQL. Not a required check yet, and Test Buddy
+    # cannot be switched to PostgreSQL yet (open_database refuses the setting). The server runs only on this runner,
+    # on 127.0.0.1, with a random password made for this run (masked, never printed); the image is pinned by its digest.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install (the CI set, the only one with psycopg)
+        run: python requirements/install.py ci
+      - name: Start PostgreSQL 17 on 127.0.0.1 (a throwaway database for this run)
+        run: |
+          password=$(python -c "import secrets; print(secrets.token_hex(24))")
+          echo "::add-mask::$password"
+          docker run -d --name tb-postgres -p 127.0.0.1:5432:5432 -e POSTGRES_USER=testbuddy -e POSTGRES_DB=testbuddy \
+            -e POSTGRES_PASSWORD="$password" \
+            postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+          for i in $(seq 1 60); do docker exec tb-postgres pg_isready -q -h 127.0.0.1 -U testbuddy -d testbuddy && break; sleep 1; done
+          docker exec tb-postgres pg_isready -h 127.0.0.1 -U testbuddy -d testbuddy
+          echo "TB_TEST_POSTGRES_URL=postgresql://testbuddy:$password@127.0.0.1:5432/testbuddy" >> "$GITHUB_ENV"
+      - name: PostgreSQL tests, with Python's internet access cut off (all 26 must run; a skipped or missing one fails)
+        working-directory: web/backend
+        # python -c, not a script read from stdin: the tests start separate processes ("spawn"), which re-read a main
+        # script file but cannot re-read stdin
+        run: |
+          python -c '
+          import sys
+          sys.path[:0] = ["../../engine/tests"]
+          import no_skips, offline_guard
+          offline_guard.install()
+          failed = no_skips.main("26", "postgres_tests.py", "postgres_tests")
+          if offline_guard.attempts:
+              print("OFFLINE GUARD: these tests tried to reach outside this computer:", sorted(set(offline_guard.attempts)),
+                    file=sys.stderr)
+          sys.exit(1 if failed or offline_guard.attempts else 0)
+          '
+
   demo-plans:
     name: ${{ matrix.check }}
     strategy:
