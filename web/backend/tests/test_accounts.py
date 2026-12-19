@@ -50,7 +50,13 @@ class AccountTests(unittest.TestCase):
 
     @contextmanager
     def db(self, path=None):
-        con = sqlite3.connect(path or Path(self.tmp.name) / "testbuddy.db")
+        """A connection to the app's own database, through its backend; with a path, a bare SQLite file (to build
+        an old-format database before Test Buddy opens it)."""
+        if path is None:
+            with self.app.state.db._b.connect() as con:
+                yield con
+            return
+        con = sqlite3.connect(path)
         try:
             with con:
                 yield con

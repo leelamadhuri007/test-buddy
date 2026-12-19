@@ -10,7 +10,6 @@ import getpass
 import sys
 import threading
 import webbrowser
-from pathlib import Path
 
 
 def server_options(env=None) -> dict:
@@ -30,8 +29,8 @@ def server_options(env=None) -> dict:
 def reset_password(username: str, data_dir: str | None) -> int:
     from . import auth
     from .app import DEFAULT_DATA
-    from .db import Database
-    db = Database(Path(data_dir or DEFAULT_DATA) / "testbuddy.db")
+    from .db import open_database
+    db = open_database(data_dir or DEFAULT_DATA)
     row = db.user_row(auth.clean_username(username) or "")
     if not row:
         print(f"No account called {username}. Accounts: {', '.join(u['username'] for u in db.list_users()) or 'none'}")
@@ -56,8 +55,8 @@ def create_admin(username: str, data_dir: str | None) -> int:
     visitors from elsewhere. Only while there are no accounts."""
     from . import auth
     from .app import DEFAULT_DATA
-    from .db import Database
-    db = Database(Path(data_dir or DEFAULT_DATA) / "testbuddy.db")
+    from .db import open_database
+    db = open_database(data_dir or DEFAULT_DATA)
     if db.count_users():
         print("Test Buddy is already set up: log in instead (or use --reset-password). Nothing changed.")
         return 1
