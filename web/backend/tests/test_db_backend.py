@@ -9,14 +9,16 @@ Run:  cd web/backend/tests && python -m unittest test_db_backend"""
 from __future__ import annotations
 
 import os
+import re
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
 import traceback
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -358,6 +360,151 @@ class DatabaseSettingsTests(unittest.TestCase):
         db = Database(data / "testbuddy.db")
         self.assertEqual([u["username"] for u in db.list_users()], ["ada"])
         self.assertEqual(os.environ.get("TB_SOME_OTHER_SETTING"), "1")  # .env was read
+
+
+class Recording:
+    """A connection that keeps the text of every statement run on it."""
+
+    def __init__(self, c, seen: list):
+        self._c, self._seen = c, seen
+
+    def execute(self, sql, *args):
+        self._seen.append(sql)
+        return self._c.execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        self._seen.append(sql)
+        return self._c.executemany(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+
+def recorded_sql(path) -> list[str]:
+    """Every statement the database layer runs for the scenario and for reading everything back."""
+    seen: list[str] = []
+    db = Database(path)
+    for name in ("connect", "write_transaction"):
+        original = getattr(db._b, name)
+
+        @contextmanager
+        def recording(original=original):
+            with original() as c:
+                yield Recording(c, seen)
+        setattr(db._b, name, recording)
+    scenario(db)
+    db.list_plans(), db.list_plans(1), db.flaky(1), db.list_runs(), db.list_runs(plan_id=1, project_id=2)
+    db.analytics_records(None, "2000"), db.analytics_records(2, "2000"), db.ai_usage_totals(), db.list_projects()
+    return seen
+
+
+class SQLTextTests(unittest.TestCase):
+    """E5.2 M2b-2: the SQL that differs between SQLite and PostgreSQL comes from the backend. SQLite's is unchanged."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.seen = recorded_sql(Path(self.tmp.name) / "testbuddy.db")
+
+    def test_sqlite_runs_the_same_sql_as_before(self):
+        b = dbmod.SQLiteBackend
+        self.assertEqual((b.nullable_id, b.row_id), ("?", "rowid"))
+        joined = "\n".join(self.seen)
+        for text in ("INSERT OR IGNORE INTO server_secrets (name, value) VALUES (?,?)",
+                     "DELETE FROM login_attempts WHERE rowid=?",
+                     "SELECT * FROM runs WHERE (? IS NULL OR plan_id=?) AND (? IS NULL OR project_id=?) "
+                     "ORDER BY id DESC LIMIT ?",
+                     "FROM plans p WHERE (? IS NULL OR p.project_id = ?) ORDER BY p.updated DESC",
+                     "WHERE (? IS NULL OR r.project_id = ?) AND r.created >= ?",
+                     "GROUP BY COALESCE(json_extract(r.test_data, '$.row'), 0)"):
+            self.assertIn(text, joined)
+        self.assertNotIn("{", joined.replace("'{}'", ""))                # no placeholder left unfilled
+
+    def test_no_placeholder_characters_inside_sql_literals(self):
+        """PostgreSQL's connection turns every "?" into a parameter and doubles every "%": safe only while no SQL
+        literal (text in quotes) holds either. Checked for db.py's statements and postgres.py's own SQL."""
+        from testbuddy_web import postgres
+        pg = postgres.PostgresBackend
+        statements = self.seen + [postgres.POSTGRES_SCHEMA, pg.nullable_id, pg.insert_ignore_secret,
+                                  pg.json_field(pg, "r.test_data", "row")]
+        for sql in statements:
+            for literal in re.findall(r"'[^']*'", sql):
+                self.assertFalse(set(literal) & {"?", "%"}, (literal, sql))
+
+
+class PostgresPiecesTests(unittest.TestCase):
+    """The parts of postgres.py that need no PostgreSQL server and no psycopg (the rest: postgres_tests.py)."""
+
+    def test_rows_read_like_sqlite_rows(self):
+        from testbuddy_web.postgres import Row
+        r = Row((7, "Ada"), {"id": 0, "name": 1})
+        self.assertEqual((r[0], r["name"], r.keys(), tuple(r), dict(r)),
+                         (7, "Ada", ["id", "name"], (7, "Ada"), {"id": 7, "name": "Ada"}))
+        with self.assertRaises(KeyError):
+            r["missing"]
+
+    def test_statements_are_sent_as_psycopg_expects(self):
+        from testbuddy_web import postgres
+
+        class FakeCursor:
+            def __init__(self, sent, description):
+                self.sent, self.description = sent, description
+
+            def execute(self, sql, args):
+                self.sent.append((sql, args))
+
+            def executemany(self, sql, seq):
+                self.sent.append((sql, seq))
+
+            def fetchall(self):
+                return ["row"]
+
+            def fetchone(self):
+                return "row"
+
+        class FakeConnection:
+            def __init__(self):
+                self.sent, self.description = [], None
+
+            def cursor(self, row_factory):
+                return FakeCursor(self.sent, self.description)
+
+        fake = FakeConnection()
+        c = postgres._Connection(fake)
+        self.assertEqual(c.execute("UPDATE t SET a=? WHERE b=? AND c=5 % 2", (True, None)).fetchall(), [])
+        self.assertIsNone(c.execute("DELETE FROM t").fetchone())        # no rows, as in SQLite (psycopg would raise)
+        c.executemany("DELETE FROM t WHERE id=?", [(1,), (False,)])
+        self.assertEqual(fake.sent, [("UPDATE t SET a=%s WHERE b=%s AND c=5 %% 2", (1, None)),
+                                     ("DELETE FROM t", ()), ("DELETE FROM t WHERE id=%s", [(1,), (0,)])])
+        fake.description = ("a column",)
+        self.assertEqual(c.execute("SELECT 1").fetchall(), ["row"])
+
+    def test_passwords_are_hidden_in_every_form(self):
+        from testbuddy_web.postgres import hide
+        self.assertEqual(hide("at s3cret%25x and s3cret%x", "s3cret%25x", "s3cret%x", ""), "at *** and ***")
+        self.assertEqual(hide("nothing here", ""), "nothing here")
+
+    def test_sqlite_installations_never_load_psycopg(self):
+        """psycopg is imported only when a PostgreSQL backend is made: the app, postgres.py and an SQLite database work
+        without it (the Windows jobs, Docker and the normal installation do not have it)."""
+        code = ("import sys, tempfile; sys.path.insert(0, '.')\n"
+                "import testbuddy_web.app, testbuddy_web.postgres\n"
+                "from testbuddy_web.db import open_database\n"
+                "d = tempfile.mkdtemp(); open_database(d, env={}).create_project('x')\n"
+                "print('psycopg' in sys.modules or 'psycopg_pool' in sys.modules)")
+        out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "False"), out.stderr[-2000:])
+
+    def test_a_postgresql_address_never_reaches_the_postgresql_backend(self):
+        """Not switched on yet: open_database refuses the setting before anything of postgres.py runs."""
+        from testbuddy_web import postgres
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(postgres.PostgresBackend, "__init__", side_effect=AssertionError("used")) as made:
+            with self.assertRaisesRegex(RuntimeError, "can only use its own SQLite database"):
+                dbmod.open_database(d, env={"TB_DATABASE_URL": "postgresql://tb:pw@db.example:5432/testbuddy"})
+        made.assert_not_called()
+
 
 
 # recorded from main at 8bcb74f (before the backend seam)
