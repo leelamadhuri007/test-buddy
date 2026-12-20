@@ -192,7 +192,7 @@ def _instance_worker(url, path, hold, barrier, results, guard):
 def _holding_worker(url, path, ready, guard):
     """A separate process (a server) that opens the database and keeps it until it is killed."""
     _guard(guard)
-    Database(path, backend=PostgresBackend(url))
+    db = Database(path, backend=PostgresBackend(url))
     ready.set()
     time.sleep(600)
 
