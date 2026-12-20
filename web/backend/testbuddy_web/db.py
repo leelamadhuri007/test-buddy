@@ -145,6 +145,15 @@ class SQLiteBackend:
                 raise
             c.execute("COMMIT")
 
+    def claim_instance(self) -> None:
+        """Nothing on SQLite: its file is in the data folder of one installation (unchanged behaviour)."""
+
+    def release_instance(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
     def create_schema(self, c) -> None:
         c.executescript(SCHEMA)
         for table, column, kind in (("runs", "diagnosis", "TEXT"), ("plans", "baseline_run_id", "INTEGER"),
@@ -185,6 +194,16 @@ class Database:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._b = backend or SQLiteBackend(self.path)
+        # every server and command opens the database here: on PostgreSQL, refused while another one uses it, before
+        # the start-up steps below (which assume no other server's runs are in progress)
+        self._b.claim_instance()
+        try:
+            self._start()
+        except BaseException:
+            self._b.release_instance()
+            raise
+
+    def _start(self) -> None:
         with self._b.connect() as c:
             self._b.create_schema(c)
             # projects arrived in version 0.7: everything made before belongs to the Default project
@@ -196,6 +215,10 @@ class Database:
             # a run that was in progress when the server stopped can never finish: say so
             c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
                       "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
+
+    def close(self) -> None:
+        """Done with the database (a command's end): on PostgreSQL this releases the single-instance lock."""
+        self._b.close()
 
     def _exec(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock, self._b.connect() as c:
