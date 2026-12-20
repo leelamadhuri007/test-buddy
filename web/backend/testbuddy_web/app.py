@@ -23,7 +23,7 @@ from testbuddy.plan import Plan, PlanError, app_file_exists, plan_from_dict
 from . import accounts, appfiles
 from .accounts import audit, can_see, current_project, me
 from .api_recorder import ApiRecorder, ApiRecorderError
-from .db import now as _now, open_database
+from .db import DatabaseUnavailable, now as _now, open_database
 from .explorer import Explorer, ExplorerError
 from .recorder import Recorder, RecorderError
 from .runs import RunBusy, RunManager
@@ -280,6 +280,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     app.state.api_recorder = api_recorder
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
     accounts.install(app, db)                     # logins, roles, projects, activity log
+    app.add_exception_handler(DatabaseUnavailable, lambda request, e: accounts.database_unavailable())
     install_security_headers(app)                 # added last, so it also covers the guard's own answers
 
     # ---------------------------------------------------------------- status

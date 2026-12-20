@@ -327,9 +327,9 @@ class DatabaseSettingsTests(unittest.TestCase):
                 self.refused({"TB_DATABASE_URL_FILE": path}, "TB_DATABASE_URL_FILE")
 
     def run_command(self, *args: str, passwords=()):
-        """python -m testbuddy_web <args>, with the made-up .env; returns its exit code."""
+        """python -m testbuddy_web <args>, with the made-up .env; returns its exit code (self.printed: its output)."""
         from testbuddy_web import __main__ as cli
-        with mock.patch("sys.argv", ["testbuddy_web", *args]), mock.patch("builtins.print"), \
+        with mock.patch("sys.argv", ["testbuddy_web", *args]), mock.patch("builtins.print") as printed, \
                 mock.patch("getpass.getpass", side_effect=list(passwords)) as asked:
             try:
                 cli.main()
@@ -337,16 +337,20 @@ class DatabaseSettingsTests(unittest.TestCase):
                 return done.code
             finally:
                 self.asked = asked.call_count
+                self.printed = "\n".join(" ".join(map(str, c.args)) for c in printed.call_args_list)
         self.fail("the command did not exit")
 
     def test_both_commands_read_env_first_and_open_the_servers_database(self):
         data = self.dir / "data"
         os.environ["TB_ENV_FILE"] = self.file("TB_DATABASE_URL=" + self.GOOD + "\n", "made-up.env")
         for command in ("--create-admin", "--reset-password"):
-            with self.subTest(command), self.assertRaises(RuntimeError) as caught:
-                self.run_command(command, "ada", "--data-dir", str(data))
-            self.assertIn("TB_DATABASE_URL", str(caught.exception))   # the .env setting reached the command
-            self.assert_nothing_shown(caught.exception)
+            with self.subTest(command):
+                self.assertEqual(self.run_command(command, "ada", "--data-dir", str(data)), 2)   # no traceback
+            self.assertIn("TB_DATABASE_URL", self.printed)             # the .env setting reached the command
+            self.assertTrue(self.printed.startswith("The command stopped: "), self.printed)
+            self.assertNotIn("Traceback", self.printed)
+            for secret in self.SECRETS:
+                self.assertNotIn(secret, self.printed)
             self.assertEqual(self.asked, 0)                            # stopped before asking for a password
             os.environ.pop("TB_DATABASE_URL")                          # read from .env again by the next command
         self.assertFalse(data.exists())                                # no SQLite made instead

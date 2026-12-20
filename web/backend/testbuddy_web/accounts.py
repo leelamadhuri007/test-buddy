@@ -17,8 +17,11 @@ Something in a project you cannot see answers "not found", so its existence is n
 """
 from __future__ import annotations
 
+import json
+import logging
 import time
 from contextvars import ContextVar
+from urllib.parse import unquote_plus
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -28,13 +31,63 @@ from pydantic import BaseModel, Field
 from starlette.routing import Match
 
 from . import auth
-from .db import Database, now
+from .db import Database, DatabaseUnavailable, now
 
 CURRENT_USER: ContextVar[dict | None] = ContextVar("tb_user", default=None)
 _TRUSTED_ORIGINS_ENV = "TB_TRUSTED_ORIGINS"
 REQUESTED_PROJECT: ContextVar[str] = ContextVar("tb_project", default="")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 LOCAL_HOSTS = ("127.0.0.1", "::1", "localhost", "testclient")
+UNAVAILABLE = ("Test Buddy cannot reach its database right now. Try again in a minute; if this keeps happening, "
+               "tell your administrator.")
+NUL_REFUSED = ("The text contains a NUL character (\\u0000), which Test Buddy cannot store. Remove it and try "
+               "again.")
+OUTAGE_LOG_EVERY = 30.0            # seconds between two "database not reachable" lines in the server log
+_log = logging.getLogger("testbuddy_web")
+_outage_logged = {"at": None}
+
+
+def database_unavailable() -> JSONResponse:
+    """The answer while the database cannot be reached: one fixed text (never the error's own, which names the
+    server), Retry-After, and one line in the server log at most every OUTAGE_LOG_EVERY seconds, without details."""
+    at = time.monotonic()
+    if _outage_logged["at"] is None or at - _outage_logged["at"] >= OUTAGE_LOG_EVERY:
+        _outage_logged["at"] = at
+        _log.warning("Test Buddy cannot reach its database: requests are answered with 503 until it is back.")
+    return JSONResponse({"detail": UNAVAILABLE}, status_code=503, headers={"Retry-After": "30"})
+
+
+def has_nul(value) -> bool:
+    """A NUL character in any string, key or value of parsed JSON, at any depth (no recursion: depth is free)."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            if "\x00" in v:
+                return True
+        elif isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+    return False
+
+
+async def nul_input(request: Request) -> bool:
+    """A NUL character in the path, the query or the JSON body (raw, %00 or \\u0000). PostgreSQL cannot store one
+    in text, so it is refused before any route runs, for both databases. The body is read once and kept: the route
+    still gets it unchanged. A body that is not JSON is left to the route, which answers as before."""
+    if "\x00" in request.scope["path"] or "\x00" in unquote_plus(request.scope["query_string"].decode("latin-1")):
+        return True
+    if request.method in SAFE_METHODS:
+        return False
+    body = await request.body()
+    if not body:
+        return False
+    try:
+        return has_nul(json.loads(body))
+    except (ValueError, RecursionError):
+        return False
 
 
 class LoginBody(BaseModel):
@@ -161,14 +214,23 @@ def install(app: FastAPI, db: Database) -> None:
         token = request.cookies.get(auth.COOKIE)
         user = None
         if token:
-            user = await run_in_threadpool(db.session_user, auth.token_hash(token), auth.SESSION_IDLE,
-                                           auth.SESSION_MAX)
+            try:
+                user = await run_in_threadpool(db.session_user, auth.token_hash(token), auth.SESSION_IDLE,
+                                               auth.SESSION_MAX)
+            except DatabaseUnavailable:                # fail closed, but not 401: the page would log everyone out
+                return database_unavailable()
         CURRENT_USER.set(user)
         REQUESTED_PROJECT.set(request.headers.get("x-project", ""))
         template, other_method = route_template(app, request.scope)
         need = auth.needed_role(request.method, template) if template else None
-        if need == auth.PUBLIC:
+
+        async def to_route():                          # only requests that reach a route are read for NUL
+            if await nul_input(request):
+                return JSONResponse({"detail": NUL_REFUSED}, status_code=400)
             return await call_next(request)
+
+        if need == auth.PUBLIC:
+            return await to_route()
         if not user:
             return JSONResponse({"detail": "Please log in."}, status_code=401)
         if template is None:
@@ -180,7 +242,7 @@ def install(app: FastAPI, db: Database) -> None:
         if auth.RANK[user["role"]] < auth.RANK[need]:
             return JSONResponse({"detail": f"Your role ({user['role']}) cannot do this: it needs {need}."},
                                 status_code=403)
-        return await call_next(request)
+        return await to_route()
 
     def start_session(request: Request, response: Response, user_id: int) -> None:
         old = request.cookies.get(auth.COOKIE)
