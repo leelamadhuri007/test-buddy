@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from urllib.parse import unquote, urlsplit
 
-from .db import DatabaseUnavailable
+from .db import DatabaseProblem, DatabaseUnavailable
 
 SCHEMA_VERSION = 1                                     # the newest schema this version knows; a newer one is refused
 SCHEMA_LOCK = int.from_bytes(b"tbschema", "big")       # pg_advisory_xact_lock keys (fit in a signed 64-bit number)
@@ -119,7 +119,7 @@ CREATE TABLE schema_version (
 """
 
 
-class SchemaRefused(RuntimeError):
+class SchemaRefused(DatabaseProblem):
     """The database's schema is not one this version can use. Nothing in the database was changed."""
 
 
@@ -218,6 +218,7 @@ class PostgresBackend:
         from psycopg_pool import ConnectionPool, NullConnectionPool, PoolTimeout
 
         self._psycopg, self._pool_timeout = psycopg, PoolTimeout
+        self._busy = (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable)   # statement_/lock_timeout
         self.setting = setting
         try:
             raw = urlsplit(url).password or ""                    # as written in the address (maybe %-encoded)
@@ -232,8 +233,8 @@ class PostgresBackend:
         except psycopg.Error:
             info = None
         if info is None:
-            raise RuntimeError(f"{setting} is not a valid PostgreSQL address. Check it (it is not shown here: it "
-                               "may hold a password).")
+            raise DatabaseProblem(f"{setting} is not a valid PostgreSQL address. Check it (it is not shown here: it "
+                                  "may hold a password).")
         self._secrets += (str(info.get("password") or ""),)
         self._where = f"{info.get('host') or 'localhost'}:{info.get('port') or 5432}/{info.get('dbname') or ''}"
         kwargs = {"application_name": "testbuddy"}
@@ -282,8 +283,8 @@ class PostgresBackend:
     @contextmanager
     def connect(self):
         """One transaction on a pooled connection: committed when the block ends, rolled back on any error. No free
-        connection within `wait` seconds, or the connection lost: DatabaseUnavailable. (Lost during the commit itself,
-        the commit may or may not have happened, as with any database server.)"""
+        connection within `wait` seconds, the connection lost, or a statement or lock timeout: DatabaseUnavailable.
+        (Lost during the commit itself, the commit may or may not have happened, as with any database server.)"""
         problem = None
         try:
             conn = self._pool.getconn()
@@ -296,9 +297,13 @@ class PostgresBackend:
                 with conn:                                     # commits, or rolls back on an error
                     yield _Connection(conn)
             except self._psycopg.OperationalError as e:
-                if not conn.broken:
+                if isinstance(e, self._busy):                  # waited too long: the same answer as unreachable
+                    problem = (f"Test Buddy's PostgreSQL database ({self.setting}) at {self._where} is too busy: a "
+                               "statement or a lock waited too long.")
+                elif not conn.broken:
                     raise
-                problem = self._unreachable(e)
+                else:
+                    problem = self._unreachable(e)
             if problem:
                 unavailable(problem)
         finally:

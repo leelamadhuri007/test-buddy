@@ -162,8 +162,20 @@ class SQLiteBackend:
         return f"json_extract({column}, '$.{key}')"
 
 
-class DatabaseUnavailable(RuntimeError):
+class DatabaseProblem(RuntimeError):
+    """The database cannot be used: a database setting is refused, the server cannot be reached, or its schema is
+    refused. The message says what to do and never shows a password or the address."""
+
+
+class DatabaseUnavailable(DatabaseProblem):
     """The database server cannot be reached (only for a database server; SQLite is a file)."""
+
+
+def is_database_error(error: BaseException) -> bool:
+    """An error from the database itself (sqlite3, psycopg or its pool), whose text may describe the server. psycopg
+    is recognised by its module, so SQLite installations never load it."""
+    return isinstance(error, (sqlite3.Error, DatabaseProblem)) or any(
+        c.__module__.split(".")[0] in ("psycopg", "psycopg_pool") for c in type(error).__mro__)
 
 
 class Database:
@@ -267,6 +279,9 @@ class Database:
         for k in ("device", "steps", "approval", "diagnosis", "test_data"):
             if k in fields and fields[k] is not None and not isinstance(fields[k], str):
                 fields[k] = json.dumps(fields[k])
+        for k, v in fields.items():          # run text made by Test Buddy (e.g. an error quoting the tested app)
+            if isinstance(v, str) and "\x00" in v:
+                fields[k] = v.replace("\x00", "\ufffd")   # PostgreSQL cannot store NUL in text: the same on SQLite
         cols = ", ".join(f"{k}=?" for k in fields)
         self._exec(f"UPDATE runs SET {cols} WHERE id=?", (*fields.values(), run_id))
 
@@ -514,18 +529,18 @@ def database_url(env=None) -> tuple[str, str] | None:
     env = os.environ if env is None else env
     url, file = ((env.get(name) or "").strip() for name in DATABASE_SETTINGS)
     if url and file:
-        raise RuntimeError("TB_DATABASE_URL and TB_DATABASE_URL_FILE are both set: set only one of them.")
+        raise DatabaseProblem("TB_DATABASE_URL and TB_DATABASE_URL_FILE are both set: set only one of them.")
     if file:
         setting = "TB_DATABASE_URL_FILE"
         try:
             if Path(file).stat().st_size > MAX_URL_FILE:
-                raise RuntimeError(f"The file named by {setting} is too big for a database address.")
+                raise DatabaseProblem(f"The file named by {setting} is too big for a database address.")
             text = Path(file).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
-            raise RuntimeError(f"The file named by {setting} cannot be read as text.") from None
+            raise DatabaseProblem(f"The file named by {setting} cannot be read as text.") from None
         url = next((line.strip() for line in text.splitlines() if line.strip()), "")
         if not url:
-            raise RuntimeError(f"The file named by {setting} is empty.")
+            raise DatabaseProblem(f"The file named by {setting} is empty.")
     elif url:
         setting = "TB_DATABASE_URL"
     else:
@@ -535,8 +550,8 @@ def database_url(env=None) -> tuple[str, str] | None:
     except ValueError:
         parts = None
     if not parts or parts.scheme not in ("postgresql", "postgres") or not parts.path.strip("/"):
-        raise RuntimeError(f"{setting} must be a postgresql:// address that names the database, "
-                           "e.g. postgresql://user@host:5432/testbuddy.")
+        raise DatabaseProblem(f"{setting} must be a postgresql:// address that names the database, "
+                              "e.g. postgresql://user@host:5432/testbuddy.")
     return setting, url
 
 
@@ -545,6 +560,6 @@ def open_database(data_dir: str | Path, env=None) -> Database:
     refused, never silently replaced by SQLite: it is not supported yet."""
     server = database_url(env)
     if server:
-        raise RuntimeError(f"{server[0]} is set, but this version of Test Buddy can only use its own SQLite "
-                           "database. Remove the setting to use SQLite in the data folder.")
+        raise DatabaseProblem(f"{server[0]} is set, but this version of Test Buddy can only use its own SQLite "
+                              "database. Remove the setting to use SQLite in the data folder.")
     return Database(Path(data_dir) / "testbuddy.db")

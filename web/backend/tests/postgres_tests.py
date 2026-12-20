@@ -22,8 +22,9 @@ import threading
 import time
 import traceback
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -32,8 +33,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import psycopg  # noqa: E402
 from psycopg.rows import dict_row  # noqa: E402
 
+from fastapi.testclient import TestClient  # noqa: E402
+
+from testbuddy.drivers.fake import FakeDriver  # noqa: E402
+from testbuddy_web import __main__ as cli, accounts  # noqa: E402
 from testbuddy_web.db import Database, DatabaseUnavailable  # noqa: E402
 from testbuddy_web.postgres import TABLES, PostgresBackend, SchemaRefused  # noqa: E402
+from test_api import GOOD, SHOP, fake_doctor, logged_in  # noqa: E402
 from test_db_backend import EXPECTED_ROWS, VARYING, scenario  # noqa: E402
 
 BASE = os.environ.get("TB_TEST_POSTGRES_URL", "")
@@ -649,6 +655,148 @@ class CredentialTests(PgCase):
         self.assertEqual(b.describe(), f"127.0.0.1:{urlsplit(BASE).port or 5432}/{database}")
         for what, text in (("describe", b.describe()), ("repr", repr(b)), ("the pool's repr", repr(b._pool))):
             self.assert_hidden(text, what)
+
+
+class AppTests(PgCase):
+    """The web app built over PostgreSQL (here only: the server itself still refuses a database server). An outage
+    answers 503 with the security headers, never 401 or a bare 500, shows nothing about the server, writes nothing,
+    and the same session works once the server is back; NUL is refused (400) as on SQLite."""
+
+    def setUp(self):
+        super().setUp()
+        accounts._outage_logged["at"] = None
+
+    def app(self, url: str = "", **options):
+        from testbuddy_web.app import create_app
+        self.db = self.database(url, **options)
+        with mock.patch("testbuddy_web.app.open_database", return_value=self.db):
+            app = create_app(self.path.parent, driver_factory=lambda plan, s: FakeDriver(SHOP), doctor=fake_doctor)
+        self.addCleanup(lambda: [t.join(10) for t in app.state.manager.threads])
+        return app
+
+    relay, via = OutageTests.relay, OutageTests.via
+
+    def assert_unavailable(self, r, *secrets_: str) -> None:
+        self.assertEqual(r.status_code, 503, r.text)
+        self.assertEqual(r.json(), {"detail": accounts.UNAVAILABLE})
+        self.assertEqual(r.headers["retry-after"], "30")
+        for name in ("x-content-type-options", "x-frame-options", "content-security-policy", "cache-control"):
+            self.assertIn(name, r.headers)
+        shown = r.text + str(r.headers)
+        for text in ("127.0.0.1", self.schema, "psycopg", *secrets_):
+            self.assertNotIn(text, shown)
+        self.assert_hidden(shown, "the answer")
+
+    def test_a_request_while_the_server_is_away_answers_503_then_works_again(self):
+        proxy = self.relay()
+        c = logged_in(self.app(self.via(proxy), wait=2.0))
+        anon = TestClient(c.app, headers={"X-TestBuddy": "1"})
+        proxy.stop()
+        with captured_logs() as logs:
+            started = time.monotonic()
+            self.assert_unavailable(c.get("/api/plans"))              # the guard's session lookup
+            self.assertLess(time.monotonic() - started, 15)
+            r = anon.post("/api/auth/login", json={"username": "admin", "password": "wrong words 1111"})
+            self.assert_unavailable(r)
+            self.assertNotIn("set-cookie", r.headers)
+            proxy.start()
+            deadline, r = time.monotonic() + 60, None
+            while time.monotonic() < deadline and (r is None or r.status_code == 503):
+                r = c.get("/api/plans")
+                time.sleep(0.2)
+        self.assertEqual(r.status_code, 200, r.text)                     # the same session, no restart
+        self.assertEqual(self.sql("SELECT count(*) FROM login_attempts"), [(0,)])   # the login was not counted
+        self.assert_hidden(logs.getvalue(), "the log")
+        self.assertIn("answered with 503", logs.getvalue())
+
+    def test_a_connection_lost_during_a_write_request_answers_503_and_writes_nothing(self):
+        proxy = self.relay()
+        c = logged_in(self.app(self.via(proxy), wait=2.0))
+        before = self.snapshot()
+        real = self.db._b.connect
+
+        @contextmanager
+        def connect():
+            with real() as conn:
+                execute = conn.execute
+
+                def cut(sql, args=()):
+                    if sql.startswith("INSERT INTO plans"):
+                        proxy.drop()                                       # lost in the middle of the request
+                    return execute(sql, args)
+                conn.execute = cut
+                yield conn
+        with mock.patch.object(self.db._b, "connect", connect):
+            self.assert_unavailable(c.post("/api/plans", json={"plan": GOOD}))
+        self.assertEqual(self.snapshot(), before)                          # no plan, no audit line
+        self.assertEqual(c.post("/api/plans", json={"plan": GOOD}).status_code, 201)
+
+    def test_a_lock_held_too_long_answers_503_not_500(self):
+        c = logged_in(self.app(lock_seconds=1.0))
+        with psycopg.connect(BASE) as other:                               # holds the plans table, not committed
+            other.execute(f'LOCK TABLE "{self.schema}".plans IN ACCESS EXCLUSIVE MODE')
+            started = time.monotonic()
+            self.assert_unavailable(c.post("/api/plans", json={"plan": GOOD}))
+            self.assertLess(time.monotonic() - started, 10)
+            other.rollback()
+        self.assertEqual(self.sql("SELECT count(*) FROM plans"), [(0,)])
+        self.assertEqual(c.post("/api/plans", json={"plan": GOOD}).status_code, 201)
+
+    def test_a_statement_over_the_time_limit_is_unavailable_without_the_drivers_text(self):
+        b = self.backend(statement_seconds=1.0)
+        with self.assertRaises(DatabaseUnavailable) as e:
+            with b.connect() as c:
+                c.execute("SELECT pg_sleep(5)")
+        self.assertIn("too busy", str(e.exception))
+        self.assertNotIn("canceling statement", str(e.exception))          # PostgreSQL's own words are not kept
+        self.assert_error_hidden(e.exception)
+        with b.connect() as c:                                             # the connection is still usable
+            self.assertEqual(c.execute("SELECT 1").fetchone()[0], 1)
+
+    def test_nul_input_is_refused_before_postgresql_sees_it(self):
+        c = logged_in(self.app())
+        before = self.snapshot()
+        for body in ({"plan": {**GOOD, "name": "a\x00b"}}, {"plan": {**GOOD, "steps": [{"action": "type",
+                                                                                           "value": "\x00"}]}}):
+            r = c.post("/api/plans", json=body)
+            self.assertEqual((r.status_code, r.json()), (400, {"detail": accounts.NUL_REFUSED}))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_nul_in_a_run_message_is_saved_as_a_replacement_character(self):
+        db = self.database()
+        run_id = db.create_run(None, "nul", [])
+        db.update_run(run_id, message="the app said a\x00b")
+        self.assertEqual(db.get_run(run_id)["message"], "the app said a\ufffdb")
+
+    def main(self, open_database) -> tuple:
+        err = io.StringIO()
+        with mock.patch("sys.argv", ["testbuddy_web", "--no-open"]), mock.patch("testbuddy.envfile.load_env"), \
+                mock.patch("uvicorn.run") as run, mock.patch("testbuddy_web.app.open_database", open_database), \
+                redirect_stderr(err), captured_logs() as logs:
+            with self.assertRaises(SystemExit) as done:
+                cli.main()
+        self.assertFalse(run.called)
+        self.assert_hidden(err.getvalue() + logs.getvalue(), "the output")
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertEqual(err.getvalue().count("\n"), 1)                  # one line
+        return done.exception.code, err.getvalue()
+
+    def test_startup_with_an_unreachable_or_newer_database_stops_with_one_line(self):
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        unreachable = in_schema(self.schema, with_login(BASE, port=port))
+        code, err = self.main(lambda data: Database(self.path, backend=self.backend(unreachable, connect_seconds=3)))
+        self.assertEqual((code, err), (2, f"Test Buddy cannot start: {cli.UNREACHABLE}\n"))
+        for text in ("127.0.0.1", str(port), urlsplit(BASE).path.strip("/"), urlsplit(BASE).username, self.schema,
+                     "refused", "PostgreSQL"):
+            self.assertNotIn(text, err)                                    # no server, no driver text
+        self.database()                                                    # made by this version, then made newer
+        self.sql("UPDATE schema_version SET version = 2")
+        code, err = self.main(lambda data: self.database())
+        self.assertEqual(code, 2)
+        self.assertIn("upgraded by a newer Test Buddy (schema 2)", err)
 
 
 if __name__ == "__main__":

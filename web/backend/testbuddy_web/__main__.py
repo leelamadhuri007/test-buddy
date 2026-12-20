@@ -11,6 +11,8 @@ import sys
 import threading
 import webbrowser
 
+UNREACHABLE = "Database operation failed. Check the database configuration and availability, then try again."
+
 
 def server_options(env=None) -> dict:
     """How the web server treats X-Forwarded-For / X-Forwarded-Proto. Off unless TB_TRUSTED_PROXIES names the
@@ -93,18 +95,28 @@ def main() -> None:
     # optional .env next to where Test Buddy starts (never committed), read before every command, so --reset-password
     # and --create-admin open the same database as the server
     load_env()
-    if a.reset_password:
-        sys.exit(reset_password(a.reset_password, a.data_dir))
-    if a.create_admin:
-        sys.exit(create_admin(a.create_admin, a.data_dir))
+    from .db import DatabaseProblem, DatabaseUnavailable
+    # a database that cannot be used: one line saying what to do (no traceback), exit status 2
+    command = a.reset_password or a.create_admin
+    try:
+        if a.reset_password:
+            sys.exit(reset_password(a.reset_password, a.data_dir))
+        if a.create_admin:
+            sys.exit(create_admin(a.create_admin, a.data_dir))
+        from .app import create_app
+        app = create_app(a.data_dir)                  # before the browser opens: it may not start
+    except DatabaseProblem as e:
+        # an unreachable server's message names it and quotes the driver: a fixed text instead. The others (a
+        # setting or schema refused) are Test Buddy's own words, naming no server.
+        problem = UNREACHABLE if isinstance(e, DatabaseUnavailable) else str(e)
+        print(f"{'The command stopped' if command else 'Test Buddy cannot start'}: {problem}", file=sys.stderr)
+        sys.exit(2)
     import uvicorn
-
-    from .app import create_app
     url = f"http://127.0.0.1:{a.port}"
     print(f"Test Buddy is starting at {url}  (press Ctrl+C to stop)")
     if not a.no_open:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    uvicorn.run(create_app(a.data_dir), host=a.host, port=a.port, log_level="warning",   # default: this computer only
+    uvicorn.run(app, host=a.host, port=a.port, log_level="warning",   # default: this computer only
                 **server_options())
 
 

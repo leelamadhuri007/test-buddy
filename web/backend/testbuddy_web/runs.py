@@ -15,8 +15,9 @@ from testbuddy.report import write_report
 from testbuddy.runner import run_plan
 
 from .appfiles import AppFileError
-from .db import Database, now
+from .db import Database, DatabaseUnavailable, is_database_error, now
 
+DATABASE_PROBLEM = "Test Buddy could not save this run's results: its database was not available."
 APPROVAL_TIMEOUT = 600          # seconds: no answer in 10 minutes = not approved
 MAX_PARALLEL = 8
 
@@ -161,7 +162,12 @@ class RunManager:
             self.db.update_run(run_id, status="ERROR", message=str(e), finished=now(), approval=None,
                                current_step=None)
         except Exception as e:                               # never leave a run "running" forever
-            self.db.update_run(run_id, status="ERROR", message=f"Test Buddy problem: {e}", finished=now(),
-                               approval=None, current_step=None)
+            # a database error's text may describe the server: everyone who sees the run reads this message
+            message = (DATABASE_PROBLEM if is_database_error(e) else f"Test Buddy problem: {e}")
+            try:
+                self.db.update_run(run_id, status="ERROR", message=message, finished=now(), approval=None,
+                                   current_step=None)
+            except DatabaseUnavailable:                      # still unreachable: the next start marks it ERROR
+                pass
         finally:
             done()
