@@ -10,6 +10,7 @@ import getpass
 import sys
 import threading
 import webbrowser
+from contextlib import closing
 
 UNREACHABLE = "Database operation failed. Check the database configuration and availability, then try again."
 
@@ -32,24 +33,26 @@ def reset_password(username: str, data_dir: str | None) -> int:
     from . import auth
     from .app import DEFAULT_DATA
     from .db import open_database
-    db = open_database(data_dir or DEFAULT_DATA)
-    row = db.user_row(auth.clean_username(username) or "")
-    if not row:
-        print(f"No account called {username}. Accounts: {', '.join(u['username'] for u in db.list_users()) or 'none'}")
-        return 1
-    first = getpass.getpass(f"New password for {row['username']}: ")
-    if getpass.getpass("Again: ") != first:
-        print("The two passwords are different. Nothing changed.")
-        return 1
-    problem = auth.password_problem(first, row["username"])
-    if problem:
-        print(problem + " Nothing changed.")
-        return 1
-    db.update_user(row["id"], password_hash=auth.hash_password(first), failures=0, locked_until=0, active=1)
-    db.delete_user_sessions(row["id"])
-    db.add_audit("(command line)", "user.reset_password", row["username"], "on the server computer")
-    print(f"Done: {row['username']} can log in with the new password.")
-    return 0
+    # released however the command ends: a server can start again on PostgreSQL
+    with closing(open_database(data_dir or DEFAULT_DATA)) as db:
+        row = db.user_row(auth.clean_username(username) or "")
+        if not row:
+            names = ', '.join(u['username'] for u in db.list_users()) or 'none'
+            print(f"No account called {username}. Accounts: {names}")
+            return 1
+        first = getpass.getpass(f"New password for {row['username']}: ")
+        if getpass.getpass("Again: ") != first:
+            print("The two passwords are different. Nothing changed.")
+            return 1
+        problem = auth.password_problem(first, row["username"])
+        if problem:
+            print(problem + " Nothing changed.")
+            return 1
+        db.update_user(row["id"], password_hash=auth.hash_password(first), failures=0, locked_until=0, active=1)
+        db.delete_user_sessions(row["id"])
+        db.add_audit("(command line)", "user.reset_password", row["username"], "on the server computer")
+        print(f"Done: {row['username']} can log in with the new password.")
+        return 0
 
 
 def create_admin(username: str, data_dir: str | None) -> int:
@@ -58,27 +61,28 @@ def create_admin(username: str, data_dir: str | None) -> int:
     from . import auth
     from .app import DEFAULT_DATA
     from .db import open_database
-    db = open_database(data_dir or DEFAULT_DATA)
-    if db.count_users():
-        print("Test Buddy is already set up: log in instead (or use --reset-password). Nothing changed.")
-        return 1
-    name = auth.clean_username(username)
-    if not name:
-        print("Username: 2-40 lower-case letters, digits, dots, dashes or underscores. Nothing changed.")
-        return 1
-    first = getpass.getpass(f"Password for {name}: ")
-    if getpass.getpass("Again: ") != first:
-        print("The two passwords are different. Nothing changed.")
-        return 1
-    problem = auth.password_problem(first, name)
-    if problem:
-        print(problem + " Nothing changed.")
-        return 1
-    uid = db.create_user(name, name, auth.hash_password(first), "admin")
-    db.set_user_projects(uid, [p["id"] for p in db.list_projects()])
-    db.add_audit("(command line)", "setup", name, "first admin account, on the server computer")
-    print(f"Done: {name} is the first admin and can log in.")
-    return 0
+    # released however the command ends: a server can start again on PostgreSQL
+    with closing(open_database(data_dir or DEFAULT_DATA)) as db:
+        if db.count_users():
+            print("Test Buddy is already set up: log in instead (or use --reset-password). Nothing changed.")
+            return 1
+        name = auth.clean_username(username)
+        if not name:
+            print("Username: 2-40 lower-case letters, digits, dots, dashes or underscores. Nothing changed.")
+            return 1
+        first = getpass.getpass(f"Password for {name}: ")
+        if getpass.getpass("Again: ") != first:
+            print("The two passwords are different. Nothing changed.")
+            return 1
+        problem = auth.password_problem(first, name)
+        if problem:
+            print(problem + " Nothing changed.")
+            return 1
+        uid = db.create_user(name, name, auth.hash_password(first), "admin")
+        db.set_user_projects(uid, [p["id"] for p in db.list_projects()])
+        db.add_audit("(command line)", "setup", name, "first admin account, on the server computer")
+        print(f"Done: {name} is the first admin and can log in.")
+        return 0
 
 
 def main() -> None:

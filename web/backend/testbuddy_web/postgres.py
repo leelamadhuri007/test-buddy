@@ -1,5 +1,6 @@
-"""PostgreSQL storage (E5.2): the same tables and the same SQL as db.py, for servers that share one database.
-Not switched on yet: open_database() still refuses a database server, so only the tests build this backend.
+"""PostgreSQL storage (E5.2): the same tables and the same SQL as db.py, for one server (or command)
+at a time per database schema. Not switched on yet: open_database() still refuses a database server, so only the
+tests build this backend.
 
 psycopg is imported only when a PostgresBackend is made: SQLite installations, which do not have it, never load it.
 The database address may hold a password: it is never shown. Errors name the setting and host:port/database."""
@@ -13,6 +14,7 @@ from .db import DatabaseProblem, DatabaseUnavailable
 SCHEMA_VERSION = 1                                     # the newest schema this version knows; a newer one is refused
 SCHEMA_LOCK = int.from_bytes(b"tbschema", "big")       # pg_advisory_xact_lock keys (fit in a signed 64-bit number)
 LOGIN_LOCK = int.from_bytes(b"tb-login", "big")
+INSTANCE_LOCK = int.from_bytes(b"tbin", "big")         # pg_try_advisory_lock(key, schema): 32 bits each
 TABLES = ("plans", "runs", "ai_usage", "users", "sessions", "projects", "project_members", "audit", "settings",
           "login_attempts", "server_secrets")
 
@@ -123,6 +125,10 @@ class SchemaRefused(DatabaseProblem):
     """The database's schema is not one this version can use. Nothing in the database was changed."""
 
 
+class InstanceRefused(DatabaseProblem):
+    """Another Test Buddy server or command already uses this database. Nothing in the database was changed."""
+
+
 def hide(text: str, *secrets: str) -> str:
     """text without any of the secrets (a password, or the whole address that holds it)."""
     for secret in sorted((s for s in secrets if s), key=len, reverse=True):
@@ -218,6 +224,7 @@ class PostgresBackend:
         from psycopg_pool import ConnectionPool, NullConnectionPool, PoolTimeout
 
         self._psycopg, self._pool_timeout = psycopg, PoolTimeout
+        self._instance = None                                  # the connection holding the single-instance lock
         self._busy = (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable)   # statement_/lock_timeout
         self.setting = setting
         try:
@@ -247,6 +254,7 @@ class PostgresBackend:
             conn.execute(f"SET lock_timeout = {int(lock_seconds * 1000)}")
             conn.commit()
 
+        self._own_connection = lambda: psycopg.connect(url, autocommit=True, **kwargs)   # outside the pool
         problem = None
         try:                                                   # reachable at all? (a clear reason, before the pool)
             psycopg.connect(url, **kwargs).close()
@@ -277,7 +285,39 @@ class PostgresBackend:
     def __repr__(self) -> str:
         return f"<PostgresBackend {self._where}>"
 
+    def claim_instance(self) -> None:
+        """One Test Buddy (a server or a command) per database schema: a session lock on a connection of its own, held
+        until release_instance() or close(), or until the process or its connection ends (PostgreSQL then releases
+        it). Another one holding it: InstanceRefused, and nothing is read or written."""
+        if self._instance is not None:
+            return
+        problem, conn = None, None
+        try:
+            conn = self._own_connection()
+            held = conn.execute("SELECT pg_try_advisory_lock(CAST(%s AS INTEGER), "
+                                "hashtext(COALESCE(current_schema(), '')))", (INSTANCE_LOCK,)).fetchone()[0]
+        except self._psycopg.Error as e:
+            problem = self._unreachable(e)
+        if problem or not held:
+            if conn is not None:
+                conn.close()
+            if problem:
+                raise DatabaseUnavailable(problem)
+            # no address, user or schema: only that it is in use
+            raise InstanceRefused("Another Test Buddy server or command is already using this PostgreSQL database. "
+                                  "Stop it, or wait for it to finish, then try again.")
+        self._instance = conn
+
+    def release_instance(self) -> None:
+        conn, self._instance = self._instance, None
+        if conn is not None:
+            try:
+                conn.close()                                   # ending the session releases its lock
+            except self._psycopg.Error:
+                pass                                           # already lost: PostgreSQL released it then
+
     def close(self) -> None:
+        self.release_instance()
         self._pool.close()
 
     @contextmanager

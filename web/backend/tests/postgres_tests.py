@@ -22,7 +22,7 @@ import threading
 import time
 import traceback
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -38,7 +38,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from testbuddy.drivers.fake import FakeDriver  # noqa: E402
 from testbuddy_web import __main__ as cli, accounts  # noqa: E402
 from testbuddy_web.db import Database, DatabaseUnavailable  # noqa: E402
-from testbuddy_web.postgres import TABLES, PostgresBackend, SchemaRefused  # noqa: E402
+from testbuddy_web.postgres import TABLES, InstanceRefused, PostgresBackend, SchemaRefused  # noqa: E402
 from test_api import GOOD, SHOP, fake_doctor, logged_in  # noqa: E402
 from test_db_backend import EXPECTED_ROWS, VARYING, scenario  # noqa: E402
 
@@ -111,14 +111,27 @@ class SlowBackend(PostgresBackend):
             yield _Slow(c)
 
 
-class UnlockedBackend(SlowBackend):
+class SharedBackend(PostgresBackend):
+    """Several servers on one database at the same moment, which the single-instance lock now refuses: for the tests of
+    the locks underneath it (schema set-up, login checks, the server secret). The production code has no such switch."""
+
+    def claim_instance(self):
+        pass
+
+
+class SharedSlowBackend(SharedBackend, SlowBackend):
+    pass
+
+
+class UnlockedBackend(SharedSlowBackend):
     """For the control test only: login checks without the lock every server shares (the production code has none)."""
 
     def write_transaction(self):
         return self.connect()
 
 
-BACKENDS = {"plain": PostgresBackend, "slow": SlowBackend, "unlocked": UnlockedBackend}
+BACKENDS = {"plain": PostgresBackend, "slow": SlowBackend, "shared": SharedBackend, "shared-slow": SharedSlowBackend,
+            "unlocked": UnlockedBackend}
 
 
 def _guard(on: bool) -> None:
@@ -157,6 +170,31 @@ def _login_worker(url, path, kind, user_id, attempts, barrier, results, guard):
             backend.close()
     except Exception as e:
         results.put(f"{type(e).__name__}: {e}")
+
+
+def _instance_worker(url, path, hold, barrier, results, guard):
+    """A separate process (a server): opens the database at the same moment as the others and keeps it `hold`
+    seconds."""
+    _guard(guard)
+    try:
+        backend = PostgresBackend(url)
+        try:
+            barrier.wait(60)
+            Database(path, backend=backend)
+            results.put("ok")
+            time.sleep(hold)
+        finally:
+            backend.close()
+    except Exception as e:
+        results.put(type(e).__name__)
+
+
+def _holding_worker(url, path, ready, guard):
+    """A separate process (a server) that opens the database and keeps it until it is killed."""
+    _guard(guard)
+    Database(path, backend=PostgresBackend(url))
+    ready.set()
+    time.sleep(600)
 
 
 @contextmanager
@@ -309,6 +347,13 @@ class PgCase(unittest.TestCase):
             self.assertTrue(secret, "nothing to look for")
             self.assertFalse(secret in text, f"a password appears in {what}")
 
+    def assert_no_details(self, text: str) -> None:
+        """No address, port, database, user or schema: the single-instance refusal says only that it is in use."""
+        p = urlsplit(BASE)
+        for detail in ("127.0.0.1", "localhost", str(p.port or 5432), p.path.strip("/"), p.username, self.schema):
+            if detail:
+                self.assertNotIn(detail, text)
+
     def assert_error_hidden(self, error: BaseException, *secrets_: str) -> None:
         self.assertIsNone(error.__cause__)
         self.assertIsNone(error.__context__)                  # libpq's original message is not kept either
@@ -329,7 +374,7 @@ class SchemaTests(PgCase):
         self.assertEqual(db.first_project_id(), 1)
 
     def test_two_processes_setting_up_a_new_database_at_the_same_moment(self):
-        self.assertEqual(self.processes(_open_worker, self.url, self.path, "slow"), ["ok", "ok"])
+        self.assertEqual(self.processes(_open_worker, self.url, self.path, "shared-slow"), ["ok", "ok"])
         self.assertEqual(self.sql("SELECT version FROM schema_version"), [(1,)])
         self.assertEqual(self.sql("SELECT name FROM projects"), [("Default project",)])
         self.assertLessEqual(set(TABLES), {r[0] for r in self.snapshot()["relations"]})
@@ -339,13 +384,14 @@ class SchemaTests(PgCase):
         db.create_plan({"name": "Cart", "platform": "web", "steps": []})
         db.create_user("ada", "Ada", "h", "admin")
         before = self.snapshot()
+        db.close()
         self.database()
         self.assertEqual(self.snapshot(), before)
 
     def make_newer(self) -> None:
         """A database as a later Test Buddy (schema 2) might leave it: a table gone, a new table and column, no
         projects, a plan without a project and a run in progress. An older version must change none of it."""
-        self.database()
+        self.database().close()
         for statement in ("UPDATE schema_version SET version = 2",
                           "DROP TABLE login_attempts",
                           "CREATE TABLE future_feature (id INTEGER PRIMARY KEY, note TEXT)",
@@ -377,8 +423,9 @@ class SchemaTests(PgCase):
     def test_a_newer_schema_is_refused_by_two_processes_at_once(self):
         self.make_newer()
         before = self.snapshot()
-        got = self.processes(_open_worker, self.url, self.path, "plain")
-        self.assertEqual([g.split(":")[0] for g in got], ["SchemaRefused", "SchemaRefused"], got)
+        got = sorted(g.split(":")[0] for g in self.processes(_open_worker, self.url, self.path, "plain"))
+        # the first to claim the instance lock reads the schema; the other is refused by one of the two locks
+        self.assertIn(got, (["InstanceRefused", "SchemaRefused"], ["SchemaRefused", "SchemaRefused"]), got)
         self.assertEqual(self.snapshot(), before)
         self.assert_untouched_newer()
 
@@ -391,7 +438,7 @@ class SchemaTests(PgCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_a_damaged_schema_version_is_refused(self):
-        self.database()
+        self.database().close()
         for damage in ("DELETE FROM schema_version", "INSERT INTO schema_version VALUES (1), (1)",
                        "UPDATE schema_version SET version = 0"):
             self.sql("DELETE FROM schema_version")
@@ -469,7 +516,7 @@ class StoredDataTests(PgCase):
         # unlike SQLite, a failed insert uses up an id: ids may have gaps (nothing relies on them being consecutive)
 
     def test_server_secret_is_made_once_for_every_server(self):
-        first, second = self.database(), self.database()
+        first, second = self.database(kind="shared"), self.database(kind="shared")
         got = []
         threads = [threading.Thread(target=lambda db=db: got.append(db.server_secret("login_limits")))
                    for db in (first, second) * 5]
@@ -487,7 +534,7 @@ class LoginLimitTests(PgCase):
     failure locks the account, however the attempts arrive."""
 
     def account(self) -> int:
-        return self.database().create_user("ada", "Ada", "h", "admin")
+        return self.database(kind="shared").create_user("ada", "Ada", "h", "admin")
 
     def assert_counted_five(self):
         self.assertEqual(self.sql("SELECT failures, locked_until > %s FROM users WHERE username = 'ada'",
@@ -496,7 +543,7 @@ class LoginLimitTests(PgCase):
 
     def test_threads_of_two_servers_at_the_same_moment(self):
         uid = self.account()
-        servers = (self.database(), self.database())                  # each has its own in-process lock
+        servers = (self.database(kind="shared"), self.database(kind="shared"))   # each its own in-process lock
         accepted, start = [], threading.Barrier(20)
 
         def attempt(db):
@@ -512,7 +559,7 @@ class LoginLimitTests(PgCase):
 
     def test_two_server_processes_at_the_same_moment(self):
         uid = self.account()
-        got = self.processes(_login_worker, self.url, self.path, "slow", uid, 10)
+        got = self.processes(_login_worker, self.url, self.path, "shared-slow", uid, 10)
         self.assertEqual(sum(got), 5, got)
         self.assert_counted_five()
 
@@ -526,7 +573,7 @@ class LoginLimitTests(PgCase):
 
     def test_a_login_check_that_fails_halfway_counts_nothing(self):
         uid = self.account()
-        db = self.database()
+        db = self.database(kind="shared")
         with self.assertRaises(psycopg.IntegrityError):
             db.reserve_login(uid, [("name", "k", 5), ("name", None, 5)], 10.0, 900.0, 5, 900.0)   # key NOT NULL
         self.assertEqual(db.login_attempt_rows(), 0)
@@ -657,6 +704,134 @@ class CredentialTests(PgCase):
             self.assert_hidden(text, what)
 
 
+class InstanceTests(PgCase):
+    """One Test Buddy per database schema (E5.2 M2c): the start-up steps mark every unfinished run ERROR, so a second
+    server or a command (--reset-password, --create-admin) is refused while one uses the database, before anything is
+    read or written, with a message naming nothing about the server. The lock goes when it closes or its process
+    ends."""
+
+    REFUSED = "Another Test Buddy server or command is already using this PostgreSQL database."
+
+    def running(self, db: Database) -> int:
+        run = db.create_run(None, "r", [])
+        db.update_run(run, status="RUNNING")
+        return run
+
+    def test_a_second_server_is_refused_and_changes_nothing(self):
+        first = self.database()
+        run = self.running(first)
+        before = self.snapshot()
+        with captured_logs() as logs, self.assertRaises(InstanceRefused) as e:
+            self.database()
+        self.assertTrue(str(e.exception).startswith(self.REFUSED), str(e.exception))
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(first.get_run(run)["status"], "RUNNING")       # not marked ERROR by the second one
+        self.assert_error_hidden(e.exception)
+        self.assert_no_details(str(e.exception) + logs.getvalue())
+        self.assert_hidden(logs.getvalue(), "the log")
+
+    def test_once_the_first_closes_the_next_one_starts_and_recovers_runs(self):
+        first = self.database()
+        run = self.running(first)
+        first.close()
+        self.assertEqual(self.database().get_run(run)["status"], "ERROR")
+
+    def test_two_servers_starting_at_the_same_moment_only_one_runs(self):
+        got = self.processes(_instance_worker, self.url, self.path, 3)
+        self.assertEqual(sorted(got), ["InstanceRefused", "ok"], got)
+        self.database()                                                   # both ended: free again
+
+    def test_a_server_process_that_dies_releases_the_lock(self):
+        ctx = multiprocessing.get_context("spawn")
+        ready = ctx.Event()
+        p = ctx.Process(target=_holding_worker, args=(self.url, self.path, ready, guarded()))
+        p.start()
+        self.addCleanup(p.join, 30)
+        self.addCleanup(p.kill)
+        self.assertTrue(ready.wait(120))
+        self.assertNotEqual(p.pid, os.getpid())
+        with self.assertRaises(InstanceRefused):
+            self.database(null_pool=True)
+        p.kill()                                                          # no clean shutdown
+        p.join(30)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                self.database(null_pool=True)
+                break
+            except InstanceRefused:
+                self.assertLess(time.monotonic(), deadline, "the lock was not released")
+                time.sleep(0.2)
+
+    def test_another_schema_is_another_instance(self):
+        other = "tb_" + secrets.token_hex(6)
+        self.admin.execute(f'CREATE SCHEMA "{other}"')
+        self.addCleanup(self.admin.execute, f'DROP SCHEMA "{other}" CASCADE')
+        self.database()
+        self.database(in_schema(other))
+        with self.assertRaises(InstanceRefused):
+            self.database(in_schema(other))
+
+    def command(self, *args: str, passwords=()):
+        """python -m testbuddy_web <args> over this test's schema: (exit code, or the error it ended with; output;
+        error output). self.asked: how many passwords it asked for."""
+        out, err = io.StringIO(), io.StringIO()
+        opened = lambda data: Database(self.path, backend=self.backend())        # noqa: E731
+        with mock.patch("sys.argv", ["testbuddy_web", *args]), mock.patch("testbuddy.envfile.load_env"), \
+                mock.patch("testbuddy_web.db.open_database", opened), \
+                mock.patch("getpass.getpass", side_effect=passwords) as asked, redirect_stdout(out), \
+                redirect_stderr(err), captured_logs() as logs:
+            try:
+                cli.main()
+                self.fail("the command did not exit")
+            except SystemExit as done:
+                result = done.code
+            except RuntimeError as e:
+                result = e
+        self.asked = asked.call_count
+        self.assert_hidden(out.getvalue() + err.getvalue() + logs.getvalue(), "the output")
+        return result, out.getvalue(), err.getvalue()
+
+    def test_a_command_while_a_server_runs_is_refused_before_asking_anything(self):
+        server = self.database()
+        server.create_user("ada", "Ada", "h", "admin")
+        run = self.running(server)
+        before = self.snapshot()
+        for args in (("--reset-password", "ada"), ("--create-admin", "bob")):
+            with self.subTest(args[0]):
+                code, out, err = self.command(*args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("The command stopped: " + self.REFUSED), err)
+                self.assertEqual(err.count("\n"), 1)
+                self.assertNotIn("Traceback", err)
+                self.assert_no_details(err)
+                self.assertEqual(self.asked, 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(server.get_run(run)["status"], "RUNNING")
+
+    def test_a_command_without_a_server_runs_then_releases_the_lock_however_it_ends(self):
+        self.database().close()
+        good = "a long enough phrase 2026"
+
+        def password(prompt):                                             # asked while the command holds the lock
+            with self.assertRaises(InstanceRefused):
+                self.database(null_pool=True)
+            return good
+        for why, args, passwords, want in (
+                ("done", ("--create-admin", "ada"), password, 0),
+                ("refused by the command", ("--create-admin", "bob"), (), 1),
+                ("no such account", ("--reset-password", "nobody"), (), 1),
+                ("failed halfway", ("--reset-password", "ada"), RuntimeError("interrupted"), RuntimeError)):
+            with self.subTest(why):
+                code, _, err = self.command(*args, passwords=passwords)
+                if want is RuntimeError:
+                    self.assertIsInstance(code, RuntimeError)
+                else:
+                    self.assertEqual((code, err), (want, ""))
+                self.database(null_pool=True).close()                     # released: a server can start
+        self.assertEqual([u["username"] for u in self.database().list_users()], ["ada"])
+
+
 class AppTests(PgCase):
     """The web app built over PostgreSQL (here only: the server itself still refuses a database server). An outage
     answers 503 with the security headers, never 401 or a bare 500, shows nothing about the server, writes nothing,
@@ -781,6 +956,15 @@ class AppTests(PgCase):
         self.assertEqual(err.getvalue().count("\n"), 1)                  # one line
         return done.exception.code, err.getvalue()
 
+    def test_a_second_server_stops_with_one_line_and_changes_nothing(self):
+        self.database()
+        before = self.snapshot()
+        code, err = self.main(lambda data: Database(self.path, backend=self.backend()))
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith("Test Buddy cannot start: " + InstanceTests.REFUSED), err)
+        self.assert_no_details(err)
+        self.assertEqual(self.snapshot(), before)
+
     def test_startup_with_an_unreachable_or_newer_database_stops_with_one_line(self):
         closed = socket.socket()
         closed.bind(("127.0.0.1", 0))
@@ -792,7 +976,7 @@ class AppTests(PgCase):
         for text in ("127.0.0.1", str(port), urlsplit(BASE).path.strip("/"), urlsplit(BASE).username, self.schema,
                      "refused", "PostgreSQL"):
             self.assertNotIn(text, err)                                    # no server, no driver text
-        self.database()                                                    # made by this version, then made newer
+        self.database().close()                                            # made by this version, then made newer
         self.sql("UPDATE schema_version SET version = 2")
         code, err = self.main(lambda data: self.database())
         self.assertEqual(code, 2)

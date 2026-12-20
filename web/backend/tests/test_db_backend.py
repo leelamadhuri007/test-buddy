@@ -402,6 +402,86 @@ def recorded_sql(path) -> list[str]:
     return seen
 
 
+class InstanceLockTests(unittest.TestCase):
+    """E5.2 M2c: every server and command opens the database through Database(), which claims the backend's
+    single-instance lock before the start-up steps and releases it if they fail; commands release it however they end.
+    On SQLite the lock does nothing: behaviour unchanged (PostgreSQL's lock: postgres_tests.py)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "testbuddy.db"
+
+    def recording_backend(self, fail: bool = False):
+        calls = []
+
+        class Backend(dbmod.SQLiteBackend):
+            def claim_instance(self):
+                calls.append("claim")
+
+            def release_instance(self):
+                calls.append("release")
+
+            @contextmanager
+            def connect(self):
+                calls.append("connect")
+                if fail:
+                    raise dbmod.DatabaseProblem("refused")
+                with super().connect() as c:
+                    yield c
+        return Backend(str(self.path)), calls
+
+    def test_the_lock_is_claimed_before_the_start_up_steps(self):
+        backend, calls = self.recording_backend()
+        Database(self.path, backend=backend)
+        self.assertEqual(calls, ["claim", "connect"])
+
+    def test_start_up_failing_releases_the_lock(self):
+        backend, calls = self.recording_backend(fail=True)
+        with self.assertRaises(dbmod.DatabaseProblem):
+            Database(self.path, backend=backend)
+        self.assertEqual(calls, ["claim", "connect", "release"])
+
+    def test_sqlite_is_unchanged_two_at_once_and_close_changes_nothing(self):
+        first = Database(self.path)
+        run = first.create_run(None, "r", [])
+        first.update_run(run, status="RUNNING")
+        second = Database(self.path)                       # not refused, and recovers runs as before
+        self.assertEqual(second.get_run(run)["status"], "ERROR")
+        first.close()
+        second.close()
+        self.assertEqual(first.get_run(run)["status"], "ERROR")          # still usable after close
+
+    def command(self, args, passwords):
+        """A command over this test's database; whether it closed the database, and its result."""
+        from testbuddy_web import __main__ as cli
+        db = Database(self.path)
+        with mock.patch("testbuddy_web.db.open_database", return_value=db), \
+                mock.patch.object(db, "close", wraps=db.close) as closed, mock.patch("builtins.print"), \
+                mock.patch("getpass.getpass", side_effect=passwords):
+            try:
+                result = getattr(cli, args[0])(args[1], None)
+            except RuntimeError as e:
+                result = e
+        return closed.call_count, result
+
+    def test_commands_release_the_database_however_they_end(self):
+        good = "a long enough phrase 2026"
+        Database(self.path).create_user("ada", "Ada", "h", "admin")
+        for why, args, passwords, want in (
+                ("done", ("reset_password", "ada"), [good, good], 0),
+                ("refused", ("create_admin", "bob"), [good, good], 1),
+                ("no such account", ("reset_password", "nobody"), [], 1),
+                ("failed", ("reset_password", "ada"), RuntimeError("interrupted"), RuntimeError)):
+            with self.subTest(why):
+                closed, result = self.command(args, passwords)
+                self.assertEqual(closed, 1)
+                if want is RuntimeError:
+                    self.assertIsInstance(result, RuntimeError)
+                else:
+                    self.assertEqual(result, want)
+
+
 class SQLTextTests(unittest.TestCase):
     """E5.2 M2b-2: the SQL that differs between SQLite and PostgreSQL comes from the backend. SQLite's is unchanged."""
 
