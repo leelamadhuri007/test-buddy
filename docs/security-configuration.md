@@ -2,7 +2,8 @@
 
 Every setting below is an environment variable on the computer that runs Test Buddy (or a line in the `.env`
 file Test Buddy reads at start-up, see [`.env.example`](../.env.example)). Variables already set in the environment
-win over `.env`. Restart Test Buddy after a change.
+win over `.env`. Restart Test Buddy after a change. In `.env`, put comments on lines of their own: text after a value, also
+after a `#`, becomes part of the value.
 
 Test Buddy is safe by default **on your own computer**. Sharing it with a team (hosted mode) needs the settings in
 [Hosted deployment](#hosted-deployment). Nothing here turns a protection off: the settings either name what you
@@ -28,11 +29,17 @@ trust (hosts, proxies, origins) or say which mode you run in.
 | `TB_APPROVE_RISKY` | not set: risky steps are not run | no (exported tests, test environments only) |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | your computer's proxy settings | only where a company proxy is required |
 | `TB_PERFECTO_TOKEN` (or `PERFECTO_TOKEN`) | empty | only for Perfecto |
+| `TB_DATABASE_URL` or `TB_DATABASE_URL_FILE` | empty: SQLite in the data folder | only for PostgreSQL (set one, not both) |
+| `TB_POSTGRESQL_ALLOW_EXISTING_SQLITE` | not set: PostgreSQL is refused if a SQLite database exists | only for PostgreSQL |
 | `TB_ENV_FILE` | `.env` in the folder Test Buddy starts from | no |
 
 Secrets that integrations read (never put them in a plan, a chat, a ticket or a screenshot): `TB_PERFECTO_TOKEN`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `TB_JIRA_TOKEN`, `TB_SLACK_WEBHOOK`, `TB_TEAMS_WEBHOOK`,
-and the passwords your plans read with `env:NAME`.
+`TB_DATABASE_URL` (it may hold a password), and the passwords your plans read with `env:NAME`.
+
+**Known problem:** `env:NAME` in a test plan can read **any** environment variable of the Test Buddy server, including the
+secrets above and everything in `.env`, and send it to a server the plan names. Reports hide the value, but the request carries it. Until this
+is restricted, give the *tester* role only to people you trust with every secret in the server's environment.
 
 ## Each setting
 
@@ -164,6 +171,25 @@ and the passwords your plans read with `env:NAME`.
 - **Security implications:** anyone with the token can use your company's Perfecto devices. Each person uses their
   own token; never commit it, paste it in a chat or put it in a plan.
 
+### `TB_DATABASE_URL`, `TB_DATABASE_URL_FILE`
+- **Purpose:** use a PostgreSQL database instead of SQLite. Everything about it: [postgresql.md](postgresql.md).
+- **Accepted values:** `TB_DATABASE_URL`: an address, `postgresql://USER:PASSWORD@HOST:5432/DATABASE`.
+  `TB_DATABASE_URL_FILE`: the path of a text file whose first non-empty line is that address (at most 4096 bytes).
+- **Default:** both empty: SQLite. **Required:** only for PostgreSQL, and only one: with both set, Test Buddy does not
+  start.
+- **Security implications:** the address may hold a password; Test Buddy's messages never show it. The file keeps it out
+  of the environment, but does not solve the known problem above: a plan can still read the other secrets there. Keep
+  the file outside the repository, readable only by the user that runs Test Buddy. For a PostgreSQL server on another
+  computer, use `sslmode=verify-full`.
+- **Common mistakes:** expecting the SQLite data in PostgreSQL (it is not copied); setting it in Docker or a Windows
+  install (they are SQLite-only, and Test Buddy then does not start).
+
+### `TB_POSTGRESQL_ALLOW_EXISTING_SQLITE`
+- **Purpose:** start on PostgreSQL although the data folder already has a SQLite database (`testbuddy.db`).
+- **Accepted values:** `true` (any case). Anything else, also `1` or `yes`: not allowed.
+- **Default:** not set: Test Buddy and its commands refuse to start, so nobody finds an empty Test Buddy by surprise.
+- **Behaviour:** the SQLite data is not copied, changed or deleted, only not used. No effect without a PostgreSQL address.
+
 ### `TB_ENV_FILE`
 - **Purpose:** a different `.env` file than the one in the folder Test Buddy starts from. Set it in the
   environment, not in a `.env` file.
@@ -185,7 +211,8 @@ Nothing is needed. The defaults fit one person on their own computer:
 Optional, stricter:
 
 ```dotenv
-TB_ALLOW_PRIVATE_NETWORK=0            # keep tests on this computer and the internet only
+# keep tests on this computer and the internet only
+TB_ALLOW_PRIVATE_NETWORK=0
 ```
 
 Behind a company proxy (only if your company requires one):
@@ -213,6 +240,8 @@ NO_PROXY=localhost,127.0.0.1
   `TB_TRUSTED_PROXIES` naming that proxy as the container sees it.
 - **In local mode, "this computer"** is the container: `127.0.0.1` is the container itself, and Docker's networks
   count as the private network.
+- **The database is SQLite only.** The image does not hold the PostgreSQL packages: with `TB_DATABASE_URL` or
+  `TB_DATABASE_URL_FILE` set, Test Buddy does not start.
 
 ## Hosted deployment
 
@@ -220,10 +249,14 @@ For a Test Buddy shared by a team. Test Buddy listens only on `127.0.0.1` and ha
 proxy that handles HTTPS (for example nginx or Caddy) on the same computer, in front of it.
 
 ```dotenv
-TB_DEPLOYMENT=hosted                          # strict destinations: public internet only, plus the list below
-TB_ALLOWED_HOSTS=api.staging.example.com      # your private test servers only, exact names
-TB_TRUSTED_PROXIES=127.0.0.1                  # the reverse proxy on this computer, and nothing else
-# TB_TRUSTED_ORIGINS=https://testbuddy.example.com   # only if the proxy changes the Host header
+# strict destinations: public internet only, plus the list below
+TB_DEPLOYMENT=hosted
+# your private test servers only, exact names
+TB_ALLOWED_HOSTS=api.staging.example.com
+# the reverse proxy on this computer, and nothing else
+TB_TRUSTED_PROXIES=127.0.0.1
+# only if the proxy changes the Host header:
+# TB_TRUSTED_ORIGINS=https://testbuddy.example.com
 ```
 
 Checklist:
@@ -252,7 +285,8 @@ Checklist:
    `TB_APPROVE_API_CHANGES`, no `TB_APPROVE_RISKY`.
 6. **App files:** copy apps into `web/data/apps/shared/` or `web/data/apps/<project id>/`; nothing else on the
    server can be installed.
-7. Keep `web/data/` (database, reports, apps) private and backed up.
+7. Keep `web/data/` (database, reports, apps) private and backed up. With PostgreSQL the database is not in it: back up both
+   ([postgresql.md](postgresql.md#back-up-and-restore)).
 8. **Python 3.12** for the server's `.venv` (recommended; 3.11 is the minimum, and `install.py` refuses anything older:
    see [requirements/README.md](../requirements/README.md)).
 

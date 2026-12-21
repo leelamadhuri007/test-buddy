@@ -82,7 +82,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
   account changes. Everyone can change their own password there (**My account**).
 - **Locked out?** After 5 wrong passwords an account waits 15 minutes. On the computer that runs Test Buddy:
   `.venv\Scripts\python -m testbuddy_web --reset-password USERNAME` (from the repository folder; asks for the new
-  password twice, unlocks the account and ends its sessions).
+  password twice, unlocks the account and ends its sessions). With PostgreSQL, stop Test Buddy first and start it again
+  afterwards.
 - **Security details:** passwords at least 10 characters, not common, not containing the username; stored only as a
   salted scrypt hash. The session cookie is random, HttpOnly and SameSite=Strict, and only its SHA-256 is stored;
   a session ends after 12 hours without use and after 7 days at most. Every change must carry a header that only the
@@ -90,8 +91,8 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
   when the browser says it comes from another site (Origin, Sec-Fetch-Site). If Test Buddy is reached through a proxy
   that changes the address, list the page's address in `TB_TRUSTED_ORIGINS` (e.g. `https://testbuddy.example`).
   No passwords or keys are written to the activity log. Wrong passwords for names that do not exist are limited
-  like real accounts, and one computer can try at most 20 times in 15 minutes (counted in memory: a restart
-  resets it). Logging in or changing your password starts a new session; a password change ends all others.
+  like real accounts, and one computer can try at most 20 times in 15 minutes (kept in the database: a
+  restart does not reset it). Logging in or changing your password starts a new session; a password change ends all others.
 - **Every route has an explicit role** (`ROUTE_ROLES` in `auth.py`); a route missing from it is refused for everyone,
   admins included. Choosing a project you are not a member of is refused. Answers carry security headers (a content
   security policy, no framing, no sniffing, no caching of API answers; HSTS only over HTTPS); run files are
@@ -144,12 +145,14 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
   hold across simultaneous requests and restarts. Names and addresses are stored only as keyed hashes.
 - Data: `web/data/testbuddy.db` (SQLite: plans, runs, settings, accounts, projects, activity log) and
   `web/data/runs/` (reports, screenshots). Both are ignored by git; keep them private.
+- PostgreSQL instead of SQLite is optional, on Linux and macOS: [docs/postgresql.md](../docs/postgresql.md). It starts empty
+  (SQLite data is not copied). The Windows install above and Docker are SQLite-only.
 
 ## For developers
 
 - Backend: `web/backend/testbuddy_web` (FastAPI). `app.py` API, `runs.py` background runs and approvals,
-  `recorder.py` screen recorder, `api_recorder.py` API recorder, `db.py` SQLite. The demo shop and its API are
-  served at `/demo-shop/`.
+  `recorder.py` screen recorder, `api_recorder.py` API recorder, `db.py` the database (SQLite), `postgres.py`
+  PostgreSQL. The demo shop and its API are served at `/demo-shop/`.
 - Frontend: `web/frontend` (React 19, Vite, Tailwind 4). `npm run dev` serves it on :5173 with API calls sent to
   :8765; `npm run build` makes `dist/`, which the backend serves.
 - Tests (fake device, no emulator needed):

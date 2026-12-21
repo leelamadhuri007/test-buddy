@@ -44,6 +44,10 @@ proxy, `TB_DEPLOYMENT=hosted`, `TB_TRUSTED_PROXIES`).
 **Run one container only.** Test Buddy keeps its data in one SQLite file and runs tests inside its own process, so
 two containers on the same volume would damage the data.
 
+**SQLite only.** The image does not hold the packages for PostgreSQL. Do not set `TB_DATABASE_URL` or
+`TB_DATABASE_URL_FILE` for the container: Test Buddy then does not start. PostgreSQL works only in a normal install on
+Linux or macOS ([postgresql.md](postgresql.md)).
+
 ## The first admin
 
 The page's "create the first account" only works on the computer that runs Test Buddy. A container's visitors arrive
