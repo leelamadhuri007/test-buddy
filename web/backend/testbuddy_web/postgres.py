@@ -1,6 +1,6 @@
 """PostgreSQL storage (E5.2): the same tables and the same SQL as db.py, for one server (or command)
-at a time per database schema. Not switched on yet: open_database() still refuses a database server, so only the
-tests build this backend.
+at a time per database schema. db.open_database() uses it when TB_DATABASE_URL or TB_DATABASE_URL_FILE is set
+and psycopg is installed (the postgres extra; Docker and the Windows install do not have it).
 
 psycopg is imported only when a PostgresBackend is made: SQLite installations, which do not have it, never load it.
 The database address may hold a password: it is never shown. Errors name the setting and host:port/database."""

@@ -19,8 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["httpx>=0.27"]
-# PostgreSQL support (E5.2), not used yet: only the CI set installs it (requirements/ci.in); normal installs
-# (requirements/web.in, web\setup.ps1, Docker) stay SQLite-only.
+# PostgreSQL support (E5.2): used when TB_DATABASE_URL is set and this extra is installed. Only the CI set installs
+# it (requirements/ci.in); normal installs (requirements/web.in, web\setup.ps1, Docker) stay SQLite-only.
 postgres = ["psycopg[binary,pool]>=3.2"]
 
 [tool.setuptools.packages.find]

@@ -2,8 +2,9 @@ r"""The database layer's SQLite backend (E5.2 M1): the same schema, the same sto
 before the backend seam. The expected values were recorded from the database layer of main at 8bcb74f, before the
 change, so any difference here is a change in what SQLite stores or how it behaves.
 
-Since E5.2 M2a also: which database the server opens (SQLite unless a database server is set, which is refused),
-and since M2b-1 how the database settings are checked and that both commands read .env first.
+Since E5.2 M2a also: which database the server opens (SQLite unless a database server is set; used since M2d-1,
+here with PostgresBackend replaced, so no psycopg and no server are needed), and since M2b-1 how the database settings
+are checked and that both commands read .env first.
 
 Run:  cd web/backend/tests && python -m unittest test_db_backend"""
 from __future__ import annotations
@@ -25,7 +26,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from testbuddy_web import db as dbmod  # noqa: E402
-from testbuddy_web.db import Database  # noqa: E402
+from testbuddy_web.__main__ import UNREACHABLE  # noqa: E402
+from testbuddy_web.db import Database, DatabaseProblem, DatabaseUnavailable  # noqa: E402
 
 # when something is written (times and random values) differs on every run: left out of the comparison
 VARYING = {"created", "updated", "started", "finished", "at", "last_login", "last_seen"}
@@ -209,7 +211,7 @@ class DatabaseSelectionTests(unittest.TestCase):
         patch = mock.patch.dict(os.environ)
         patch.start()
         self.addCleanup(patch.stop)
-        for name in dbmod.DATABASE_SETTINGS:
+        for name in (*dbmod.DATABASE_SETTINGS, dbmod.ALLOW_EXISTING_SQLITE):
             os.environ.pop(name, None)
 
     def test_sqlite_is_the_default(self):
@@ -222,33 +224,159 @@ class DatabaseSelectionTests(unittest.TestCase):
                 self.assertEqual(Path(db.path), self.dir / "testbuddy.db")
                 self.assertEqual(schema(db.path), EXPECTED_SCHEMA)
 
-    def test_a_database_server_is_refused_never_replaced_by_sqlite(self):
-        missing = str(self.dir / "no-such-file")                   # read, it would raise FileNotFoundError instead
-        for env in ({"TB_DATABASE_URL": self.URL}, {"TB_DATABASE_URL_FILE": missing},
-                    {"TB_DATABASE_URL": self.URL, "TB_DATABASE_URL_FILE": missing}):
-            with self.subTest(env=list(env)), \
-                    mock.patch.object(socket.socket, "connect", side_effect=AssertionError("a connection was tried")):
-                with self.assertRaises(RuntimeError) as caught:
-                    dbmod.open_database(self.dir, env)
-                message = str(caught.exception)
-                for name in env:
-                    self.assertIn(name, message)
-                self.assertNotIn("s3cret", message)                       # a setting may hold a password
-                self.assertNotIn("db.example", message)
-                self.assertFalse((self.dir / "testbuddy.db").exists())    # no SQLite made in its place
+    def postgres(self, **options) -> mock.Mock:
+        """postgres.PostgresBackend replaced (open_database imports it when called): what it was made with."""
+        patch = mock.patch("testbuddy_web.postgres.PostgresBackend", **options)
+        made = patch.start()
+        self.addCleanup(patch.stop)
+        return made
+
+    def test_a_database_server_is_used_never_replaced_by_sqlite(self):
+        made = self.postgres(side_effect=DatabaseUnavailable("unreachable"))
+        with mock.patch.object(socket.socket, "connect", side_effect=AssertionError("a connection was tried")):
+            with self.assertRaises(DatabaseUnavailable):
+                dbmod.open_database(self.dir, {"TB_DATABASE_URL": self.URL})
+        made.assert_called_once_with(self.URL, "TB_DATABASE_URL")
+        self.assertFalse((self.dir / "testbuddy.db").exists())           # no SQLite made in its place
         self.assertNotIn("psycopg", sys.modules)
 
-    def test_the_server_and_its_commands_open_the_database_this_way(self):
+    def test_unusable_settings_are_refused_before_postgresql(self):
+        made = self.postgres()
+        missing = str(self.dir / "no-such-file")                   # read, it would raise FileNotFoundError instead
+        for env in ({"TB_DATABASE_URL_FILE": missing}, {"TB_DATABASE_URL": self.URL, "TB_DATABASE_URL_FILE": missing}):
+            with self.subTest(env=list(env)):
+                with self.assertRaises(DatabaseProblem) as caught:
+                    dbmod.open_database(self.dir, env)
+                for name in env:
+                    self.assertIn(name, str(caught.exception))
+                self.assertNotIn("s3cret", str(caught.exception))        # a setting may hold a password
+        made.assert_not_called()
+        self.assertFalse((self.dir / "testbuddy.db").exists())
+
+    def test_the_backend_is_closed_when_start_up_fails_and_kept_when_it_works(self):
+        backend = mock.Mock()
+        self.postgres(return_value=backend)
+        env = {"TB_DATABASE_URL": self.URL}
+        with mock.patch("testbuddy_web.db.Database", side_effect=DatabaseProblem("schema refused")):
+            with self.assertRaises(DatabaseProblem):
+                dbmod.open_database(self.dir, env)
+        backend.close.assert_called_once_with()
+        backend.close.reset_mock()
+        with mock.patch("testbuddy_web.db.Database") as database:
+            self.assertIs(dbmod.open_database(self.dir, env), database.return_value)
+        database.assert_called_once_with(self.dir / "testbuddy.db", backend=backend)
+        backend.close.assert_not_called()
+
+    def sqlite_file(self) -> bytes:
+        """A data folder with an earlier SQLite database in it (an account, a run in progress): its bytes."""
+        db = Database(self.dir / "testbuddy.db")
+        db.create_user("ada", "Ada", "h", "admin")
+        db.update_run(db.create_run(None, "r", []), status="RUNNING")
+        return (self.dir / "testbuddy.db").read_bytes()
+
+    def test_an_existing_sqlite_database_is_refused_without_the_acknowledgement(self):
+        before = self.sqlite_file()
+        made = self.postgres()
+        for value in (None, "", "  ", "false", "0", "1", "yes", "truee"):
+            for setting, env in (("TB_DATABASE_URL", {"TB_DATABASE_URL": self.URL}),
+                                 ("TB_DATABASE_URL_FILE", {"TB_DATABASE_URL_FILE": self.url_file()})):
+                if value is not None:
+                    env[dbmod.ALLOW_EXISTING_SQLITE] = value
+                with self.subTest(value=value, setting=setting):
+                    with self.assertRaises(DatabaseProblem) as caught:
+                        dbmod.open_database(self.dir, env)
+                    self.assertEqual(str(caught.exception), dbmod.EXISTING_SQLITE.format(setting=setting))
+                    for text in ("not copied, changed or deleted", "TB_POSTGRESQL_ALLOW_EXISTING_SQLITE=true"):
+                        self.assertIn(text, str(caught.exception))
+                    for secret in ("s3cret", "db.example", str(self.dir)):
+                        self.assertNotIn(secret, str(caught.exception))
+        made.assert_not_called()                                           # refused before any connection
+        self.assertEqual((self.dir / "testbuddy.db").read_bytes(), before)
+
+    def url_file(self) -> str:
+        f = self.dir / "db-url"                                            # a made-up secret file
+        f.write_text(self.URL)
+        return str(f)
+
+    def test_the_acknowledgement_starts_postgresql_and_leaves_sqlite_untouched(self):
+        before = self.sqlite_file()
+        made = self.postgres(side_effect=DatabaseUnavailable("unreachable"))
+        for value in ("true", " TRUE ", "True"):
+            with self.subTest(value=value), self.assertRaises(DatabaseUnavailable):
+                dbmod.open_database(self.dir, {"TB_DATABASE_URL": self.URL, dbmod.ALLOW_EXISTING_SQLITE: value})
+        self.assertEqual(made.call_count, 3)
+        self.assertEqual((self.dir / "testbuddy.db").read_bytes(), before)
+
+    def test_without_a_sqlite_file_no_acknowledgement_is_needed(self):
+        made = self.postgres(side_effect=DatabaseUnavailable("unreachable"))
+        (self.dir / "runs").mkdir()                                        # other data folder contents do not count
+        with self.assertRaises(DatabaseUnavailable):
+            dbmod.open_database(self.dir, {"TB_DATABASE_URL": self.URL})
+        made.assert_called_once()
+        self.assertFalse((self.dir / "testbuddy.db").exists())
+
+    def test_without_psycopg_one_clear_problem(self):
+        with mock.patch.dict(sys.modules, {"psycopg": None, "psycopg_pool": None}):   # importing them fails
+            for setting, env in (("TB_DATABASE_URL", {"TB_DATABASE_URL": self.URL}),
+                                 ("TB_DATABASE_URL_FILE", {"TB_DATABASE_URL_FILE": self.url_file()})):
+                with self.subTest(setting), self.assertRaises(DatabaseProblem) as caught:
+                    dbmod.open_database(self.dir, env)
+                self.assertEqual(str(caught.exception), dbmod.NOT_INSTALLED.format(setting=setting))
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertIsNone(caught.exception.__context__)            # the ImportError is not kept with it
+                shown = "".join(traceback.format_exception(caught.exception))
+                for secret in ("s3cret", "db.example", "ModuleNotFoundError", "ImportError"):
+                    self.assertNotIn(secret, shown)
+        self.assertFalse((self.dir / "testbuddy.db").exists())
+
+    def run_main(self, *args: str) -> tuple:
+        """python -m testbuddy_web <args> --data-dir <this test's folder>: (exit code, stderr). self.asked: passwords
+        asked for."""
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
         from testbuddy_web import __main__ as cli
-        from testbuddy_web.app import create_app
+        err = io.StringIO()
+        with mock.patch("sys.argv", ["testbuddy_web", "--no-open", *args, "--data-dir", str(self.dir)]), \
+                mock.patch("testbuddy.envfile.load_env"), mock.patch("uvicorn.run") as run, \
+                mock.patch("getpass.getpass") as asked, redirect_stdout(io.StringIO()), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as done:
+                cli.main()
+        self.assertFalse(run.called)
+        self.asked = asked.call_count
+        return done.exception.code, err.getvalue()
+
+    def test_the_server_and_both_commands_follow_the_same_rules(self):
+        from testbuddy_web.postgres import PostgresBackend as real
         self.no_database_settings()
         os.environ["TB_DATABASE_URL"] = self.URL
-        with mock.patch("builtins.print"), mock.patch("getpass.getpass") as asked:
-            for start in (lambda: create_app(self.dir), lambda: cli.create_admin("ada", str(self.dir)),
-                          lambda: cli.reset_password("ada", str(self.dir))):
-                with self.assertRaises(RuntimeError):
-                    start()
-        asked.assert_not_called()
+        starts = ((), ("--create-admin", "ada"), ("--reset-password", "ada"))
+        prefixes = ("Test Buddy cannot start: ", "The command stopped: ", "The command stopped: ")
+        before = self.sqlite_file()
+        made = self.postgres()
+        for args, prefix in zip(starts, prefixes):                        # an earlier SQLite database: refused
+            with self.subTest(args, why="existing SQLite"):
+                code, err = self.run_main(*args)
+                self.assertEqual((code, err), (2, prefix + dbmod.EXISTING_SQLITE.format(setting="TB_DATABASE_URL")
+                                               + "\n"))
+                self.assertEqual(self.asked, 0)
+        made.assert_not_called()
+        self.assertEqual((self.dir / "testbuddy.db").read_bytes(), before)
+        (self.dir / "testbuddy.db").unlink()
+        with mock.patch.dict(sys.modules, {"psycopg": None, "psycopg_pool": None}), \
+                mock.patch("testbuddy_web.postgres.PostgresBackend", real):
+            for args, prefix in zip(starts, prefixes):                    # no psycopg: one line, no traceback
+                with self.subTest(args, why="no psycopg"):
+                    code, err = self.run_main(*args)
+                    self.assertEqual((code, err), (2, prefix + dbmod.NOT_INSTALLED.format(setting="TB_DATABASE_URL")
+                                                   + "\n"))
+                    self.assertEqual(self.asked, 0)
+        made = self.postgres(side_effect=DatabaseUnavailable("cannot reach db.example with s3cret-pw"))
+        for args, prefix in zip(starts, prefixes):                        # PostgreSQL away: the fixed line
+            with self.subTest(args, why="unreachable"):
+                code, err = self.run_main(*args)
+                self.assertEqual((code, err), (2, prefix + UNREACHABLE + "\n"))
+                self.assertEqual(self.asked, 0)
+        self.assertEqual(made.call_count, 3)
         self.assertFalse((self.dir / "testbuddy.db").exists())
 
 
@@ -287,15 +415,21 @@ class DatabaseSettingsTests(unittest.TestCase):
         self.assertFalse((self.dir / "testbuddy.db").exists())    # no SQLite made in its place
         return str(caught.exception)
 
-    def test_valid_addresses_are_read_but_not_used_yet(self):
-        for url in (self.GOOD, "postgres://db.example/testbuddy", "POSTGRESQL://db.example/tb?sslmode=verify-full"):
-            with self.subTest(url=url):
-                self.assertEqual(dbmod.database_url({"TB_DATABASE_URL": f"  {url} "}), ("TB_DATABASE_URL", url))
-                self.assertIn("only use its own SQLite", self.refused({"TB_DATABASE_URL": url}, "TB_DATABASE_URL"))
-        # a Docker secret file: the first non-empty line, also with a byte order mark and Windows line endings
-        path = self.file("\ufeff\r\n   " + self.GOOD + "  \r\nnot this line\r\n")
-        self.assertEqual(dbmod.database_url({"TB_DATABASE_URL_FILE": path}), ("TB_DATABASE_URL_FILE", self.GOOD))
-        self.refused({"TB_DATABASE_URL_FILE": path}, "TB_DATABASE_URL_FILE")
+    def test_valid_addresses_are_read_and_given_to_postgresql_unchanged(self):
+        with mock.patch("testbuddy_web.postgres.PostgresBackend", side_effect=DatabaseUnavailable("x")) as made:
+            for url in (self.GOOD, "postgres://db.example/testbuddy", "POSTGRESQL://db.example/tb?sslmode=verify-full"):
+                with self.subTest(url=url):
+                    self.assertEqual(dbmod.database_url({"TB_DATABASE_URL": f"  {url} "}), ("TB_DATABASE_URL", url))
+                    with self.assertRaises(DatabaseUnavailable):
+                        dbmod.open_database(self.dir, {"TB_DATABASE_URL": f"  {url} "})
+                    self.assertEqual(made.call_args.args, (url, "TB_DATABASE_URL"))
+            # a Docker secret file: the first non-empty line, also with a byte order mark and Windows line endings
+            path = self.file("\ufeff\r\n   " + self.GOOD + "  \r\nnot this line\r\n")
+            self.assertEqual(dbmod.database_url({"TB_DATABASE_URL_FILE": path}), ("TB_DATABASE_URL_FILE", self.GOOD))
+            with self.assertRaises(DatabaseUnavailable):
+                dbmod.open_database(self.dir, {"TB_DATABASE_URL_FILE": path})
+            self.assertEqual(made.call_args.args, (self.GOOD, "TB_DATABASE_URL_FILE"))
+        self.assertFalse((self.dir / "testbuddy.db").exists())
 
     def test_no_setting_means_sqlite(self):
         for env in ({}, {"TB_DATABASE_URL": " ", "TB_DATABASE_URL_FILE": ""}):
@@ -343,6 +477,9 @@ class DatabaseSettingsTests(unittest.TestCase):
     def test_both_commands_read_env_first_and_open_the_servers_database(self):
         data = self.dir / "data"
         os.environ["TB_ENV_FILE"] = self.file("TB_DATABASE_URL=" + self.GOOD + "\n", "made-up.env")
+        patch = mock.patch("testbuddy_web.postgres.PostgresBackend", side_effect=ImportError)   # as without psycopg
+        patch.start()
+        self.addCleanup(patch.stop)
         for command in ("--create-admin", "--reset-password"):
             with self.subTest(command):
                 self.assertEqual(self.run_command(command, "ada", "--data-dir", str(data)), 2)   # no traceback
@@ -579,15 +716,6 @@ class PostgresPiecesTests(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "False"), out.stderr[-2000:])
-
-    def test_a_postgresql_address_never_reaches_the_postgresql_backend(self):
-        """Not switched on yet: open_database refuses the setting before anything of postgres.py runs."""
-        from testbuddy_web import postgres
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(postgres.PostgresBackend, "__init__", side_effect=AssertionError("used")) as made:
-            with self.assertRaisesRegex(RuntimeError, "can only use its own SQLite database"):
-                dbmod.open_database(d, env={"TB_DATABASE_URL": "postgresql://tb:pw@db.example:5432/testbuddy"})
-        made.assert_not_called()
 
 
 
