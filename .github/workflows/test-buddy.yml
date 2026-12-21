@@ -124,8 +124,8 @@ jobs:
         run: npm audit --package-lock-only --audit-level=high
 
   tests-postgres:
-    # E5.2 (M2b-2): Test Buddy's PostgreSQL storage against a real PostgreSQL. Not a required check yet, and Test Buddy
-    # cannot be switched to PostgreSQL yet (open_database refuses the setting). The server runs only on this runner,
+    # E5.2 (M2b-2): Test Buddy's PostgreSQL storage against a real PostgreSQL. Not a required check yet. Since M2d-1
+    # open_database uses PostgreSQL when it is set (psycopg installed). The server runs only on this runner,
     # on 127.0.0.1, with a random password made for this run (masked, never printed); the image is pinned by its digest.
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -146,7 +146,7 @@ jobs:
           for i in $(seq 1 60); do docker exec tb-postgres pg_isready -q -h 127.0.0.1 -U testbuddy -d testbuddy && break; sleep 1; done
           docker exec tb-postgres pg_isready -h 127.0.0.1 -U testbuddy -d testbuddy
           echo "TB_TEST_POSTGRES_URL=postgresql://testbuddy:$password@127.0.0.1:5432/testbuddy" >> "$GITHUB_ENV"
-      - name: PostgreSQL tests, with Python's internet access cut off (all 41 must run; a skipped or missing one fails)
+      - name: PostgreSQL tests, with Python's internet access cut off (all 46 must run; a skipped or missing one fails)
         working-directory: web/backend
         # python -c, not a script read from stdin: the tests start separate processes ("spawn"), which re-read a main
         # script file but cannot re-read stdin
@@ -156,7 +156,7 @@ jobs:
           sys.path[:0] = ["../../engine/tests"]
           import no_skips, offline_guard
           offline_guard.install()
-          failed = no_skips.main("41", "postgres_tests.py", "postgres_tests")
+          failed = no_skips.main("46", "postgres_tests.py", "postgres_tests")
           if offline_guard.attempts:
               print("OFFLINE GUARD: these tests tried to reach outside this computer:", sorted(set(offline_guard.attempts)),
                     file=sys.stderr)

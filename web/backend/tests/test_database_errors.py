@@ -250,11 +250,19 @@ class StartupTests(unittest.TestCase):
         with self.assertRaises(ZeroDivisionError):
             self.main(target=("testbuddy_web.app.create_app", mock.Mock(side_effect=ZeroDivisionError)))
 
-    def test_a_database_server_is_still_refused(self):
-        with self.assertRaises(DatabaseProblem) as caught:
-            dbmod.open_database(tempfile.mkdtemp(), {"TB_DATABASE_URL": "postgresql://ada:s3cret@db.example/tb"})
-        self.assertIsInstance(caught.exception, RuntimeError)       # still a RuntimeError, as before
-        self.assertIn("can only use its own SQLite", str(caught.exception))
+    def test_an_unreachable_postgresql_through_open_database_stops_with_the_fixed_line(self):
+        """Since M2d-1 open_database() really builds the PostgreSQL backend (here replaced, failing as postgres.py
+        does): the server and both commands stop with the fixed line, never the server's address."""
+        data = tempfile.mkdtemp()
+        env = {"TB_DATABASE_URL": "postgresql://ada:s3cret@db.example:5432/tb"}
+        for args, prefix in (((), "Test Buddy cannot start"), (("--create-admin", "ada"), "The command stopped"),
+                             (("--reset-password", "ada"), "The command stopped")):
+            with self.subTest(args), mock.patch.dict("os.environ", env):
+                code, err = self.main(*args, "--data-dir", data, target=(
+                    "testbuddy_web.postgres.PostgresBackend", mock.Mock(side_effect=DatabaseUnavailable(OUTAGE))))
+                self.assertEqual((code, err), (2, f"{prefix}: {cli.UNREACHABLE}\n"))
+                self.assertFalse(self.ran or self.browser or self.asked)
+        self.assertIsInstance(DatabaseProblem("x"), RuntimeError)            # still a RuntimeError, as before
 
 
 if __name__ == "__main__":

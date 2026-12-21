@@ -189,7 +189,7 @@ def is_database_error(error: BaseException) -> bool:
 
 class Database:
     def __init__(self, path: str | Path, backend=None):
-        """backend: SQLiteBackend at path unless another is given (postgres.PostgresBackend; not switched on yet)."""
+        """backend: SQLiteBackend at path unless another is given (postgres.PostgresBackend, from open_database)."""
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -543,6 +543,13 @@ class Database:
 
 DATABASE_SETTINGS = ("TB_DATABASE_URL", "TB_DATABASE_URL_FILE")
 MAX_URL_FILE = 4096           # an address is one short line; anything bigger is the wrong file
+ALLOW_EXISTING_SQLITE = "TB_POSTGRESQL_ALLOW_EXISTING_SQLITE"
+NOT_INSTALLED = ("{setting} is set, but PostgreSQL support is not installed here (the postgres extra: psycopg). "
+                 "Install it, or remove {setting} to use SQLite.")
+EXISTING_SQLITE = ("{setting} is set, but the data folder already has a SQLite database (testbuddy.db). "
+                   "Test Buddy would start on PostgreSQL without that data: it is not copied, changed or "
+                   "deleted, only not used. To start on PostgreSQL anyway, set " + ALLOW_EXISTING_SQLITE +
+                   "=true; to keep using SQLite, remove {setting}.")
 
 
 def database_url(env=None) -> tuple[str, str] | None:
@@ -579,10 +586,28 @@ def database_url(env=None) -> tuple[str, str] | None:
 
 
 def open_database(data_dir: str | Path, env=None) -> Database:
-    """The database the server uses: SQLite at <data dir>/testbuddy.db unless a database server is set. A server is
-    refused, never silently replaced by SQLite: it is not supported yet."""
+    """The database the server and its commands use: SQLite at <data dir>/testbuddy.db unless a PostgreSQL database is
+    set (database_url), never one in place of the other. With PostgreSQL, run reports and app files stay in the data
+    folder, and an existing testbuddy.db there is refused unless TB_POSTGRESQL_ALLOW_EXISTING_SQLITE=true: its data
+    is not copied (that is a separate tool), and is never changed or deleted."""
+    env = os.environ if env is None else env
     server = database_url(env)
-    if server:
-        raise DatabaseProblem(f"{server[0]} is set, but this version of Test Buddy can only use its own SQLite "
-                              "database. Remove the setting to use SQLite in the data folder.")
-    return Database(Path(data_dir) / "testbuddy.db")
+    path = Path(data_dir) / "testbuddy.db"
+    if not server:
+        return Database(path)
+    setting, url = server
+    if path.exists() and (env.get(ALLOW_EXISTING_SQLITE) or "").strip().lower() != "true":
+        raise DatabaseProblem(EXISTING_SQLITE.format(setting=setting))   # before any connection
+    from .postgres import PostgresBackend               # imports psycopg only when a backend is made
+    missing = False
+    try:
+        backend = PostgresBackend(url, setting)
+    except ImportError:
+        missing = True
+    if missing:                                          # raised here, so the import error is not kept with it
+        raise DatabaseProblem(NOT_INSTALLED.format(setting=setting))
+    try:
+        return Database(path, backend=backend)
+    except BaseException:
+        backend.close()                                  # its pool too, not only the single-instance lock
+        raise

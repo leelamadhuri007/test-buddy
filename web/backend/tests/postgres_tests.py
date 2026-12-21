@@ -37,7 +37,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from testbuddy.drivers.fake import FakeDriver  # noqa: E402
 from testbuddy_web import __main__ as cli, accounts  # noqa: E402
-from testbuddy_web.db import Database, DatabaseUnavailable  # noqa: E402
+from testbuddy_web import db as dbmod  # noqa: E402
+from testbuddy_web.db import Database, DatabaseProblem, DatabaseUnavailable  # noqa: E402
 from testbuddy_web.postgres import TABLES, InstanceRefused, PostgresBackend, SchemaRefused  # noqa: E402
 from test_api import GOOD, SHOP, fake_doctor, logged_in  # noqa: E402
 from test_db_backend import EXPECTED_ROWS, VARYING, scenario  # noqa: E402
@@ -832,8 +833,119 @@ class InstanceTests(PgCase):
         self.assertEqual([u["username"] for u in self.database().list_users()], ["ada"])
 
 
+class ActivationTests(PgCase):
+    """E5.2 M2d-1: open_database() itself (no stand-in) uses PostgreSQL when TB_DATABASE_URL or TB_DATABASE_URL_FILE
+    is set: for the server and both commands, an earlier SQLite file in the data folder refused unless acknowledged
+    (and never changed), and the backend closed when start-up fails."""
+
+    def data(self) -> Path:
+        return self.path.parent                                 # this test's empty data folder
+
+    def env(self, **extra) -> dict:
+        return {"TB_DATABASE_URL": self.url, **extra}
+
+    def connections(self) -> int:
+        return self.sql("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'testbuddy' "
+                        "AND datname = current_database()")[0][0]
+
+    def test_either_setting_opens_postgresql_with_the_instance_lock(self):
+        with tempfile.TemporaryDirectory() as secrets_dir:
+            secret = Path(secrets_dir) / "db-url"
+            secret.write_text(self.url + "\n")
+            for env in (self.env(), {"TB_DATABASE_URL_FILE": str(secret)}):
+                with self.subTest(list(env)):
+                    db = dbmod.open_database(self.data(), env)
+                    self.addCleanup(db.close)
+                    self.assertIsInstance(db._b, PostgresBackend)
+                    self.assertEqual(self.sql("SELECT version FROM schema_version"), [(1,)])
+                    with self.assertRaises(InstanceRefused):
+                        dbmod.open_database(self.data(), env)
+                    db.close()
+        self.assertFalse(self.path.exists())                    # no SQLite file made
+
+    def test_an_existing_sqlite_database_is_refused_unless_acknowledged_and_never_changed(self):
+        sqlite = Database(self.path)
+        sqlite.create_user("ada", "Ada", "h", "admin")
+        before = self.path.read_bytes()
+        empty = self.snapshot()
+        with captured_logs() as logs, self.assertRaises(DatabaseProblem) as e:
+            dbmod.open_database(self.data(), self.env())
+        self.assertEqual(str(e.exception), dbmod.EXISTING_SQLITE.format(setting="TB_DATABASE_URL"))
+        self.assertEqual(self.snapshot(), empty)                # nothing made in PostgreSQL either
+        self.assert_hidden(str(e.exception) + logs.getvalue(), "the message")
+        db = dbmod.open_database(self.data(), self.env(TB_POSTGRESQL_ALLOW_EXISTING_SQLITE="true"))
+        self.addCleanup(db.close)
+        self.assertEqual(db.count_users(), 0)                   # PostgreSQL starts empty: nothing copied
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([u["username"] for u in sqlite.list_users()], ["ada"])
+
+    def test_a_failed_start_up_closes_the_backend(self):
+        self.database().close()
+        self.sql("UPDATE schema_version SET version = 2")
+        before = self.connections()
+        with mock.patch.object(PostgresBackend, "close", autospec=True, side_effect=PostgresBackend.close) as closed:
+            with self.assertRaises(SchemaRefused):
+                dbmod.open_database(self.data(), self.env())
+        self.assertEqual(closed.call_count, 1)
+        deadline = time.monotonic() + 10                        # PostgreSQL notices a closed connection quickly
+        while self.connections() != before and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.connections(), before)            # no pool or lock connection left open
+
+    def cli(self, *args: str, env: dict, passwords=()) -> tuple:
+        """python -m testbuddy_web <args> --data-dir <this test's folder> with these settings: (exit code, stderr)."""
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch("testbuddy.envfile.load_env"), \
+                mock.patch("sys.argv", ["testbuddy_web", "--no-open", *args, "--data-dir", str(self.data())]), \
+                mock.patch("uvicorn.run", side_effect=lambda app, **kw: app.state.db.close()) as run, \
+                mock.patch("getpass.getpass", side_effect=passwords) as asked, \
+                redirect_stdout(io.StringIO()), redirect_stderr(err), captured_logs() as logs:
+            try:
+                cli.main()
+                code = 0
+            except SystemExit as done:
+                code = done.code
+        self.ran, self.asked = run.called, asked.call_count
+        self.assert_hidden(err.getvalue() + logs.getvalue(), "the output")
+        return code, err.getvalue()
+
+    def test_the_server_and_both_commands_use_postgresql(self):
+        good, new = "a long enough phrase 2026", "another long phrase 2027"
+        env = {"TB_DATABASE_URL": self.url, "TB_DATABASE_URL_FILE": ""}
+        self.assertEqual(self.cli("--create-admin", "ada", env=env, passwords=[good, good]), (0, ""))
+        self.assertEqual(self.cli("--reset-password", "ada", env=env, passwords=[new, new]), (0, ""))
+        self.assertEqual(self.sql("SELECT username FROM users"), [("ada",)])
+        self.assertEqual(self.cli(env=env), (0, ""))            # the server starts (uvicorn replaced)
+        self.assertTrue(self.ran)
+        server = dbmod.open_database(self.data(), env)          # one running: the others are refused
+        self.addCleanup(server.close)
+        for args, prefix in (((), "Test Buddy cannot start"), (("--reset-password", "ada"), "The command stopped")):
+            with self.subTest(args):
+                code, err = self.cli(*args, env=env)
+                self.assertEqual(code, 2)
+                self.assertTrue(err.startswith(f"{prefix}: {InstanceTests.REFUSED}"), err)
+                self.assertEqual(self.asked, 0)
+                self.assert_no_details(err)
+        self.assertFalse(self.path.exists())
+
+    def test_an_unreachable_server_stops_the_server_and_both_commands_with_the_fixed_line(self):
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        env = {"TB_DATABASE_URL": in_schema(self.schema, with_login(BASE, port=port)),
+               "TB_DATABASE_URL_FILE": ""}
+        for args, prefix in (((), "Test Buddy cannot start"), (("--create-admin", "ada"), "The command stopped"),
+                             (("--reset-password", "ada"), "The command stopped")):
+            with self.subTest(args):
+                self.assertEqual(self.cli(*args, env=env), (2, f"{prefix}: {cli.UNREACHABLE}\n"))
+                self.assertFalse(self.ran)
+                self.assertEqual(self.asked, 0)
+        self.assertFalse(self.path.exists())
+
+
 class AppTests(PgCase):
-    """The web app built over PostgreSQL (here only: the server itself still refuses a database server). An outage
+    """The web app built over PostgreSQL (its database given here; through open_database: ActivationTests). An outage
     answers 503 with the security headers, never 401 or a bare 500, shows nothing about the server, writes nothing,
     and the same session works once the server is back; NUL is refused (400) as on SQLite."""
 
