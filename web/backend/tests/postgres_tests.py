@@ -124,11 +124,17 @@ class SharedSlowBackend(SharedBackend, SlowBackend):
     pass
 
 
-class UnlockedBackend(SharedSlowBackend):
-    """For the control test only: login checks without the lock every server shares (the production code has none)."""
+class UnlockedBackend(SharedBackend):
+    """Control only: omit the shared login lock and synchronise after both workers have read the old limits."""
 
     def write_transaction(self):
         return self.connect()
+
+    def insert(self, c, sql, args):
+        if sql.startswith("INSERT INTO login_attempts"):
+            # Both transactions have checked the limits already; neither may write until the other reaches here.
+            self.before_login_insert.wait(60)
+        return super().insert(c, sql, args)
 
 
 BACKENDS = {"plain": PostgresBackend, "slow": SlowBackend, "shared": SharedBackend, "shared-slow": SharedSlowBackend,
@@ -164,6 +170,8 @@ def _login_worker(url, path, kind, user_id, attempts, barrier, results, guard):
         backend = BACKENDS[kind](url)
         try:
             db = Database(path, backend=backend)
+            if kind == "unlocked":
+                backend.before_login_insert = barrier   # reuse the process barrier for the forced interleaving
             barrier.wait(60)
             results.put(sum(1 for _ in range(attempts)
                             if db.reserve_login(user_id, [("name", "race", 5)], time.time(), 900.0, 5, 900.0)[0] == 0))
@@ -565,12 +573,15 @@ class LoginLimitTests(PgCase):
         self.assert_counted_five()
 
     def test_without_the_lock_two_processes_get_past_the_limit(self):
-        """Control: the same two processes without the shared lock let more than five through, so the test above can
-        see a bypass. (Statements are slowed down so the processes overlap for sure.)"""
+        """Control: with four attempts used, both processes see the fifth slot as free before either inserts.
+        A real process barrier at the read/write boundary makes the bypass deterministic, not sleep-dependent."""
         uid = self.account()
-        got = self.processes(_login_worker, self.url, self.path, "unlocked", uid, 10)
-        self.assertTrue(all(isinstance(g, int) for g in got), got)
-        self.assertGreater(sum(got), 5, got)
+        db = self.database(kind="shared")
+        for _ in range(4):
+            self.assertEqual(db.reserve_login(uid, [("name", "race", 5)], time.time(), 900.0, 5, 900.0)[0], 0)
+        got = self.processes(_login_worker, self.url, self.path, "unlocked", uid, 1)
+        self.assertEqual(got, [1, 1], got)
+        self.assertEqual(self.sql("SELECT count(*) FROM login_attempts"), [(6,)])
 
     def test_a_login_check_that_fails_halfway_counts_nothing(self):
         uid = self.account()
@@ -973,6 +984,40 @@ class AppTests(PgCase):
         for text in ("127.0.0.1", self.schema, "psycopg", *secrets_):
             self.assertNotIn(text, shown)
         self.assert_hidden(shown, "the answer")
+
+    def test_qa_regressions_on_postgres(self):
+        app = self.app()
+        c = logged_in(app)
+        for endpoint in ("/api/plans/validate", "/api/plans"):
+            r = c.post(endpoint, json={"plan": dict(GOOD, name={"text": "invalid"})})
+            self.assertEqual(r.status_code, 422, r.text)
+        plan = c.post("/api/plans", json={"plan": dict(GOOD, data=[{"label": "sample"}])})
+        self.assertEqual(plan.status_code, 201, plan.text)
+        pid = plan.json()["id"]
+        result = c.post(f"/api/plans/{pid}/run")
+        self.assertEqual(result.status_code, 202, result.text)
+        for t in app.state.manager.threads:
+            t.join(10)
+            self.assertFalse(t.is_alive())
+        run = self.db.get_run(result.json()["run_id"])
+        self.assertEqual(run["status"], "PASSED")
+        self.assertEqual(run["test_data"]["values"], {"label": "sample"})
+        self.assertFalse(app.state.manager.busy())
+
+        project = self.db.first_project_id()
+        other = self.db.create_project("Other project")
+        # 501 completed in this project; 500 more records are active, and another project has one error.
+        with self.db._b.connect() as conn:
+            conn.executemany("INSERT INTO runs (project_id, plan_name, status, created) VALUES (?,?,?,?)",
+                             [(project, "seed", s, dbmod.now()) for s in
+                              ["PASSED"] * 490 + ["FAILED"] * 10 + ["QUEUED"] * 500] +
+                             [(other, "other", "ERROR", dbmod.now())])
+        s = c.get("/api/summary").json()
+        self.assertEqual(s["runs"], 501)
+        self.assertEqual(s["by_status"], {"PASSED": 491, "FAILED": 10, "BLOCKED": 0, "ERROR": 0})
+        self.assertEqual((s["pass_rate"], s["recent_count"]), (50, 20))
+        self.assertEqual(s["recent"][0]["status"], "QUEUED")
+        self.assertEqual(c.get("/api/summary", headers={"X-Project": str(other)}).json()["runs"], 1)
 
     def test_a_request_while_the_server_is_away_answers_503_then_works_again(self):
         proxy = self.relay()

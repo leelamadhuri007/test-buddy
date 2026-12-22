@@ -177,8 +177,11 @@ def plan_from_dict(data: dict) -> Plan:
     problems: list[str] = []
     if not isinstance(data, dict):
         raise PlanError("The plan must be a JSON object.")
-    name = str(data.get("name") or "").strip()
-    if not name:
+    raw_name = data.get("name")
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    if raw_name is not None and not isinstance(raw_name, str):
+        problems.append("'name' must be text.")
+    elif not name:
         problems.append("'name' is missing.")
     app = data.get("app") or {}
     if not isinstance(app, dict):

@@ -291,10 +291,13 @@ class Database:
     # ---------------------------------------------------------------- runs
 
     def create_run(self, plan_id: int | None, plan_name: str, steps: list[dict], project_id: int | None = None,
-                   started_by: str = "") -> int:
-        return self._insert("INSERT INTO runs (plan_id, plan_name, status, created, steps, project_id, started_by) "
-                            "VALUES (?,?,?,?,?,?,?)", (plan_id, plan_name, "QUEUED", now(), json.dumps(steps),
-                                                       project_id or self.first_project_id(), started_by))
+                   started_by: str = "", test_data: dict | None = None) -> int:
+        # Save the data row with the run in one insert, so a failed metadata write cannot leave a queued orphan.
+        return self._insert("INSERT INTO runs (plan_id, plan_name, status, created, steps, project_id, started_by, "
+                            "test_data) VALUES (?,?,?,?,?,?,?,?)",
+                            (plan_id, plan_name, "QUEUED", now(), json.dumps(steps),
+                             project_id or self.first_project_id(), started_by,
+                             json.dumps(test_data) if test_data else None))
 
     def update_run(self, run_id: int, **fields) -> None:
         if not fields:
@@ -357,6 +360,25 @@ class Database:
             del d["steps"]
             out.append(d)
         return out
+
+    def run_statistics(self, project_id: int | None = None) -> tuple[dict[str, int], dict[str, int]]:
+        """All finished runs by status, and the most recent 20 finished runs by status, in one snapshot."""
+        statuses = ("PASSED", "FAILED", "BLOCKED", "ERROR")
+        n = self._b.nullable_id
+        where = f"({n} IS NULL OR project_id=?) AND status IN ('PASSED','FAILED','BLOCKED','ERROR')"
+        rows = self._exec(f"""WITH recent AS (
+                            SELECT status FROM runs WHERE {where} ORDER BY id DESC LIMIT 20
+                            )
+                            SELECT counts.status, counts.n,
+                            (SELECT COUNT(*) FROM recent WHERE recent.status=counts.status) AS recent_n
+                            FROM (SELECT status, COUNT(*) AS n FROM runs WHERE {where} GROUP BY status) counts""",
+                          (project_id, project_id, project_id, project_id))
+        totals = dict.fromkeys(statuses, 0)
+        recent = dict.fromkeys(statuses, 0)
+        for r in rows:
+            totals[r["status"]] = r["n"]
+            recent[r["status"]] = r["recent_n"]
+        return totals, recent
 
     # ---------------------------------------------------------------- people
 

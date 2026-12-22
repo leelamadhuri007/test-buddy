@@ -60,23 +60,31 @@ class RunManager:
         then it waits for the device. Website and API runs wait for a free place when the limit is reached."""
         plan = plan_from_dict(plan_body)                    # raises PlanError for a bad plan
         device = needs_device(plan)
-        if device and not queue and not self._busy.acquire(blocking=False):
-            raise RunBusy("The device is busy (a test run or a recording). Wait for it to finish.")
         steps = [{"number": i, "summary": s.summary(), "action": s.action, "target": s.target,
                   "value": s.shown_value(), "status": "SKIPPED"} for i, s in enumerate(plan.steps, 1)]
-        try:
-            run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by)
-        except Exception:
-            if device and not queue:
-                self._busy.release()
-            raise
-        if plan.extra.get("test_data"):                      # the data row and made-up values of this run
-            self.db.update_run(run_id, test_data=plan.extra["test_data"])
         held = device and not queue
-        t = threading.Thread(target=self._queued, args=(run_id, plan, device, held), daemon=True,
-                             name=f"run-{run_id}")
+        if held and not self._busy.acquire(blocking=False):
+            raise RunBusy("The device is busy (a test run or a recording). Wait for it to finish.")
+        run_id = None
+        try:
+            # The run and its data are saved atomically, before ownership of the device passes to the worker.
+            run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by,
+                                        test_data=plan.extra.get("test_data"))
+            t = threading.Thread(target=self._queued, args=(run_id, plan, device, held), daemon=True,
+                                 name=f"run-{run_id}")
+            t.start()
+        except Exception:
+            if held:
+                self._busy.release()
+            if run_id is not None:
+                # A worker could not be started. Best effort: mark the row terminal, preserving the original error.
+                try:
+                    self.db.update_run(run_id, status="ERROR", finished=now(),
+                                       message="Test Buddy could not start the run.")
+                except Exception:
+                    pass
+            raise
         self.threads.append(t)
-        t.start()
         return run_id
 
     def answer(self, run_id: int, approve: bool) -> bool:

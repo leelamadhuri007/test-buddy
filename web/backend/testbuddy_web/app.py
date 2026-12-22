@@ -638,15 +638,13 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.get("/api/summary")
     def summary():
         pid = current_project(db)
-        runs = db.list_runs(limit=500, project_id=pid)
-        done = [r for r in runs if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR")]
-        recent = done[:20]
-        passed = sum(1 for r in recent if r["status"] == "PASSED")
-        return {"plans": len(db.list_plans(pid)), "runs": len(done), "project_id": pid,
-                "pass_rate": round(100 * passed / len(recent)) if recent else None, "recent_count": len(recent),
-                "last_run": runs[0] if runs else None, "recent": runs[:8],
-                "by_status": {s: sum(1 for r in done if r["status"] == s) for s in ("PASSED", "FAILED", "BLOCKED",
-                                                                                    "ERROR")}}
+        runs = db.list_runs(limit=8, project_id=pid)
+        totals, recent = db.run_statistics(pid)
+        recent_count = sum(recent.values())
+        return {"plans": len(db.list_plans(pid)), "runs": sum(totals.values()), "project_id": pid,
+                "pass_rate": round(100 * recent["PASSED"] / recent_count) if recent_count else None,
+                "recent_count": recent_count, "last_run": runs[0] if runs else None, "recent": runs,
+                "by_status": totals}
 
     @app.get("/api/analytics")
     def analytics_route(days: int = 30):
