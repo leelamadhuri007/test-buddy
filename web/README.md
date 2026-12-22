@@ -54,7 +54,8 @@ the Python it was made with) and run the setup again. Your plans, runs and accou
 
 1. Start the Android emulator (or connect a phone) and run `appium` in a terminal.
 2. If a plan types a secret (`env:NAME`), set it in the same terminal first, for the demo:
-   `$env:TB_DEMO_PASSWORD = "10203040"` (My Demo App's published demo password).
+   `$env:TB_DEMO_PASSWORD = "10203040"` (My Demo App's published demo password), and list the names plans may read:
+   `$env:TB_PLAN_VARIABLES = "TB_DEMO_PASSWORD"`.
 3. Start Test Buddy:
 
 ```powershell
@@ -127,7 +128,9 @@ The page opens in your browser. Press Ctrl+C in the terminal to stop it.
 - A plan is marked “Possibly flaky” when it both passed and failed since it was last edited.
 - Risky steps (pay, transfer, buy, checkout, delete, confirm...) pause the run and show **Block / Approve**. No answer in
   10 minutes means blocked.
-- Secrets are never stored: `env:NAME` values are read from the computer when the step runs and shown as hidden.
+- Secrets are never stored as text: `env:NAME` values are read from the computer when the step runs and shown as hidden
+  (a screenshot shows what the screen shows). Plans can read only the names in `TB_PLAN_VARIABLES`, never Test Buddy's
+  own secrets.
 - Run files are only served from inside their run folder.
 - App files (.apk, .ipa, or an .app folder for the iOS simulator) are only installed from the app folders on the
   computer that runs Test Buddy: `web/data/apps/shared/` (every project) and `web/data/apps/<project id>/` (that

@@ -95,7 +95,11 @@ services:
     environment:
       ANTHROPIC_API_KEY: "your key"
       TB_ALLOWED_HOSTS: api.staging.example.com
+      SHOP_TEST_PASSWORD: "password of a test account"
+      TB_PLAN_VARIABLES: SHOP_TEST_PASSWORD
 ```
+
+`TB_PLAN_VARIABLES` lists the variables your test plans may read; leave out the last two lines if they need none.
 
 Then use **every** `docker compose` command with both files, from the repository folder (up, down, logs, exec,
 restart: the same start each time):

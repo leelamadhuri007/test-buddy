@@ -248,11 +248,12 @@ class ParallelTests(unittest.TestCase):
         args = ["run", "--approve-api-changes", str(EXAMPLES / "api-demo-cart.json"), str(EXAMPLES / "api-demo-quantity-bug.json"),
                 str(copy), "--server", self.url, "--out", str(runs), "--junit", str(junit), "--no-open"]
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_WEB_PASSWORD"
         try:
             with contextlib.redirect_stdout(io.StringIO()) as text:
                 code = main(args + ["--parallel", "3"])
         finally:
-            del os.environ["TB_WEB_PASSWORD"]
+            del os.environ["TB_WEB_PASSWORD"], os.environ["TB_PLAN_VARIABLES"]
         self.assertEqual(code, 1)                                    # the lamps bug fails
         out = text.getvalue()
         self.assertIn("Running up to 3 tests at the same time", out)

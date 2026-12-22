@@ -112,10 +112,9 @@ TB_DATABASE_URL_FILE=/home/you/testbuddy-database-url
 ```
 
 **What the file does and does not protect.** Test Buddy's messages never show the address or its password, with either
-setting. The file also keeps the address out of the environment. It does **not** solve a wider, known problem: a test
-plan can read any environment variable of the Test Buddy server with `env:NAME`, so other secrets there (such as AI
-keys and Jira tokens) can still be read by anyone who may write and run plans. Give the *tester* role only to people
-you trust with them.
+setting. The file also keeps the address out of the environment, where other programs started by the same user could
+see it. Test plans can read neither setting: `env:NAME` works only for the names in
+[`TB_PLAN_VARIABLES`](security-configuration.md#tb_plan_variables), and never for database settings.
 
 **A PostgreSQL server on another computer:** add `?sslmode=verify-full` to the address, and
 `&sslrootcert=/path/to/ca.pem` if its certificate authority is not already set up for PostgreSQL. Without `sslmode`,

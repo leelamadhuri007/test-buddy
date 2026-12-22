@@ -310,7 +310,7 @@ class LoadTestRunTests(unittest.TestCase):
         self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
 
     def test_secrets_are_filled_and_masked(self):
-        with demo() as url, mock.patch.dict(os.environ, {"TB_S12_TOKEN": "tok-123"}):
+        with demo() as url, mock.patch.dict(os.environ, {"TB_S12_TOKEN": "tok-123", "TB_PLAN_VARIABLES": "TB_S12_TOKEN"}):
             r, report = self.go(url + "api/", [{"action": "load_test", "target": "GET /products?t={{env:TB_S12_TOKEN}}",
                                                 "value": "requests=2 at_once=1"}])
         self.assertEqual(r.status, PASSED, r.message)

@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from testbuddy.bugreport import bug_report
 from testbuddy.diagnose import diagnose
@@ -144,7 +145,9 @@ class DiagnoseTests(unittest.TestCase):
 
     def test_missing_secret_is_environment(self):
         os.environ.pop("TB_NOPE", None)
-        r = self.run_steps({"action": "type", "target": "id=passwordET", "value": "env:TB_NOPE"})
+        with mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": "TB_NOPE"}):
+            r = self.run_steps({"action": "type", "target": "id=passwordET", "value": "env:TB_NOPE"})
+        self.assertIn("is not set", r.message)
         self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
 
     def test_device_error_is_environment(self):
@@ -159,12 +162,13 @@ class DiagnoseTests(unittest.TestCase):
 
     def test_bug_report(self):
         os.environ["TB_SECRET_X"] = "hunter2-secret"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_SECRET_X"
         try:
             r = self.run_steps({"action": "type", "target": "id=passwordET", "value": "env:TB_SECRET_X"},
                                {"action": "tap", "target": "id=loginBtn"},
                                {"action": "check", "target": "id=cartTV", "value": "1"})
         finally:
-            del os.environ["TB_SECRET_X"]
+            del os.environ["TB_SECRET_X"], os.environ["TB_PLAN_VARIABLES"]
         text = bug_report(r)
         self.assertIn("## Steps to reproduce", text)
         self.assertIn("← fails here", text)

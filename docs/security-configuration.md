@@ -28,6 +28,7 @@ trust (hosts, proxies, origins) or say which mode you run in.
 | `TB_APPROVE_API_CHANGES` | not set: API changes need a person | no (unattended test servers only) |
 | `TB_APPROVE_RISKY` | not set: risky steps are not run | no (exported tests, test environments only) |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | your computer's proxy settings | only where a company proxy is required |
+| `TB_PLAN_VARIABLES` | empty: plans can read no variable | only if plans read passwords with `env:NAME` |
 | `TB_PERFECTO_TOKEN` (or `PERFECTO_TOKEN`) | empty | only for Perfecto |
 | `TB_DATABASE_URL` or `TB_DATABASE_URL_FILE` | empty: SQLite in the data folder | only for PostgreSQL (set one, not both) |
 | `TB_POSTGRESQL_ALLOW_EXISTING_SQLITE` | not set: PostgreSQL is refused if a SQLite database exists | only for PostgreSQL |
@@ -37,9 +38,8 @@ Secrets that integrations read (never put them in a plan, a chat, a ticket or a 
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `TB_JIRA_TOKEN`, `TB_SLACK_WEBHOOK`, `TB_TEAMS_WEBHOOK`,
 `TB_DATABASE_URL` (it may hold a password), and the passwords your plans read with `env:NAME`.
 
-**Known problem:** `env:NAME` in a test plan can read **any** environment variable of the Test Buddy server, including the
-secrets above and everything in `.env`, and send it to a server the plan names. Reports hide the value, but the request carries it. Until this
-is restricted, give the *tester* role only to people you trust with every secret in the server's environment.
+A test plan can read only the variables you list in [`TB_PLAN_VARIABLES`](#tb_plan_variables), and never Test Buddy's own
+secrets above. **Upgrading:** plans with `env:NAME` fail until their names are listed there.
 
 ## Each setting
 
@@ -153,6 +153,29 @@ is restricted, give the *tester* role only to people you trust with every secret
 - **Security implications:** these steps pay, delete, transfer or order. Set it only in a test environment, in the
   environment where the exported tests run (not in Test Buddy's `.env`).
 
+### `TB_PLAN_VARIABLES`
+- **Purpose:** the environment variables test plans may read with `env:NAME` or `{{env:NAME}}` (also from `.env`, test
+  data, imported plans, the recorders, the AI explorer, the command line and the MCP server).
+- **Accepted values:** comma-separated exact names, e.g. `TB_WEB_PASSWORD,API_TOKEN`. Upper and lower case count; there
+  are no patterns such as `*`.
+- **Default:** empty: plans can read none. **Required:** only if your plans use `env:NAME`.
+- **Security implications:**
+  - Whoever may write and run plans can send a listed value to any server Test Buddy may reach. List only passwords and
+    tokens of **test accounts**.
+  - Test Buddy's own settings, and names of database, PostgreSQL (`PG...`), AI provider, Jira, Slack, Teams, Perfecto,
+    CI, cloud and proxy settings, are refused even if listed, in upper or lower case. A secret of yours under another name
+    is protected by not listing it.
+  - A plan that names a variable it may not read stops before anything is opened or sent. The message is the same
+    whether or not the variable exists.
+  - It can only be set where Test Buddy starts, not in a plan or on the page.
+  - Listed values are shown as `•••` in the text of results, reports, saved pages, live progress and bug reports.
+    **Not hidden:** screenshots (a password shown on the screen is in the picture), and values the tested app
+    changes, for example into base64.
+  - The AI explorer sends screenshots to AI providers that can read images, so a listed password shown as readable
+    text on the screen can reach the AI provider in them; do not show real or sensitive passwords while exploring.
+  - Exported tests read variables on the computer that runs them, so this setting does not apply there.
+- **Common mistakes:** listing the password but not setting its value; adding a name without restarting Test Buddy.
+
 ### `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`
 - **Purpose:** the company proxy this computer must use (also read from the Windows and macOS proxy settings).
 - **Behaviour:**
@@ -177,9 +200,9 @@ is restricted, give the *tester* role only to people you trust with every secret
   `TB_DATABASE_URL_FILE`: the path of a text file whose first non-empty line is that address (at most 4096 bytes).
 - **Default:** both empty: SQLite. **Required:** only for PostgreSQL, and only one: with both set, Test Buddy does not
   start.
-- **Security implications:** the address may hold a password; Test Buddy's messages never show it. The file keeps it out
-  of the environment, but does not solve the known problem above: a plan can still read the other secrets there. Keep
-  the file outside the repository, readable only by the user that runs Test Buddy. For a PostgreSQL server on another
+- **Security implications:** the address may hold a password; Test Buddy's messages never show it. The file also
+  keeps it out of the environment. Test plans can read neither setting. Keep the file outside the repository, readable
+  only by the user that runs Test Buddy. For a PostgreSQL server on another
   computer, use `sslmode=verify-full`.
 - **Common mistakes:** expecting the SQLite data in PostgreSQL (it is not copied); setting it in Docker or a Windows
   install (they are SQLite-only, and Test Buddy then does not start).

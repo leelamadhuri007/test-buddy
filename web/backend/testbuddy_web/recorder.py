@@ -3,24 +3,26 @@ step with a robust locator. No AI.
 
 Safety:
 - Risky taps (pay, buy, checkout, delete, confirm...) are only done after the person confirms in the page.
-- Password fields only accept env:NAME (the value is read from this computer, never stored).
+- Password fields only accept env:NAME (the value is read from this computer, never stored). Only the names in
+  TB_PLAN_VARIABLES can be read; a value typed this way is hidden in the screen's texts (not in its picture).
 - One device user at a time: recording and test runs share the device lock.
 - A recording nobody touches for 15 minutes is closed.
 """
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 import threading
 import time
 from typing import Callable
 
 from testbuddy.drivers import DriverError, ElementNotFound
+from testbuddy.envfile import PlanVariableError, plan_variable
 from testbuddy.locators import parse_locator
 from testbuddy.plan import Plan, Step
+from testbuddy.redact import MASK, mask_known
 from testbuddy.safety import needs_approval
-from testbuddy.screen import Element, best_locator, element_at, locator_matches, parse
+from testbuddy.screen import Element, best_locator, element_at, hide, locator_matches, parse
 
 IDLE_LIMIT = 15 * 60
 
@@ -50,6 +52,7 @@ class Recorder:
         self.size = (0, 0)
         self.scrolled = False
         self.message = ""
+        self.secrets: set[str] = set()           # values typed from env:NAME
         self.last_used = time.monotonic()
 
     # ------------------------------------------------------------------ lifecycle
@@ -111,7 +114,7 @@ class Recorder:
             self.driver.settle()
         self.png = self.driver.screenshot()
         source = self.driver.page_source()
-        self.elements = parse(source)
+        self.elements = hide(parse(source), self.secrets)
         self.size = _png_size(self.png)
         m = re.search(r'<XCUIElementTypeApplication\b[^>]*?\swidth="(\d+(?:\.\d+)?)"', source)
         if m and float(m.group(1)) > 0 and self.size[0]:        # iPhone: points -> screenshot pixels (2x, 3x)
@@ -125,7 +128,7 @@ class Recorder:
         page = ""
         if self.active and self.url and hasattr(self.driver, "current_url"):
             try:
-                page = self.driver.current_url()
+                page = mask_known(self.driver.current_url(), self.secrets)
             except Exception:
                 page = ""
         return {"active": self.active, "package": self.package, "steps": self.steps, "version": self.version,
@@ -158,7 +161,7 @@ class Recorder:
                 self._snapshot()
                 raise RecorderError("That element is gone from the screen. The screen was refreshed: try again.")
             except DriverError as e:
-                raise RecorderError(f"Device problem: {e}") from None
+                raise RecorderError(mask_known(f"Device problem: {e}", self.secrets)) from None
 
     def _element(self, x, y) -> tuple[Element, str]:
         if x is None or y is None:
@@ -201,10 +204,14 @@ class Recorder:
                                     "stored.")
             text = value
             if secret:
-                text = os.environ.get(value[4:], "")
+                try:
+                    text = plan_variable(value[4:])
+                except PlanVariableError as e:
+                    raise RecorderError(str(e)[0].upper() + str(e)[1:] + ".") from None
                 if not text:
                     raise RecorderError(f"The environment variable {value[4:]} is not set on this computer. Set it "
                                         "in the terminal before starting Test Buddy.")
+                self.secrets.add(text)
             d.type(parse_locator(loc), text, 5)
             shown = f"(hidden, from {value[4:]})" if secret else f"“{value}”"
             self._add({"action": "type", "target": loc, "value": value,
@@ -214,6 +221,8 @@ class Recorder:
             if kind == "check_text":
                 if not el.text:
                     raise RecorderError("That element shows no text. Use “Check it is shown” instead.")
+                if MASK in el.text:
+                    raise RecorderError("That text holds a secret. Use “Check it is shown” instead.")
                 if loc.startswith("text="):
                     description = f"Check “{el.text}” is shown"
                 else:

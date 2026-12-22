@@ -6,8 +6,10 @@ by value (secrets the run itself read from the environment, which the drivers pa
 """
 from __future__ import annotations
 
+import html
+import json
 import re
-from urllib.parse import unquote_plus, urlsplit, urlunsplit
+from urllib.parse import quote, quote_plus, unquote_plus, urlsplit, urlunsplit
 
 MASK = "•••"
 SECRET_NAME = re.compile(
@@ -25,9 +27,25 @@ def secret_name(name: str) -> bool:
 
 
 def mask_known(text: str, known=()) -> str:
-    for s in sorted({k for k in known if k and len(k) >= 3}, key=len, reverse=True):
-        text = text.replace(s, MASK)
+    """Hide these values, in upper or lower case (host names are lower-cased) and as HTML, JSON and addresses write
+    them. Other encodings (base64, a hash, reversed...) are not recognised."""
+    forms = {f for k in known if k and len(k) >= 3
+             for f in (k, html.escape(k), html.escape(k, quote=False), json.dumps(k)[1:-1],
+                       json.dumps(k, ensure_ascii=False)[1:-1], quote(k, safe=""), quote_plus(k))}
+    for s in sorted(forms, key=len, reverse=True):
+        text = re.sub(re.escape(s), MASK, text, flags=re.I)
     return text
+
+
+def mask_all(data, known=()):
+    """mask_known for every text inside lists and objects (names of fields are kept)."""
+    if isinstance(data, str):
+        return mask_known(data, known)
+    if isinstance(data, dict):
+        return {k: mask_all(v, known) for k, v in data.items()}
+    if isinstance(data, list):
+        return [mask_all(v, known) for v in data]
+    return data
 
 
 def mask_url(url: str, known=()) -> str:

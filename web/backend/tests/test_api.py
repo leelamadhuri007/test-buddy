@@ -218,10 +218,11 @@ class StageThreeTests(ApiTests):
         self.assertEqual(r.status_code, 422)
         self.assertIn("env:NAME", r.json()["detail"]["errors"][0])
         os.environ["TB_PIN_TEST"] = "9876"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_PIN_TEST"
         try:
             s = self.rec("type", 250, value="env:TB_PIN_TEST").json()
         finally:
-            del os.environ["TB_PIN_TEST"]
+            del os.environ["TB_PIN_TEST"], os.environ["TB_PLAN_VARIABLES"]
         self.assertEqual(s["steps"][-1]["value"], "env:TB_PIN_TEST")
         self.assertNotIn("9876", json.dumps(s))
         s = self.rec("tap", 150, confirm=True).json()
@@ -430,9 +431,11 @@ class StageFiveTests(unittest.TestCase):
         self.app = create_app(self.tmp.name, doctor=fake_doctor)
         self.c = logged_in(self.app)
         os.environ["TB_TEST_API_PW"] = "buddy123"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_TEST_API_PW"
 
     def tearDown(self):
         os.environ.pop("TB_TEST_API_PW", None)
+        os.environ.pop("TB_PLAN_VARIABLES", None)
         self.app.state.api_recorder.stop()
         self.tmp.cleanup()
 

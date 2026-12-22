@@ -157,7 +157,7 @@ class TeamsAndCiTests(unittest.TestCase):
         threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.fake.server_port}"
         cls.out = tempfile.mkdtemp()
-        with mock.patch.dict(os.environ, {"TB_WEB_PASSWORD": "buddy123"}):
+        with mock.patch.dict(os.environ, {"TB_WEB_PASSWORD": "buddy123", "TB_PLAN_VARIABLES": "TB_WEB_PASSWORD"}):
             cls.failed = cls.run_example("api-demo-quantity-bug.json")
             cls.passed = cls.run_example("api-demo-cart.json")
 
@@ -182,7 +182,7 @@ class TeamsAndCiTests(unittest.TestCase):
         clean = {k: "" for k in ("GITHUB_RUN_ID", "GITHUB_REPOSITORY", "GITLAB_CI", "CI_JOB_URL", "JENKINS_URL",
                                  "BUILD_URL", "TB_RUN_URL", "CI", "GITHUB_STEP_SUMMARY")}
         self.env = mock.patch.dict(os.environ, {**clean, "TB_TEAMS_WEBHOOK": self.base + "/workflow",
-                                                "TB_WEB_PASSWORD": "buddy123"})
+                                                "TB_WEB_PASSWORD": "buddy123", "TB_PLAN_VARIABLES": "TB_WEB_PASSWORD"})
         self.env.start()
         for k in clean:
             del os.environ[k]
@@ -322,7 +322,7 @@ class McpTests(unittest.TestCase):
         (self.root / "package.json").write_text('{"name": "not a plan"}', encoding="utf-8")
         (self.root.parent / f"{self.root.name}-outside.json").write_text(json.dumps(risky), encoding="utf-8")
         self.addCleanup((self.root.parent / f"{self.root.name}-outside.json").unlink)
-        self.env = mock.patch.dict(os.environ, {"TB_WEB_PASSWORD": "buddy123"})
+        self.env = mock.patch.dict(os.environ, {"TB_WEB_PASSWORD": "buddy123", "TB_PLAN_VARIABLES": "TB_WEB_PASSWORD"})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.server = Server(self.root)

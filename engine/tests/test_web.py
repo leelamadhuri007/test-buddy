@@ -104,10 +104,11 @@ class WebRunTests(unittest.TestCase):
         plan = load_plan(EXAMPLES / "web-demo-cart.json")
         plan.url = self.url
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_WEB_PASSWORD"
         try:
             r = run_plan(plan, self.make_driver(plan), out_root=self.out, timeout=10 if os.environ.get("CI") else 5)   # GitHub's machines can be slow
         finally:
-            del os.environ["TB_WEB_PASSWORD"]
+            del os.environ["TB_WEB_PASSWORD"], os.environ["TB_PLAN_VARIABLES"]
         self.assertEqual(r.status, "PASSED", r.message)
         self.assertEqual(r.device["platform"], "Web")
         results = (Path(r.folder) / "results.json").read_text(encoding="utf-8")
