@@ -320,7 +320,7 @@ class WorkflowTests(unittest.TestCase):
             "Install Test Buddy, Appium and its iPhone driver", "Download the demo app (simulator build)",
             "Choose an iPhone simulator", "Build WebDriverAgent, Appium's helper app", "Start the iPhone simulator",
             "Start Appium", "Check the setup", "Check that the iPhone is ready", "Run the iPhone plans",
-            "Keep the results"])
+            "Collect diagnostics after a failure", "Keep the results"])
 
     def test_the_versions_are_pinned(self):
         install = self.step("Install Test Buddy")
@@ -346,7 +346,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('xcrun simctl bootstatus "$TB_UDID" -b\n', start)
         self.assertEqual(self.code.count("simctl boot "), 1)
         caps = re.search(r"--default-capabilities '([^']*)'", self.step("Start Appium")).group(1)
-        self.assertEqual(json.loads(caps), {"appium:isHeadless": True, "appium:usePrebuiltWDA": True})
+        self.assertEqual(json.loads(caps), {"appium:isHeadless": True, "appium:usePrebuiltWDA": True,
+                                            "appium:showXcodeLog": True})
 
     def test_a_mac_without_an_iphone_simulator_says_so(self):
         self.assertIn('sys.exit("The Mac lists no iPhone simulator")\n', self.step("Choose an iPhone simulator"))
@@ -386,8 +387,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.code.count("continue-on-error"), 1)
         self.assertIn("continue-on-error: true", allowed)
         self.assertNotRegex(self.code, r"\|\| *(true|:|echo)|set \+e|exit 0")
-        self.assertEqual(re.findall(r"(?m)^\s+if: (.*)$", self.code), ["always()"])
+        self.assertEqual(re.findall(r"(?m)^\s+if: (.*)$", self.code), ["failure()", "always()"])
+        self.assertIn("if: failure()", self.step("Collect diagnostics"))
         self.assertIn("if: always()", self.step("Keep the results"))
+
+    def test_diagnostics_are_collected_only_after_a_failure(self):
+        """Evidence for a failed check (what WebDriverAgent did), gathered by a step that cannot change the result."""
+        step = self.step("Collect diagnostics")
+        self.assertIn("        if: failure()\n", step)
+        self.assertEqual(self.limit(step), 5)
+        self.assertNotIn("continue-on-error", step)
+        # only this step runs without bash -e, so that one failing command does not stop the others
+        self.assertEqual(re.findall(r"(?m)^        shell: (.*)$", self.text), ["bash {0}"])
+        self.assertIn("        shell: bash {0}\n", step)
+        self.assertIn('if (( code )); then echo "(exit code $code)" >> "$OUT/$1"; fi\n', step)
+        for evidence in ('log show --last 20m', 'process CONTAINS "WebDriverAgent"', "ps -axo", "lsof -nP -iTCP:8100",
+                         "Library/Logs/DiagnosticReports", "*/WebDriverAgent-*/Logs/Test"):
+            self.assertIn(evidence, step)
+        self.assertNotRegex(re.sub(r"(^|\s)#.*", "", step), r"\bexit\b(?! code)")   # it never ends the job itself
+
+    def test_the_diagnostics_are_kept(self):
+        names = list(self.steps)
+        self.assertEqual(names.index("Collect diagnostics after a failure") + 1, names.index("Keep the results"))
+        self.assertIn('OUT="$RUNNER_TEMP/ios-diagnostics"\n', self.step("Collect diagnostics"))
+        self.assertIn("            ${{ runner.temp }}/ios-diagnostics/\n", self.step("Keep the results"))
 
     def test_the_time_limits(self):
         self.assertEqual(re.findall(r"(?m)^    timeout-minutes: (\d+)$", self.text), ["60"])
