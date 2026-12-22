@@ -22,8 +22,9 @@ powershell -ExecutionPolicy Bypass -File web\setup.ps1
 ```
 
 This creates `.venv` (Python packages, the exact hash-checked versions from the lockfile; see
-[requirements/README.md](../requirements/README.md)), downloads the test browser for website tests (Chromium from Playwright,
-about 150 MB, once) and builds the web interface. Nothing is installed system-wide. If that browser download is
+[requirements/README.md](../requirements/README.md)), downloads the test browser for website tests once (Chromium from
+Playwright: in December 2026 about 300 MB to download and about 1 GB on disk; the sizes change with each Playwright
+version, so yours can differ) and builds the web interface. Nothing is installed system-wide. If that browser download is
 blocked (some work networks), setup continues: choose **Selenium** in Devices & settings to test websites with the
 Chrome or Edge already on the computer.
 
@@ -52,17 +53,28 @@ the Python it was made with) and run the setup again. Your plans, runs and accou
 
 ## Start it
 
-1. Start the Android emulator (or connect a phone) and run `appium` in a terminal.
-2. If a plan types a secret (`env:NAME`), set it in the same terminal first, for the demo:
-   `$env:TB_DEMO_PASSWORD = "10203040"` (My Demo App's published demo password), and list the names plans may read:
-   `$env:TB_PLAN_VARIABLES = "TB_DEMO_PASSWORD"`.
-3. Start Test Buddy:
+1. **Android tests only:** start the Android emulator (or connect a phone) and run `appium` in another terminal.
+   Website and API tests need neither.
+2. **Before starting Test Buddy**, in the window you will start it from, set the passwords your plans read and list
+   their names in `TB_PLAN_VARIABLES`. Set **both**: a plan can read a variable only when its name is listed there,
+   and a running Test Buddy never sees variables set later. For the examples:
+
+   ```powershell
+   $env:TB_WEB_PASSWORD = "buddy123"
+   $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"
+   ```
+
+   `buddy123` is the public demo password of Buddy Shop, the demo website (website and API examples). For the Android
+   examples, also set `$env:TB_DEMO_PASSWORD = "10203040"` (My Demo App's published demo password) and list both names:
+   `$env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD,TB_DEMO_PASSWORD"`. These lines last only for that window.
+3. Start Test Buddy from the repository folder, with the Python that setup made in `.venv`:
 
 ```powershell
 .venv\Scripts\python -m testbuddy_web
 ```
 
-The page opens in your browser. Press Ctrl+C in the terminal to stop it.
+The page opens in your browser. Press Ctrl+C in the terminal to stop it. If you set or change a variable, stop Test
+Buddy and start it again. A step-by-step first test is in the [Quick start](../README.md#quick-start-windows).
 
 **Docker** (website and API tests, and the first step towards hosting): see
 [docs/docker.md](../docs/docker.md). It runs separately from this install and never uses its `web/data` folder.
