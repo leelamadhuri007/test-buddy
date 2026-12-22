@@ -27,8 +27,9 @@ from typing import Callable
 
 from ..locators import parse_locator
 from ..plan import PlanError, plan_from_dict
+from ..redact import mask_known
 from ..safety import needs_approval
-from ..screen import Element, best_locator, locator_matches, parse
+from ..screen import Element, best_locator, hide, locator_matches, parse
 from ..testdata import PLACEHOLDER, DataError, Faker
 from .providers import AIAnswer, AIError, Provider, get_provider
 
@@ -255,13 +256,15 @@ def explore(goal: str, platform: str, app: dict, driver, provider: Provider | No
             if hasattr(driver, "settle"):
                 driver.settle()
             png = driver.screenshot()
-            elements = parse(driver.page_source())
+            typed = getattr(driver, "secret_values", None) or ()   # secrets typed so far are not sent to the AI as text
+            elements = hide(parse(driver.page_source()), typed)
             page = ""
             if platform == "web" and hasattr(driver, "current_url"):
                 try:
                     page = driver.current_url()
                 except Exception:
                     page = ""
+            page = mask_known(page, typed)
             update()
             done_so_far = "\n".join(f"{i}. {s.get('description') or s['action']} ({s['action']} {s.get('target', '')})"
                                     for i, s in enumerate(ex.steps, 1)) or "(none yet)"
@@ -300,7 +303,7 @@ def explore(goal: str, platform: str, app: dict, driver, provider: Provider | No
                     except PlanError as e:
                         problems.append(f"{c.get('target')}: {e}")
                     except (_StepFailed, ElementNotFound) as e:
-                        problems.append(str(e))
+                        problems.append(mask_known(str(e), typed))
                 entry["step"] = {"checks": checks}
                 if problems:
                     feedback = "these checks are not true on this screen: " + "; ".join(problems)
@@ -346,11 +349,12 @@ def explore(goal: str, platform: str, app: dict, driver, provider: Provider | No
             try:
                 _execute(plan_step, driver, timeout, res)
             except (_StepFailed, ElementNotFound) as e:
+                e = mask_known(str(e), getattr(driver, "secret_values", None) or ())
                 feedback = f"the step failed: {e}"
                 entry["outcome"] = feedback
                 failures += 1
                 if failures >= 4:
-                    finish("stuck", "Too many failed steps; the last: " + str(e))
+                    finish("stuck", "Too many failed steps; the last: " + e)
                     break
                 continue
             if step["action"] in SETTLE_AFTER and hasattr(driver, "settle"):

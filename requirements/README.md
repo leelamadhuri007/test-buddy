@@ -17,8 +17,8 @@ not pin). The lockfiles pin our own CI and development environments to what has 
 
 | Set | Installs | Used by | Lock |
 |---|---|---|---|
-| `ci` | engine with every extra (`visual,web,selenium,claude,maestro`) + web backend with `test` | CI `tests`, `dependency-audit`, iPhone simulator | `ci-py311.lock` |
-| `web` | web backend with `test` (engine `visual,web,selenium,maestro`; no Claude package) | `web\setup.ps1` | `web-py311.lock` |
+| `ci` | engine with every extra (`visual,web,selenium,claude,maestro`) + web backend with `test` and `postgres` | CI `tests`, `tests-postgres`, `dependency-audit`, iPhone simulator | `ci-py311.lock` |
+| `web` | web backend with `test` (engine `visual,web,selenium,maestro`; no Claude package, no PostgreSQL) | `web\setup.ps1`, the Docker image | `web-py311.lock` |
 | `demo` | engine with `visual,web` only | CI `demo-plans` | `demo-py311.lock` |
 | `agent` | what `test-agent/agent.py` needs (the Claude package), without Test Buddy | you, for the [test agent](../test-agent/README.md) | `agent-py311.lock` |
 | tools | uv and pip-audit, in their own environment | CI `dependency-audit` | `tools-py311.lock` |
@@ -57,6 +57,17 @@ Run it with the Python of the environment to install into (for example `.venv\Sc
 `web\setup.ps1`) shortens pip's install output; the lock line, pip's warnings and errors and the `pip check` result are
 still shown.
 
+### PostgreSQL support (optional, Linux and macOS)
+
+No set for users has it. After `install.py web`, add it with the versions and hashes of the `ci` lock:
+
+```
+.venv/bin/python -m pip install --require-hashes --only-binary :all: -c requirements/ci-py311.lock "psycopg[binary,pool]"
+```
+
+`-c` only fixes versions and hashes; the rest of that lock is not installed. `psycopg[binary,pool]` is what the `postgres`
+extra in `web/backend/pyproject.toml` asks for: change them together. Everything else: [docs/postgresql.md](../docs/postgresql.md).
+
 ## Regenerate the locks (maintainers)
 
 uv is pinned at **0.13.15** (`requirements/tools.in`; keep it in step with this line). Install it into the
@@ -94,7 +105,7 @@ Rules:
 
 ## What CI checks
 
-- `tests`, `demo-plans` and the iPhone simulator install through `install.py`: a missing lock, a wrong hash, a
+- `tests`, `tests-postgres`, `demo-plans` and the iPhone simulator install through `install.py`: a missing lock, a wrong hash, a
   package missing from the lock or an unsupported Python fails the job; nothing unlocked is installed.
 - `dependency-audit` installs uv and pip-audit from `tools-py311.lock` and runs:
   1. `lock.py --check`: fails if a lock is missing, out of date with the `pyproject.toml` / `*.in` files, edited

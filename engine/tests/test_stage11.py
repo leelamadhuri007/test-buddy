@@ -150,7 +150,7 @@ class ExplorerTests(unittest.TestCase):
                       go("type", "id=password", "env:TB_APP_PASSWORD", "Type the password"),
                       go("tap", "id=login", "", "Tap Log in"),
                       done(("check", "id=hello", "Welcome back"))])
-        with mock.patch.dict(os.environ, {"TB_APP_PASSWORD": "dummy-pass"}):
+        with mock.patch.dict(os.environ, {"TB_APP_PASSWORD": "dummy-pass", "TB_PLAN_VARIABLES": "TB_APP_PASSWORD"}):
             ex = agents.explore("log in", "android", APP, d, p)
         self.assertEqual(ex.status, "done", ex.message)
         self.assertEqual([s["action"] for s in ex.steps], ["type", "type", "tap", "check"])

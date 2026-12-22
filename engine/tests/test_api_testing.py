@@ -78,9 +78,11 @@ class ApiRunTests(unittest.TestCase):
     def setUp(self):
         self.out = tempfile.mkdtemp()
         os.environ["TB_TEST_API_PW"] = "buddy123"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_TEST_API_PW, TB_WEB_PASSWORD"
 
     def tearDown(self):
         os.environ.pop("TB_TEST_API_PW", None)
+        os.environ.pop("TB_PLAN_VARIABLES", None)
         shutil.rmtree(self.out, ignore_errors=True)
 
     def run_steps(self, steps, approve=None, url=None):

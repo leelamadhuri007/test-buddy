@@ -204,7 +204,7 @@ class ApiRecorder:
                                        "description": f"The answer has {loc.value}"})
                 else:
                     shown = as_text(current) if value is None else str(value)
-                    if SECRET_KEY.search(loc.value.split(".")[-1]) and value is None:
+                    if (SECRET_KEY.search(loc.value.split(".")[-1]) or d.mask(shown) != shown) and value is None:
                         raise ApiRecorderError("That value is a secret: save it instead of checking it, or check "
                                                "that it exists.")
                     self.steps.append({"action": "check", "target": str(loc), "value": shown,

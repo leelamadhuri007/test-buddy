@@ -5,15 +5,18 @@
 Everything runs in-process against local test servers; nothing is sent to a real outside system.
 """
 import http.server
+import json
 import os
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from testbuddy.drivers.api import ApiDriver
 from testbuddy.drivers.fake import FakeDriver
 from testbuddy_web import auth
 from testbuddy_web.app import create_app
@@ -322,6 +325,136 @@ class LiveToolOwnershipTests(Base):
         self.assertNotIn("dummy-secret-7Hq2", str(s["answer"]))
         self.assertIn("user=bob", s["answer"]["text"])
         self.theo.post("/api/api-recorder/stop")
+
+
+class PlanVariableTests(LiveToolOwnershipTests):
+    """env:NAME in the web app: only names in TB_PLAN_VARIABLES, never the server's own secrets."""
+    test_someone_elses_api_recording_is_hidden_and_closed = None         # only the servers of that class are used
+    test_someone_elses_device_recording_is_hidden_and_closed = None
+    test_answers_shown_while_recording_hide_secrets = None
+    SECRET = "dummy-secret-7Hq2"
+
+    def setUp(self):
+        super().setUp()
+        self.received = received = []
+        real = _Api.do_GET
+
+        def do_GET(handler):
+            received.append(handler.path)
+            real(handler)
+        p = mock.patch.object(_Api, "do_GET", do_GET)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def env(self, listed, **values):
+        return mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": listed, **values})
+
+    def run_plan(self, plan):
+        pid = self.theo.post("/api/plans", json={"plan": plan}).json()["id"]
+        run = self.theo.post(f"/api/plans/{pid}/run").json()["run_id"]
+        for t in self.app.state.manager.threads:
+            t.join(20)
+        return self.theo.get(f"/api/runs/{run}")
+
+    def everything_saved(self) -> str:
+        return "\n".join(p.read_bytes().decode("utf-8", "replace") for p in Path(self.tmp.name).rglob("*") if p.is_file())
+
+    def test_a_run_with_a_refused_variable_opens_and_sends_nothing(self):
+        api = {"name": "x", "platform": "api", "app": {"url": self.api},
+               "steps": [{"action": "request", "target": "GET /x", "headers": {"X-A": "{{env:TB_JIRA_TOKEN}}"}}]}
+        app = dict(GOOD, steps=[{"action": "type", "target": "id=pinET", "value": "env:TB_JIRA_TOKEN"}])
+        drivers = []
+        self.app.state.manager.driver_factory = lambda plan, s: drivers.append(
+            ApiDriver(plan.url) if plan.platform == "api" else FakeDriver(SHOP)) or drivers[-1]
+        with self.env("TB_JIRA_TOKEN", TB_JIRA_TOKEN=self.SECRET):
+            for plan in (api, app):
+                r = self.run_plan(plan)
+                self.assertEqual(r.json()["status"], "FAILED", r.text)
+                self.assertIn("may not be read by test plans", r.json()["steps"][0]["message"])
+                bug = self.theo.get(f"/api/runs/{r.json()['id']}/bug-report")
+                self.assertNotIn(self.SECRET, r.text + bug.text)
+        self.assertEqual(len(drivers), 2)
+        self.assertFalse(drivers[1].started)
+        self.assertEqual(self.received, [])
+        self.assertNotIn(self.SECRET, self.everything_saved())
+
+    def test_an_allowed_password_is_hidden_in_live_progress_and_results(self):
+        shop = {"start": "form", "screens": {"form": {"elements": [{"id": "nameET", "text": "", "editable": True}]}}}
+        self.app.state.manager.driver_factory = lambda plan, s: FakeDriver(shop)
+        live = []
+        real = self.app.state.manager.db.update_run
+        with self.env("TB_WEB_PASSWORD", TB_WEB_PASSWORD=self.SECRET), mock.patch.object(
+                self.app.state.manager.db, "update_run", lambda *a, **kw: live.append(str((a, kw))) or real(*a, **kw)):
+            r = self.run_plan(dict(GOOD, steps=[
+                {"action": "type", "target": "id=nameET", "value": "env:TB_WEB_PASSWORD"},
+                {"action": "check", "target": "id=nameET", "value": "other"}]))
+        self.assertEqual([s["status"] for s in r.json()["steps"]], ["PASSED", "FAILED"])
+        self.assertTrue(any("nameET" in x for x in live))
+        self.assertNotIn(self.SECRET, r.text + "".join(live) + self.everything_saved())
+
+    def test_the_api_recorder(self):
+        a = "/api/api-recorder"
+        self.theo.post(a + "/start", json={"url": self.api})
+        with self.env("TB_JIRA_TOKEN,MY_VALUE", TB_JIRA_TOKEN=self.SECRET, MY_VALUE="mine-4410"):
+            for body in ({"path": "/x?token={{env:TB_JIRA_TOKEN}}"}, {"path": "/x?token={{env:NOT_LISTED}}"},
+                         {"path": "/x", "headers": {"X-A": "{{env:tb_jira_token}}"}},
+                         {"path": "http://{{env:TB_JIRA_TOKEN}}.invalid/"}):
+                r = self.theo.post(a + "/send", json={"method": "GET", **body})
+                self.assertEqual(r.status_code, 422, r.text)
+                self.assertIn("may not be read by test plans", r.text)
+                self.assertNotIn(self.SECRET, r.text)
+            self.assertEqual(self.received, [])
+            with mock.patch.dict(_Api.extra, {"/api/echo": '{"said": "mine-4410"}'}):
+                r = self.theo.post(a + "/send", json={"method": "GET", "path": "/echo?a={{env:MY_VALUE}}"})
+            self.assertEqual(self.received, ["/api/echo?a=mine-4410"])
+            r2 = self.theo.post(a + "/check", json={"kind": "field", "path": "said"})
+            self.assertEqual(r2.status_code, 422)                          # not written into the plan
+            self.assertNotIn("mine-4410", r.text + r2.text)
+
+    def test_the_screen_recorder(self):
+        d = FakeDriver({"start": "form", "screens": {"form": {"elements": [
+            {"id": "nameET", "text": "", "editable": True}]}}})
+        self.app.state.recorder.driver_factory = lambda plan, s: d
+        s = self.theo.post("/api/recorder/start", json={"package": "com.example.shop"}).json()
+        x1, y1, x2, y2 = s["elements"][0]["box"]
+        spot = {"x": (x1 + x2) / 2, "y": (y1 + y2) / 2}
+        with self.env("TB_JIRA_TOKEN,TB_WEB_PASSWORD", TB_JIRA_TOKEN=self.SECRET, TB_WEB_PASSWORD="pw-4410"):
+            for name in ("TB_JIRA_TOKEN", "tb_jira_token", "NOT_LISTED"):
+                r = self.theo.post("/api/recorder/action", json={"kind": "type", "value": f"env:{name}", **spot})
+                self.assertEqual(r.status_code, 422, r.text)
+                self.assertIn("may not be read by test plans", r.text)
+            self.assertEqual(d.typed, {})
+            r = self.theo.post("/api/recorder/action", json={"kind": "type", "value": "env:TB_WEB_PASSWORD", **spot})
+            self.assertEqual(d.typed, {"nameET": "pw-4410"})
+            check = self.theo.post("/api/recorder/action", json={"kind": "check_text", **spot})
+        self.assertEqual(check.status_code, 422)                           # not written into the plan
+        self.assertNotIn("pw-4410", r.text + check.text + self.theo.get("/api/recorder").text)
+        self.theo.post("/api/recorder/stop")
+
+    def test_nobody_can_change_the_list_in_the_app(self):
+        with self.env(""):
+            for body in ({"TB_PLAN_VARIABLES": "TB_JIRA_TOKEN"}, {"plan_variables": "TB_JIRA_TOKEN"}):
+                self.admin.put("/api/settings", json=body)
+                self.assertNotIn("JIRA_TOKEN", self.admin.get("/api/settings").text)
+            plan = dict(GOOD, TB_PLAN_VARIABLES="TB_WEB_PASSWORD", env={"TB_PLAN_VARIABLES": "TB_WEB_PASSWORD"},
+                        steps=[{"action": "type", "target": "id=nameET", "value": "env:TB_WEB_PASSWORD"}])
+            self.assertEqual(self.run_plan(plan).json()["status"], "FAILED")
+            self.assertEqual(os.environ["TB_PLAN_VARIABLES"], "")
+
+    def test_an_imported_file(self):
+        postman = {"info": {"name": "p", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+                   "item": [{"name": "a", "request": {"method": "GET", "url": self.api + "x",
+                                                      "header": [{"key": "X-A", "value": "{{env:TB_JIRA_TOKEN}}"}]}}]}
+        made = self.theo.post("/api/plans/import", json={"text": json.dumps(postman), "filename": "p.json"}).json()
+        self.app.state.manager.driver_factory = lambda plan, s: ApiDriver(plan.url)
+        with self.env("TB_JIRA_TOKEN", TB_JIRA_TOKEN=self.SECRET):
+            run = self.theo.post(f"/api/plans/{made['plans'][0]['id']}/run").json()["run_id"]
+            for t in self.app.state.manager.threads:
+                t.join(20)
+            r = self.theo.get(f"/api/runs/{run}")
+        self.assertIn("may not be read by test plans", r.text)
+        self.assertEqual(self.received, [])
+
 
 class AiUsageTests(Base):
     def test_server_wide_ai_totals_are_for_admins(self):
