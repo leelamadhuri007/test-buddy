@@ -5,8 +5,9 @@ Desktop, VS Code / GitHub Copilot, Cursor...) can list, check and run your plans
 
 It talks over standard input and output (newline-delimited JSON-RPC 2.0, the MCP "stdio" transport) and needs no
 extra package. Rules:
-  - files: plans are read only inside --root, run folders only inside --out (itself inside --root); any other
-    path is refused. Nothing is written except run folders.
+  - files: plans and their test data files (.csv or .json) are read only inside --root, run folders only inside
+    --out (itself inside --root); any other path is refused before it is opened. Nothing is written except run
+    folders.
   - risky steps (pay, order, delete...) are always blocked: an assistant can never approve them. Load tests keep
     their test-server rule. API requests that can change data (POST, PUT, PATCH) are blocked too, unless whoever
     starts the server sets TB_APPROVE_API_CHANGES=yes (for a test server): then only those plain changes run.
@@ -22,7 +23,7 @@ import os
 import sys
 import threading
 import traceback
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "testbuddy", "title": "Test Buddy", "version": "0.13.0"}
@@ -122,6 +123,22 @@ class Server:
             raise ToolError(f"'{rel}' does not exist under {base}.")
         return p
 
+    def _check_data(self, plan, base: Path) -> None:
+        """A plan's "data" file must be a .csv or .json file inside the root. Checked before anything opens it, with
+        one message whether or not an outside file exists."""
+        data = plan.get("data") if isinstance(plan, dict) else None
+        if not isinstance(data, str):
+            return
+        win = PureWindowsPath(data)
+        p = base / data
+        # a drive, \\server\share or \\?\ path is refused before any disk or network access; then .. (by text) and
+        # links (resolved) must stay inside the root
+        if ("\0" in data or not data.strip() or win.drive or win.root or Path(data).is_absolute()
+                or Path(data).suffix.lower() not in (".csv", ".json")
+                or not self._inside(Path(os.path.normpath(p)), self.root) or not self._inside(p.resolve(), self.root)):
+            raise ToolError(f"The test data file '{data}' is not allowed: it must be a .csv or .json file inside the "
+                            f"folder Test Buddy may read ({self.root}), named relative to the plan.")
+
     def _rel(self, p: Path) -> str:
         return str(p.relative_to(self.root)).replace("\\", "/")
 
@@ -145,11 +162,18 @@ class Server:
         return {"root": str(self.root), "plans": plans}
 
     def check_plan(self, path: str = "", plan: dict | None = None) -> dict:
-        from .plan import PlanError, load_plans, plans_from_dict
+        from .plan import PlanError, plans_from_dict, read_plan_json
         if bool(path) == bool(plan):
             raise ToolError("Give either path or plan.")
         try:
-            plans = load_plans(self._path(path)) if path else plans_from_dict(plan, self.root)
+            if path:
+                f = self._path(path)
+                plan = read_plan_json(f)                     # read once: the plan checked is the plan loaded
+                self._check_data(plan, f.parent)
+                plans = plans_from_dict(plan, f.parent)
+            else:
+                self._check_data(plan, self.root)
+                plans = plans_from_dict(plan, self.root)
         except PlanError as e:
             return {"valid": False, "problems": str(e).splitlines()}
         p = plans[0]
@@ -159,7 +183,7 @@ class Server:
     def run_plan(self, path: str, server: str = "") -> dict:
         from .cli import with_server
         from .drivers import driver_for
-        from .plan import PlanError, load_plans
+        from .plan import PlanError, plans_from_dict, read_plan_json
         from .report import write_report
         from .runner import run_plan
         from .safety import preapproved_api_change
@@ -168,7 +192,9 @@ class Server:
             return os.environ.get("TB_APPROVE_API_CHANGES", "").lower() == "yes" and preapproved_api_change(step, reason)
         f = self._path(path)
         try:
-            plans = load_plans(f)
+            data = read_plan_json(f)                         # read once: the plan checked is the plan run
+            self._check_data(data, f.parent)
+            plans = plans_from_dict(data, f.parent)
         except PlanError as e:
             return {"status": "INVALID", "problems": str(e).splitlines()}
         if not self.run_lock.acquire(timeout=1):
@@ -233,9 +259,11 @@ class Server:
     def export_plan(self, path: str, format: str) -> dict:          # noqa: A002 (the tool's parameter name)
         from .export import ExportError
         from .export import export_plan as export
+        f = self._path(path)
         try:
-            name, code = export(json.loads(self._path(path).read_text(encoding="utf-8")), format,
-                                base_dir=self._path(path).parent)
+            plan = json.loads(f.read_text(encoding="utf-8"))
+            self._check_data(plan, f.parent)
+            name, code = export(plan, format, base_dir=f.parent)
         except (ExportError, ValueError) as e:
             raise ToolError(str(e)) from None
         return {"file_name": name, "code": code}
