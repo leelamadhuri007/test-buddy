@@ -458,5 +458,163 @@ class McpTests(unittest.TestCase):
         self.assertEqual(len(TOOLS), 7)
 
 
+class McpDataFileTests(unittest.TestCase):
+    """A plan's test data file is read only inside --root (all four entry points), and a refused path is never
+    opened: an outside file's values must not reach the assistant, the exported code or a run."""
+    APP = {"start": "s", "screens": {"s": {"elements": [{"id": "q", "text": ""}]}}}
+
+    def setUp(self):
+        base = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        self.root, self.outside = base / "root", base / "outside"
+        (self.root / "plans" / "data").mkdir(parents=True)
+        self.outside.mkdir()
+        (self.outside / "rows.json").write_text('[{"user": "OUTSIDE_VALUE"}]', encoding="utf-8")
+        (self.outside / "rows.csv").write_text("user\nOUTSIDE_VALUE\n", encoding="utf-8")
+        (self.root / "plans" / "data" / "rows.Json").write_text('[{"user": "INSIDE_JSON"}]', encoding="utf-8")
+        (self.root / "rows.CSV").write_text("user\nINSIDE_CSV\n", encoding="utf-8")
+        (self.root / "plans" / "data" / "notes.txt").write_text('[{"user": "INSIDE_TXT"}]', encoding="utf-8")
+        self.server = Server(self.root)
+        self.driven = []
+
+    def plan(self, data):
+        return {"name": "data", "platform": "android", "app": {"package": "com.example.shop"}, "data": data,
+                "steps": [{"action": "type", "target": "id=q", "value": "{{user}}"}]}
+
+    def tool(self, name, **args):
+        r = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": name, "arguments": args}})["result"]
+        return r, r["content"][0]["text"]
+
+    def fake_driver(self, plan, **_):
+        self.driven.append(plan)
+        return FakeDriver(self.APP)
+
+    def all_four(self, data, inline=None):
+        """(name, isError, text) from check_plan (file and plan JSON), run_plan and export_plan. Plan JSON names its
+        data file relative to the root (inline), a plan file relative to its own folder (data)."""
+        (self.root / "plans" / "p.json").write_text(json.dumps(self.plan(data)), encoding="utf-8")
+        with mock.patch("testbuddy.drivers.driver_for", self.fake_driver):
+            calls = [("check_plan file", self.tool("check_plan", path="plans/p.json")),
+                     ("check_plan plan", self.tool("check_plan", plan=self.plan(inline or data))),
+                     ("run_plan", self.tool("run_plan", path="plans/p.json")),
+                     ("export_plan", self.tool("export_plan", path="plans/p.json", format="appium-python"))]
+        return [(n, r.get("isError"), t) for n, (r, t) in calls]
+
+    @contextlib.contextmanager
+    def no_access(self, *forbidden, kinds=("open", "stat", "lstat", "realpath")):
+        """Fail if anything opens, stats or resolves (kinds) a path containing one of these, or runs the data
+        loader."""
+        import io as io_module
+        real = {"open": io_module.open, "stat": os.stat, "lstat": os.lstat, "realpath": os.path.realpath}
+        seen = []
+
+        def guard(kind):
+            def f(path, *a, **k):
+                text = os.fspath(path) if isinstance(path, (str, bytes, os.PathLike)) else ""
+                text = text.decode() if isinstance(text, bytes) else text
+                if kind in kinds and any(x.lower() in text.lower() for x in forbidden):
+                    seen.append((kind, text))
+                    raise AssertionError(f"{kind} touched {text}")
+                return real[kind](path, *a, **k)
+            return f
+        with mock.patch("io.open", guard("open")), mock.patch("os.stat", guard("stat")), \
+                mock.patch("os.lstat", guard("lstat")), mock.patch("os.path.realpath", guard("realpath")), \
+                mock.patch("testbuddy.testdata.load_rows", side_effect=AssertionError("the data loader ran")) as rows:
+            yield
+        self.assertEqual(seen, [])
+        self.assertFalse(rows.called)
+
+    def assert_refused(self, data, *forbidden):
+        with self.no_access(*forbidden):
+            results = self.all_four(data)
+        for name, is_error, text in results:
+            self.assertTrue(is_error, f"{name} {data!r}: {text[:200]}")
+            self.assertIn("is not allowed", text, name)
+            self.assertNotIn("OUTSIDE_VALUE", text, name)
+        self.assertEqual(self.driven, [], data)
+        self.assertFalse((self.root / "runs").exists(), data)
+        return results[0][2].replace(data, "<data>")
+
+    def test_absolute_drive_unc_and_extended_paths_are_refused_unopened(self):
+        out = str(self.outside)
+        for data in (out.replace("\\", "/") + "/rows.json", out + "\\rows.json", out + os.sep + "rows.csv",
+                     "C:\\rows.json", "C:rows.json", "/rows.json", "\\rows.json", "\\\\?\\" + out + "\\rows.json",
+                     "\\\\.\\" + out + "\\rows.json"):
+            with self.subTest(data=data):
+                self.assert_refused(data, out)
+
+    def test_network_share_paths_are_refused_without_any_access(self):
+        for data in ("\\\\tb-unc-test.invalid\\share\\rows.json", "//tb-unc-test.invalid/share/rows.json",
+                     "\\\\?\\UNC\\tb-unc-test.invalid\\share\\rows.json"):
+            with self.subTest(data=data):
+                self.assert_refused(data, "tb-unc-test.invalid")
+
+    def test_dot_dot_traversal_is_refused_unopened(self):
+        out = str(self.outside)
+        cases = ["../../outside/rows.json", "data/../../../outside/rows.csv", "../../../outside/rows.json",
+                 "../../outside/ROWS.JSON"]                  # (case variation, without backslashes)
+        if os.name == "nt":          # \ separates folders only on Windows; elsewhere it is part of a file name
+            cases += ["..\\..\\outside\\rows.json", "..\\../outside/ROWS.JSON"]
+        for data in cases:
+            with self.subTest(data=data):
+                self.assert_refused(data, out)
+
+    def test_existing_and_missing_outside_files_get_the_same_refusal(self):
+        out = str(self.outside)
+        self.assertEqual(self.assert_refused(out + os.sep + "rows.json", out),
+                         self.assert_refused(out + os.sep + "missing.json", out))
+        self.assertEqual(self.assert_refused("../../outside/rows.json", out),
+                         self.assert_refused("../../outside/missing.json", out))
+
+    def test_other_file_types_are_refused(self):
+        for data in ("data/notes.txt", "data/rows", "data/rows.json.txt", "data/.env", "data/rows.csv.bak"):
+            with self.subTest(data=data):
+                self.assert_refused(data, "notes.txt", ".env", ".bak")
+
+    def _link_escape(self, make_link):
+        link = self.root / "plans" / "data" / "link"
+        try:
+            make_link(link, self.outside)
+        except (OSError, subprocess.CalledProcessError) as e:
+            self.skipTest(f"this computer cannot make the link: {e}")
+        self.addCleanup(lambda: os.rmdir(link) if os.path.isdir(link) and not os.path.islink(link) else link.unlink())
+        for data in ("data/link/rows.json", "data/link/rows.csv"):
+            # resolving the link must look at it (stat, realpath); opening it or the outside folder must not happen
+            with self.subTest(data=data), self.no_access(str(link), str(self.outside), kinds=("open",)):
+                results = self.all_four(data, inline="plans/" + data)
+            for name, is_error, text in results:
+                self.assertTrue(is_error, f"{name} {data!r}: {text[:200]}")
+                self.assertIn("is not allowed", text, name)
+                self.assertNotIn("OUTSIDE_VALUE", text, name)
+            self.assertEqual(self.driven, [])
+
+    @unittest.skipUnless(os.name == "nt", "junctions are a Windows feature")
+    def test_junction_escape_is_refused(self):
+        self._link_escape(lambda link, target: subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                                                              check=True, capture_output=True))
+
+    def test_symlink_escape_is_refused(self):
+        self._link_escape(lambda link, target: os.symlink(target, link, target_is_directory=True))
+
+    def test_data_files_inside_the_root_still_work(self):
+        for data, value in (("data/rows.Json", "INSIDE_JSON"), ("../rows.CSV", "INSIDE_CSV")):
+            with self.subTest(data=data):
+                self.driven.clear()
+                results = dict((n, (e, t)) for n, e, t in self.all_four(data))
+                for name, (is_error, text) in results.items():
+                    if name != "check_plan plan":                # plan JSON is relative to the root, not plans/
+                        self.assertFalse(is_error, f"{name}: {text[:300]}")
+                        self.assertIn(value, text if name != "run_plan" else json.dumps(
+                            [s.value for p in self.driven for s in p.steps]), name)
+                self.assertEqual(json.loads(results["run_plan"][1])["status"], "PASSED")
+        _, text = self.tool("check_plan", plan=self.plan("plans/data/rows.Json"))
+        self.assertIn("INSIDE_JSON", text)
+        _, text = self.tool("check_plan", plan=self.plan("rows.CSV"))
+        self.assertIn("INSIDE_CSV", text)
+        _, text = self.tool("check_plan", plan=self.plan([{"user": "INLINE_ROWS"}]))
+        self.assertIn("INLINE_ROWS", text)
+
+
 if __name__ == "__main__":
     unittest.main()
