@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .envfile import server_owned
 from .heal import suggest
 from .screen import parse
 
@@ -99,13 +100,24 @@ def diagnose(result, plan=None) -> dict:
     if "environment variable" in failed.message and "may not be read by test plans" in failed.message:
         name = re.search(r"variable (\w+)", failed.message)
         var = name.group(1) if name else "it"
+        if name and server_owned(var):      # decided by the name alone, as the rule is: says nothing about a value
+            tips = [{"text": f"{var} is one of Test Buddy's own settings or secrets. Test plans can never read it, "
+                             "even when it is listed in TB_PLAN_VARIABLES."},
+                    {"text": "Put the test account's password in a separate variable with an ordinary name (for "
+                             "example TB_WEB_PASSWORD), add that name to TB_PLAN_VARIABLES, restart Test Buddy, and "
+                             "change the step to env: followed by that name."}]
+        else:
+            tips = [{"text": "If it is the password of a test account and you started Test Buddy yourself: stop it "
+                             f"(Ctrl+C in its window, or stop its container), set {var} and add {var} to "
+                             "TB_PLAN_VARIABLES (keep any names already listed, separated by commas), then start it "
+                             "again. A running Test Buddy does not see variables set later."},
+                    {"text": f"On a Test Buddy someone else runs: ask them to add {var} to TB_PLAN_VARIABLES and "
+                             "restart it."}]
         return _out("ENVIRONMENT", f"Test plans may not read {var} here",
                     f"Step {n} uses the environment variable {var}. Test plans can only read the names listed in "
                     "TB_PLAN_VARIABLES, and never Test Buddy's own settings and secrets. Nothing was sent or opened. "
                     "This is not an app failure.",
-                    [{"text": "If it is the password of a test account, ask the person who runs Test Buddy to add "
-                              f"{var} to TB_PLAN_VARIABLES (names separated by commas) and restart it."}],
-                    [shot], n, "certain")
+                    tips, [shot], n, "certain")
 
     if "environment variable" in failed.message and "is not set" in failed.message:
         name = re.search(r"variable (\w+)", failed.message)

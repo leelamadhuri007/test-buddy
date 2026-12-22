@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -18,9 +19,10 @@ from testbuddy.doctor import checks, ready
 from testbuddy.cloud import CloudError, cloud_from, is_repository_key, status as cloud_status
 from testbuddy.drivers import driver_for
 from testbuddy import ai, notify
+from testbuddy.envfile import variable_status
 from testbuddy.plan import Plan, PlanError, app_file_exists, plan_from_dict
 
-from . import accounts, appfiles
+from . import accounts, appfiles, auth
 from .accounts import audit, can_see, current_project, me
 from .api_recorder import ApiRecorder, ApiRecorderError
 from .db import DatabaseUnavailable, now as _now, open_database
@@ -31,6 +33,7 @@ from .runs import RunBusy, RunManager
 MAX_STEPS = 200
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 EXAMPLES = Path(__file__).resolve().parents[3] / "engine" / "examples"
+ENV_NAME = re.compile(r"env:([A-Za-z_][A-Za-z0-9_]*)")      # env:NAME in a step, {{env:NAME}} in an API plan
 
 
 class PlanBody(BaseModel):
@@ -674,6 +677,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     def examples(request: Request):
         out = []
         here = str(request.base_url).rstrip("/")
+        tester = auth.RANK[me()["role"]] >= auth.RANK[auth.TESTER]      # only those who can add and run plans
         for f in sorted(EXAMPLES.glob("*.json")) if EXAMPLES.is_dir() else []:
             try:
                 body = json.loads(f.read_text(encoding="utf-8"))
@@ -683,8 +687,12 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                 if isinstance(body.get("data"), str):         # a data file next to the example: put its rows in
                     from testbuddy.testdata import load_rows
                     body["data"] = load_rows(body["data"], f.parent)
-                out.append({"file": f.name, "name": body.get("name", f.stem), "steps": len(body.get("steps", [])),
-                            "plan": body})
+                item = {"file": f.name, "name": body.get("name", f.stem), "steps": len(body.get("steps", [])),
+                        "plan": body}
+                if tester:      # the variables this bundled example reads, and whether plans may read them: never a value
+                    item["needs"] = [{"name": n, "status": variable_status(n)}
+                                     for n in sorted(set(ENV_NAME.findall(json.dumps(body))))]
+                out.append(item)
             except (OSError, ValueError):
                 continue
         return out
