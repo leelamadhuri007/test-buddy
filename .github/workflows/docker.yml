@@ -40,7 +40,7 @@ jobs:
           # outside the repository, as docs/docker.md says: an empty env file and the override with a secret and
           # the password the demo website test types
           : > "$RUNNER_TEMP/testbuddy-empty.env"
-          printf 'services:\n  testbuddy:\n    environment:\n      TB_CI_FAKE_SECRET: "%s"\n      TB_WEB_PASSWORD: "%s"\n' \
+          printf 'services:\n  testbuddy:\n    environment:\n      TB_CI_FAKE_SECRET: "%s"\n      TB_WEB_PASSWORD: "%s"\n      TB_PLAN_VARIABLES: TB_WEB_PASSWORD\n' \
               "$fake" "$demo_pw" > "$RUNNER_TEMP/testbuddy-secrets.yaml"
           echo "DC=docker compose --env-file $RUNNER_TEMP/testbuddy-empty.env -f compose.yaml -f $RUNNER_TEMP/testbuddy-secrets.yaml" >> "$GITHUB_ENV"
           # inside the repository: what must never reach the build, the image or the container. The .env also tries

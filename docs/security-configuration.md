@@ -2,7 +2,8 @@
 
 Every setting below is an environment variable on the computer that runs Test Buddy (or a line in the `.env`
 file Test Buddy reads at start-up, see [`.env.example`](../.env.example)). Variables already set in the environment
-win over `.env`. Restart Test Buddy after a change.
+win over `.env`. Restart Test Buddy after a change. In `.env`, put comments on lines of their own: text after a value, also
+after a `#`, becomes part of the value.
 
 Test Buddy is safe by default **on your own computer**. Sharing it with a team (hosted mode) needs the settings in
 [Hosted deployment](#hosted-deployment). Nothing here turns a protection off: the settings either name what you
@@ -27,12 +28,18 @@ trust (hosts, proxies, origins) or say which mode you run in.
 | `TB_APPROVE_API_CHANGES` | not set: API changes need a person | no (unattended test servers only) |
 | `TB_APPROVE_RISKY` | not set: risky steps are not run | no (exported tests, test environments only) |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | your computer's proxy settings | only where a company proxy is required |
+| `TB_PLAN_VARIABLES` | empty: plans can read no variable | only if plans read passwords with `env:NAME` |
 | `TB_PERFECTO_TOKEN` (or `PERFECTO_TOKEN`) | empty | only for Perfecto |
+| `TB_DATABASE_URL` or `TB_DATABASE_URL_FILE` | empty: SQLite in the data folder | only for PostgreSQL (set one, not both) |
+| `TB_POSTGRESQL_ALLOW_EXISTING_SQLITE` | not set: PostgreSQL is refused if a SQLite database exists | only for PostgreSQL |
 | `TB_ENV_FILE` | `.env` in the folder Test Buddy starts from | no |
 
 Secrets that integrations read (never put them in a plan, a chat, a ticket or a screenshot): `TB_PERFECTO_TOKEN`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `TB_JIRA_TOKEN`, `TB_SLACK_WEBHOOK`, `TB_TEAMS_WEBHOOK`,
-and the passwords your plans read with `env:NAME`.
+`TB_DATABASE_URL` (it may hold a password), and the passwords your plans read with `env:NAME`.
+
+A test plan can read only the variables you list in [`TB_PLAN_VARIABLES`](#tb_plan_variables), and never Test Buddy's own
+secrets above. **Upgrading:** plans with `env:NAME` fail until their names are listed there.
 
 ## Each setting
 
@@ -146,6 +153,29 @@ and the passwords your plans read with `env:NAME`.
 - **Security implications:** these steps pay, delete, transfer or order. Set it only in a test environment, in the
   environment where the exported tests run (not in Test Buddy's `.env`).
 
+### `TB_PLAN_VARIABLES`
+- **Purpose:** the environment variables test plans may read with `env:NAME` or `{{env:NAME}}` (also from `.env`, test
+  data, imported plans, the recorders, the AI explorer, the command line and the MCP server).
+- **Accepted values:** comma-separated exact names, e.g. `TB_WEB_PASSWORD,API_TOKEN`. Upper and lower case count; there
+  are no patterns such as `*`.
+- **Default:** empty: plans can read none. **Required:** only if your plans use `env:NAME`.
+- **Security implications:**
+  - Whoever may write and run plans can send a listed value to any server Test Buddy may reach. List only passwords and
+    tokens of **test accounts**.
+  - Test Buddy's own settings, and names of database, PostgreSQL (`PG...`), AI provider, Jira, Slack, Teams, Perfecto,
+    CI, cloud and proxy settings, are refused even if listed, in upper or lower case. A secret of yours under another name
+    is protected by not listing it.
+  - A plan that names a variable it may not read stops before anything is opened or sent. The message is the same
+    whether or not the variable exists.
+  - It can only be set where Test Buddy starts, not in a plan or on the page.
+  - Listed values are shown as `•••` in the text of results, reports, saved pages, live progress and bug reports.
+    **Not hidden:** screenshots (a password shown on the screen is in the picture), and values the tested app
+    changes, for example into base64.
+  - The AI explorer sends screenshots to AI providers that can read images, so a listed password shown as readable
+    text on the screen can reach the AI provider in them; do not show real or sensitive passwords while exploring.
+  - Exported tests read variables on the computer that runs them, so this setting does not apply there.
+- **Common mistakes:** listing the password but not setting its value; adding a name without restarting Test Buddy.
+
 ### `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`
 - **Purpose:** the company proxy this computer must use (also read from the Windows and macOS proxy settings).
 - **Behaviour:**
@@ -163,6 +193,25 @@ and the passwords your plans read with `env:NAME`.
 - **Default:** empty. **Required:** only for Perfecto, together with `TB_CLOUD=perfecto` and `TB_PERFECTO_CLOUD`.
 - **Security implications:** anyone with the token can use your company's Perfecto devices. Each person uses their
   own token; never commit it, paste it in a chat or put it in a plan.
+
+### `TB_DATABASE_URL`, `TB_DATABASE_URL_FILE`
+- **Purpose:** use a PostgreSQL database instead of SQLite. Everything about it: [postgresql.md](postgresql.md).
+- **Accepted values:** `TB_DATABASE_URL`: an address, `postgresql://USER:PASSWORD@HOST:5432/DATABASE`.
+  `TB_DATABASE_URL_FILE`: the path of a text file whose first non-empty line is that address (at most 4096 bytes).
+- **Default:** both empty: SQLite. **Required:** only for PostgreSQL, and only one: with both set, Test Buddy does not
+  start.
+- **Security implications:** the address may hold a password; Test Buddy's messages never show it. The file also
+  keeps it out of the environment. Test plans can read neither setting. Keep the file outside the repository, readable
+  only by the user that runs Test Buddy. For a PostgreSQL server on another
+  computer, use `sslmode=verify-full`.
+- **Common mistakes:** expecting the SQLite data in PostgreSQL (it is not copied); setting it in Docker or a Windows
+  install (they are SQLite-only, and Test Buddy then does not start).
+
+### `TB_POSTGRESQL_ALLOW_EXISTING_SQLITE`
+- **Purpose:** start on PostgreSQL although the data folder already has a SQLite database (`testbuddy.db`).
+- **Accepted values:** `true` (any case). Anything else, also `1` or `yes`: not allowed.
+- **Default:** not set: Test Buddy and its commands refuse to start, so nobody finds an empty Test Buddy by surprise.
+- **Behaviour:** the SQLite data is not copied, changed or deleted, only not used. No effect without a PostgreSQL address.
 
 ### `TB_ENV_FILE`
 - **Purpose:** a different `.env` file than the one in the folder Test Buddy starts from. Set it in the
@@ -185,7 +234,8 @@ Nothing is needed. The defaults fit one person on their own computer:
 Optional, stricter:
 
 ```dotenv
-TB_ALLOW_PRIVATE_NETWORK=0            # keep tests on this computer and the internet only
+# keep tests on this computer and the internet only
+TB_ALLOW_PRIVATE_NETWORK=0
 ```
 
 Behind a company proxy (only if your company requires one):
@@ -213,6 +263,8 @@ NO_PROXY=localhost,127.0.0.1
   `TB_TRUSTED_PROXIES` naming that proxy as the container sees it.
 - **In local mode, "this computer"** is the container: `127.0.0.1` is the container itself, and Docker's networks
   count as the private network.
+- **The database is SQLite only.** The image does not hold the PostgreSQL packages: with `TB_DATABASE_URL` or
+  `TB_DATABASE_URL_FILE` set, Test Buddy does not start.
 
 ## Hosted deployment
 
@@ -220,10 +272,14 @@ For a Test Buddy shared by a team. Test Buddy listens only on `127.0.0.1` and ha
 proxy that handles HTTPS (for example nginx or Caddy) on the same computer, in front of it.
 
 ```dotenv
-TB_DEPLOYMENT=hosted                          # strict destinations: public internet only, plus the list below
-TB_ALLOWED_HOSTS=api.staging.example.com      # your private test servers only, exact names
-TB_TRUSTED_PROXIES=127.0.0.1                  # the reverse proxy on this computer, and nothing else
-# TB_TRUSTED_ORIGINS=https://testbuddy.example.com   # only if the proxy changes the Host header
+# strict destinations: public internet only, plus the list below
+TB_DEPLOYMENT=hosted
+# your private test servers only, exact names
+TB_ALLOWED_HOSTS=api.staging.example.com
+# the reverse proxy on this computer, and nothing else
+TB_TRUSTED_PROXIES=127.0.0.1
+# only if the proxy changes the Host header:
+# TB_TRUSTED_ORIGINS=https://testbuddy.example.com
 ```
 
 Checklist:
@@ -252,7 +308,8 @@ Checklist:
    `TB_APPROVE_API_CHANGES`, no `TB_APPROVE_RISKY`.
 6. **App files:** copy apps into `web/data/apps/shared/` or `web/data/apps/<project id>/`; nothing else on the
    server can be installed.
-7. Keep `web/data/` (database, reports, apps) private and backed up.
+7. Keep `web/data/` (database, reports, apps) private and backed up. With PostgreSQL the database is not in it: back up both
+   ([postgresql.md](postgresql.md#back-up-and-restore)).
 8. **Python 3.12** for the server's `.venv` (recommended; 3.11 is the minimum, and `install.py` refuses anything older:
    see [requirements/README.md](../requirements/README.md)).
 

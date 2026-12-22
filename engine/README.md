@@ -25,6 +25,7 @@ password is read from an environment variable, never from the plan:
 
 ```powershell
 $env:TB_DEMO_PASSWORD = "10203040"      # My Demo App's published demo password, not a real one
+$env:TB_PLAN_VARIABLES = "TB_DEMO_PASSWORD"      # the variables plans may read, separated by commas
 python -m testbuddy run examples/demo-cart.json --app C:\path\to\mda-2.3.0-27.apk
 ```
 
@@ -84,7 +85,8 @@ headers) becomes that row's value; each row is its own test, with its own report
 ```
 
 - **Secrets never go in the table.** A column named like a password, token, key, secret, PIN or OTP must hold
-  `env:NAME` (read from that environment variable when the step runs, never saved) or `{{fake:password}}`;
+  `env:NAME` (read from that environment variable when the step runs, never saved; list NAME in `TB_PLAN_VARIABLES`)
+  or `{{fake:password}}`;
   anything else is refused before the run.
 - **Made-up values** work anywhere, with or without a table: `{{fake:email}}`, `name`, `first_name`, `last_name`,
   `phone`, `number`, `uuid`, `word`, `text`, `date`, `today`, `city`, `address`, `zip`, `company`, `password`.
@@ -118,7 +120,7 @@ and nothing is run: look at the plans, fill in what the notes ask for, then run 
   Other script lines, pre-request scripts and form or file bodies are listed in the notes.
 - **Passwords, tokens and keys are never copied** from the file: login passwords become `{{env:API_PASSWORD}}`,
   sign-up passwords `{{fake:password}}`, secret-looking variables `env:NAME`. The notes say which environment
-  variables to set.
+  variables to set; also list their names in `TB_PLAN_VARIABLES`.
 - **Maestro flows**: see "Export as code" below.
 - Try it: `examples/import/buddy-shop.openapi.yaml` and `examples/import/buddy-shop.postman_collection.json` describe
   the demo API.
@@ -208,8 +210,11 @@ python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany 
   remaining steps are marked "not run". No retries that could hide an app failure.
 - Steps that could pay, transfer, buy, delete or confirm something need a person to type `yes`; without that they
   are BLOCKED. When nobody is there to approve (e.g. a scheduled run), they are always blocked.
-- A value `env:NAME` is read from an environment variable, typed on the device, and never written to the console,
-  `results.json` or the report.
+- A value `env:NAME` is read from an environment variable, typed on the device, and not written as text to the console,
+  `results.json` or the report. A screenshot shows what the screen shows.
+- Plans can read only the variables listed in `TB_PLAN_VARIABLES` (empty by default), never Test Buddy's own settings
+  and secrets. A plan that names another one stops before anything is opened or sent. See
+  [security-configuration.md](../docs/security-configuration.md#tb_plan_variables).
 - The device session is always closed, also after errors. A device or Appium problem is reported as ERROR, not
   as a test failure.
 - API requests that can change data (POST, PUT, PATCH) need approval like risky taps; DELETE always does. GET, HEAD
@@ -379,7 +384,8 @@ python -m testbuddy demo-site
 Then, in a second terminal (the login step reads the demo's public password from an environment variable):
 
 ```powershell
-$env:TB_WEB_PASSWORD = "buddy123"; python -m testbuddy run examples/web-demo-cart.json
+$env:TB_WEB_PASSWORD = "buddy123"; $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"
+python -m testbuddy run examples/web-demo-cart.json
 ```
 
 ```powershell
@@ -406,7 +412,8 @@ A plan with `"platform": "api"` tests a JSON API over HTTP. No device or browser
 
 - `request`: `METHOD /path`, an optional JSON `body` and `headers`. `app.headers` are sent with every request.
 - `check` / `check_not_shown`: `json=` a path in the answer (`items[0].name`, `items.length`) or `header=` a name.
-- `save` keeps a value for later steps as `{{name}}`; `{{env:NAME}}` reads a secret from the environment.
+- `save` keeps a value for later steps as `{{name}}`; `{{env:NAME}}` reads a secret from the environment
+  (only names in `TB_PLAN_VARIABLES`).
 - `check_time`: the last answer came within that many milliseconds.
 - Safety: DELETE requests always need approval; POST/PUT/PATCH that pay, order or send need approval; GET never.
 - Secrets are masked (`•••`) everywhere they are saved: environment values, saved tokens, password/token/key
@@ -416,7 +423,7 @@ A plan with `"platform": "api"` tests a JSON API over HTTP. No device or browser
   suggested fix), and a slow answer is flagged as slow.
 
 The demo website also has an API (`examples/api-demo-*.json`, run with `python -m testbuddy demo-site` running
-and `$env:TB_WEB_PASSWORD = "buddy123"`); adding two of the same product shows its deliberate total bug.
+and `$env:TB_WEB_PASSWORD = "buddy123"; $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"`); adding two of the same product shows its deliberate total bug.
 
 ## CI: GitHub Actions and others
 

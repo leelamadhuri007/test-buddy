@@ -152,7 +152,9 @@ class ScreenTests(unittest.TestCase):
 
 class DriverTests(unittest.TestCase):
     def setUp(self):
-        os.environ["TB_DEMO_PASSWORD"] = "10203040"
+        env = mock.patch.dict(os.environ, {"TB_DEMO_PASSWORD": "10203040", "TB_PLAN_VARIABLES": "TB_DEMO_PASSWORD"})
+        env.start()
+        self.addCleanup(env.stop)
         self.out = tempfile.TemporaryDirectory()
         self.addCleanup(self.out.cleanup)
 
@@ -457,7 +459,9 @@ class CloudTests(unittest.TestCase):
     TOKEN = "fake-token-123"
 
     def setUp(self):
-        os.environ["TB_DEMO_PASSWORD"] = "10203040"
+        env = mock.patch.dict(os.environ, {"TB_DEMO_PASSWORD": "10203040", "TB_PLAN_VARIABLES": "TB_DEMO_PASSWORD"})
+        env.start()
+        self.addCleanup(env.stop)
         self.out = tempfile.TemporaryDirectory()
         self.addCleanup(self.out.cleanup)
 

@@ -3,7 +3,7 @@
 #
 # Secrets: add them under Settings > CI/CD > Variables, marked "Masked" (and "Protected" if only protected branches
 # may use them). GitLab gives them to the job as environment variables; plans read them with env:NAME (screens) or
-# {{env:NAME}} (APIs), and they are never written to reports.
+# {{env:NAME}} (APIs), only the names in TB_PLAN_VARIABLES below, and they are not written as text to reports.
 # Nightly runs: Build > Pipeline schedules > New schedule (e.g. 0 2 * * *).
 #
 # Websites and APIs run as they are. Android tests need a device: use your own runner with an emulator or a phone
@@ -21,6 +21,7 @@ test-buddy:
     - if: $CI_PIPELINE_SOURCE == "web"
   variables:
     PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    TB_PLAN_VARIABLES: "TB_WEB_PASSWORD"       # the names your plans may read, separated by commas
   cache:
     paths: [.cache/pip]
   script:

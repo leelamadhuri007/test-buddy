@@ -5,23 +5,25 @@ Rules:
   there and the remaining steps are SKIPPED. Nothing is retried in a way that could hide an app failure.
 - A risky step (see safety.py) runs only if the approve() callback says yes; otherwise it is BLOCKED and the run
   stops.
-- Secrets (value "env:NAME") are typed but never written to results or reports.
+- Secrets (value "env:NAME") are typed but not written as text to results or reports (a screenshot shows what the
+  screen shows). A plan may only read the names in TB_PLAN_VARIABLES (envfile.py): a plan that names another one is
+  refused before the device, browser or API is used.
 - The device session is always closed, also after errors.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from .drivers import DriverError, ElementNotFound, StepFailed
+from .envfile import PlanVariableError, check_plan_variable, plan_variable
 from .locators import parse_locator
 from .plan import Plan, Step
-from .redact import mask_known, mask_text
+from .redact import mask_all, mask_known, mask_text
 from .safety import needs_approval
 
 PASSED, FAILED, SKIPPED, BLOCKED, ERROR = "PASSED", "FAILED", "SKIPPED", "BLOCKED", "ERROR"
@@ -82,13 +84,33 @@ def _resolve(step: Step) -> str:
     if not step.secret:
         return step.value
     name = step.value[4:]
-    val = os.environ.get(name)
+    try:
+        val = plan_variable(name)
+    except PlanVariableError as e:
+        raise _StepFailed(str(e)) from None
     if not val:
         raise _StepFailed(f"the environment variable {name} is not set (it holds the value to type)")
     return val
 
 
 _StepFailed = StepFailed
+
+
+def refused_variable(plan: Plan, step: Step) -> str:
+    """Why this step may not run: it names an environment variable plans may not read. "" = fine."""
+    names = [step.value[4:]] if step.action == "type" and step.secret else []
+    if plan.platform == "api":
+        from .drivers.api import env_names
+        texts = [step.target, step.value, *step.headers.values()]
+        if step.action in ("request", "load_test"):
+            texts += plan.headers.values()
+        names += [n for t in texts for n in env_names(t)]
+    try:
+        for name in names:
+            check_plan_variable(name)
+    except PlanVariableError as e:
+        return str(e)
+    return ""
 
 
 def _status_matches(expected: str, actual: int) -> bool:
@@ -113,18 +135,26 @@ def shown_target(step: Step, text: str) -> str:
     return mask_text(text) if step.action == "request" else text
 
 
+def _secrets(driver) -> set:
+    """The secrets this run read from the environment."""
+    return {k for k in getattr(driver, "secret_values", None) or () if k}
+
+
+def _mask_step(s: StepResult, known) -> None:
+    for name in ("target", "value", "summary", "expected", "actual", "message"):
+        setattr(s, name, mask_known(getattr(s, name) or "", known))
+    s.page_errors = mask_all(s.page_errors or [], known)
+    s.details = mask_all(s.details or {}, known)
+
+
 def _mask_result(result: "RunResult", known) -> None:
     """Last pass before anything is saved: secrets the run read from the environment never reach results."""
-    known = {k for k in known or () if k}
     if not known:
         return
     result.message = mask_known(result.message, known)
     for s in result.steps:
-        for name in ("target", "value", "summary", "expected", "actual", "message"):
-            setattr(s, name, mask_known(getattr(s, name) or "", known))
-        s.page_errors = [mask_known(e, known) for e in s.page_errors or []]
-    if isinstance(result.diagnosis, dict):
-        result.diagnosis = json.loads(mask_known(json.dumps(result.diagnosis), known))
+        _mask_step(s, known)
+    result.diagnosis = mask_all(result.diagnosis, known)
 
 
 def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
@@ -160,7 +190,10 @@ def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
     if step.action == "tap":
         driver.tap(loc, timeout)
     elif step.action == "type":
-        driver.type(loc, _resolve(step), timeout)
+        text = _resolve(step)
+        if step.secret:                                     # before typing: also hidden when typing fails
+            driver.secret_values = _secrets(driver) | {text}
+        driver.type(loc, text, timeout)
     elif step.action == "check":
         if not step.value:
             res.expected = "in the answer" if api else "shown"
@@ -275,6 +308,14 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
             return ""
 
     try:
+        for step, res in zip(plan.steps, result.steps):     # nothing is opened or sent for a refused plan
+            problem = refused_variable(plan, step)
+            if problem:
+                res.status, res.message = FAILED, problem
+                result.status, result.message = FAILED, f"Step {res.number} failed: {problem}."
+                if on_step:
+                    on_step(res)
+                return result                               # "finally" below saves it
         result.device = driver.start()
         snap("00-start.png")
         _optional(driver, "crash_log")                      # start the crash log from here
@@ -299,6 +340,7 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
             res.page_errors = _optional(driver, "page_errors", default=[]) or []
             crash = _optional(driver, "crash_log", default=[]) or []
             if any("FATAL EXCEPTION" in line or line.startswith(APP_STOPPED) for line in crash):
+                crash = mask_all(crash, _secrets(driver))
                 (folder / "screens" / f"{res.number:02d}-crash.txt").write_text("\n".join(crash), encoding="utf-8")
                 res.crash_log = f"screens/{res.number:02d}-crash.txt"
                 res.status = FAILED
@@ -312,12 +354,13 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                 if text:
                     (folder / "screens" / f"{res.number:02d}.http.txt").write_text(text, encoding="utf-8")
                     res.response = f"screens/{res.number:02d}.http.txt"
+            _mask_step(res, _secrets(driver))               # before on_step: live progress is saved and shown too
             if res.status == FAILED:
                 res.foreground = _optional(driver, "foreground_app", default="") or ""
                 try:
                     if screen:                              # APIs: the request and answer are already saved
-                        (folder / "screens" / f"{res.number:02d}.xml").write_text(driver.page_source(),
-                                                                                  encoding="utf-8")
+                        (folder / "screens" / f"{res.number:02d}.xml").write_text(
+                            mask_known(driver.page_source(), _secrets(driver)), encoding="utf-8")
                         res.page_source = f"screens/{res.number:02d}.xml"
                 except Exception:
                     pass
@@ -338,7 +381,7 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
             except Exception as e:                          # never lose the result because of the diagnosis
                 result.diagnosis = {"category": "UNKNOWN", "title": "Could not analyse this failure",
                                     "explanation": str(e), "suggestions": [], "evidence": []}
-        known = set(getattr(driver, "secret_values", ()) or ())
+        known = _secrets(driver)
         driver.stop()
         _mask_result(result, known)
         result.seconds = round(time.monotonic() - start, 1)

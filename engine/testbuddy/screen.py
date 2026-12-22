@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+
+from .redact import mask_known
 
 _BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
@@ -85,6 +87,12 @@ def _ios_element(node, order: int) -> Element | None:
                    or (kind == "Image" and node.get("accessible") == "true" and bool(label)),
                    password=password, editable=editable, scrollable=kind in IOS_SCROLLABLE,
                    hint=node.get("placeholderValue", ""))
+
+
+def hide(elements: list[Element], secrets) -> list[Element]:
+    """The elements with these typed secrets hidden in what they show (ids and positions are kept)."""
+    return [replace(e, **{k: mask_known(getattr(e, k), secrets) for k in ("text", "desc", "hint")})
+            for e in elements] if secrets else elements
 
 
 def parse(xml: str) -> list[Element]:

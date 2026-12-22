@@ -96,8 +96,16 @@ def diagnose(result, plan=None) -> dict:
                     [{"text": "Download the bug report below; it includes the crash log."}],
                     [shot, failed.crash_log], n, "certain")
 
-    if failed.action in ("check_accessibility", "check_speed", "load_test"):
-        return _quality(failed, shot)
+    if "environment variable" in failed.message and "may not be read by test plans" in failed.message:
+        name = re.search(r"variable (\w+)", failed.message)
+        var = name.group(1) if name else "it"
+        return _out("ENVIRONMENT", f"Test plans may not read {var} here",
+                    f"Step {n} uses the environment variable {var}. Test plans can only read the names listed in "
+                    "TB_PLAN_VARIABLES, and never Test Buddy's own settings and secrets. Nothing was sent or opened. "
+                    "This is not an app failure.",
+                    [{"text": "If it is the password of a test account, ask the person who runs Test Buddy to add "
+                              f"{var} to TB_PLAN_VARIABLES (names separated by commas) and restart it."}],
+                    [shot], n, "certain")
 
     if "environment variable" in failed.message and "is not set" in failed.message:
         name = re.search(r"variable (\w+)", failed.message)
@@ -107,6 +115,9 @@ def diagnose(result, plan=None) -> dict:
                     "This is not an app failure.",
                     [{"text": f"In the terminal that starts Test Buddy:  $env:{var} = \"...\"  then start it again."}],
                     [shot], n, "certain")
+
+    if failed.action in ("check_accessibility", "check_speed", "load_test"):
+        return _quality(failed, shot)
 
     is_api = (result.device or {}).get("platform") == "API" or (plan is not None and plan.platform == "api")
     if is_api:

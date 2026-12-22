@@ -90,6 +90,7 @@ class CiNotifyTests(unittest.TestCase):
         cls.base = f"http://127.0.0.1:{cls.fake.server_port}"
         cls.out = tempfile.mkdtemp()
         os.environ["TB_WEB_PASSWORD"] = "buddy123"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_WEB_PASSWORD"
         cls.failed = cls._run(cls, "api-demo-quantity-bug.json")
         cls.passed = cls._run(cls, "api-demo-cart.json")
 
@@ -98,6 +99,7 @@ class CiNotifyTests(unittest.TestCase):
         cls.shop.shutdown()
         cls.fake.shutdown()
         os.environ.pop("TB_WEB_PASSWORD", None)
+        os.environ.pop("TB_PLAN_VARIABLES", None)
         shutil.rmtree(cls.out, ignore_errors=True)
 
     def _run(self, name):

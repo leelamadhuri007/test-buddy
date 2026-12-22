@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from testbuddy.drivers import DriverError
 from testbuddy.drivers.fake import FakeDriver
@@ -164,6 +165,7 @@ class RunnerTests(Base):
 
     def test_secret_typed_but_never_saved(self):
         os.environ["TB_TEST_SECRET"] = "s3cret-Value-42"
+        os.environ["TB_PLAN_VARIABLES"] = "TB_TEST_SECRET"
         try:
             steps = [{"action": "tap", "target": "id=cartRL"},
                      {"action": "type", "target": "id=nameET", "value": "env:TB_TEST_SECRET"}]
@@ -175,13 +177,14 @@ class RunnerTests(Base):
             for f in (Path(r.folder) / "results.json", report):
                 self.assertNotIn("s3cret-Value-42", f.read_text(encoding="utf-8"))
         finally:
-            del os.environ["TB_TEST_SECRET"]
+            del os.environ["TB_TEST_SECRET"], os.environ["TB_PLAN_VARIABLES"]
 
     def test_missing_secret_fails_clearly(self):
         os.environ.pop("TB_NOT_SET", None)
         steps = [{"action": "tap", "target": "id=cartRL"},
                  {"action": "type", "target": "id=nameET", "value": "env:TB_NOT_SET"}]
-        r = run_plan(plan(*steps), FakeDriver(SHOP), self.out)
+        with mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": "TB_NOT_SET"}):
+            r = run_plan(plan(*steps), FakeDriver(SHOP), self.out)
         self.assertEqual(r.status, FAILED)
         self.assertIn("TB_NOT_SET is not set", r.steps[1].message)
 

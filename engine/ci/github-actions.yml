@@ -2,7 +2,8 @@
 # request and every night. Put your plans in a folder (here: test-plans/).
 #
 # Secrets: add them under Settings > Secrets and variables > Actions, then pass them below as environment
-# variables. Plans read them with env:NAME (screens) or {{env:NAME}} (APIs); they are never written to reports.
+# variables. Plans read them with env:NAME (screens) or {{env:NAME}} (APIs), only the names in TB_PLAN_VARIABLES; they
+# are not written as text to reports.
 #
 # Websites and APIs run as they are. Android tests need a device: use a self-hosted runner with an emulator or a
 # phone connected, and Appium running. A self-hosted runner must be version 2.327.1 or newer (the actions below run on
@@ -37,6 +38,7 @@ jobs:
       - name: Run the plans
         env:
           TB_WEB_PASSWORD: ${{ secrets.TB_WEB_PASSWORD }}
+          TB_PLAN_VARIABLES: TB_WEB_PASSWORD       # the names your plans may read, separated by commas
           # Only needed if you add --slack (a summary message) or --jira (issues for likely app bugs) below:
           TB_SLACK_WEBHOOK: ${{ secrets.TB_SLACK_WEBHOOK }}
           TB_JIRA_URL: ${{ vars.TB_JIRA_URL }}

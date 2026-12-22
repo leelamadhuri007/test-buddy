@@ -192,6 +192,7 @@ jobs:
         working-directory: engine
         env:
           TB_WEB_PASSWORD: buddy123        # the demo shop's public dummy password; use a secret for a real app
+          TB_PLAN_VARIABLES: TB_WEB_PASSWORD       # the only variable the plans may read
         run: python -m testbuddy run examples/api-demo-cart.json examples/web-demo-cart.json --parallel 2 --approve-api-changes --junit results/junit.xml
       - name: Keep the reports
         if: always()

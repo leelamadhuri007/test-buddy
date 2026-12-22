@@ -14,7 +14,6 @@ another site by a redirect.
 from __future__ import annotations
 
 import json
-import os
 import re
 import socket
 import time
@@ -26,6 +25,7 @@ from .. import netpolicy
 from ..locators import Locator
 from ..netpolicy import NetworkPolicyError
 from .. import redact
+from ..envfile import PlanVariableError, plan_variable
 from ..redact import secret_name
 from . import DriverError, ElementNotFound, StepFailed
 
@@ -100,6 +100,11 @@ def keys_of(data, prefix: str = "", limit: int = 400) -> list[str]:
     return out
 
 
+def env_names(text: str) -> list[str]:
+    """The names in every {{env:NAME}} of the text."""
+    return [m.group(2) for m in _VAR.finditer(text or "") if m.group(1)]
+
+
 def _template(v) -> bool:
     return isinstance(v, str) and bool(_VAR.fullmatch(v.strip()))
 
@@ -167,7 +172,10 @@ class ApiDriver:
         def sub(m):
             env, name = m.group(1), m.group(2)
             if env:
-                val = os.environ.get(name)
+                try:
+                    val = plan_variable(name)
+                except PlanVariableError as e:
+                    raise StepFailed(str(e)) from None
                 if not val:
                     raise StepFailed(f"the environment variable {name} is not set (it holds a value this request "
                                      "sends)")
@@ -245,16 +253,16 @@ class ApiDriver:
         """A function that sends this request once and returns (status or None, ms): for load tests. Saved values
         and secrets are filled in once; answers are not kept."""
         url = self.url_for(path)
-        try:
-            netpolicy.check_url(url)
-        except NetworkPolicyError as e:
-            raise DriverError(f"{method} {path} is not allowed: {e}") from None
         sent = {k: self.fill(v) for k, v in {**self.headers, **(headers or {})}.items()}
         sent.setdefault("Accept", "application/json")
         sent.setdefault("User-Agent", "TestBuddy (load test)")
         data = self.fill(body).encode("utf-8") if body else None
         if data:
             sent.setdefault("Content-Type", "application/json")
+        try:                                             # after filling: a refused variable does not even look up a name
+            netpolicy.check_url(url)
+        except NetworkPolicyError as e:
+            raise DriverError(f"{self._said(method, path)} is not allowed: {self.mask(str(e))}") from None
         target, host = _fast_local(url)
         if host:
             sent["Host"] = host

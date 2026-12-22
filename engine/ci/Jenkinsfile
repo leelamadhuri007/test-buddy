@@ -5,7 +5,8 @@
 // Needs: the Docker Pipeline plugin and Docker on the agent (or remove the docker block and install Python 3.12 on
 // the agent yourself), and the JUnit plugin.
 // Secrets: add them under Manage Jenkins > Credentials as "Secret text" with the ids used below. Jenkins hides them
-// in the log; plans read them with env:NAME (screens) or {{env:NAME}} (APIs), and they are never written to reports.
+// in the log; plans read them with env:NAME (screens) or {{env:NAME}} (APIs), only the names in TB_PLAN_VARIABLES
+// below, and they are not written as text to reports.
 //
 // Websites and APIs run as they are. Android tests need a device: use an agent with an emulator or a phone
 // connected, and Appium running.
@@ -20,6 +21,7 @@ pipeline {
     options { timeout(time: 30, unit: 'MINUTES') }
     environment {
         TB_WEB_PASSWORD = credentials('tb-web-password')
+        TB_PLAN_VARIABLES = 'TB_WEB_PASSWORD'      // the names your plans may read, separated by commas
         // Only needed if you add --slack, --teams or --jira below:
         // TB_SLACK_WEBHOOK = credentials('tb-slack-webhook')
         // TB_TEAMS_WEBHOOK = credentials('tb-teams-webhook')

@@ -119,7 +119,7 @@ export default function Plans() {
       {examples?.length > 0 && (
         <div className="card mt-5">
           <h2 className="mb-1 font-semibold">Examples</h2>
-          <p className="mb-3 text-sm muted">Ready-made plans. Android ones use the free Sauce Labs demo app (set the app file in Devices &amp; settings first). Website ones use Buddy Shop, a demo website that comes with Test Buddy (no phone needed). API ones use the Buddy Shop demo API. The login examples read the demo password from <span className="mono">TB_WEB_PASSWORD</span>: before starting Test Buddy, run <span className="mono">$env:TB_WEB_PASSWORD = "buddy123"</span> (a public demo password).</p>
+          <p className="mb-3 text-sm muted">Ready-made plans. Android ones use the free Sauce Labs demo app (set the app file in Devices &amp; settings first). Website ones use Buddy Shop, a demo website that comes with Test Buddy (no phone needed). API ones use the Buddy Shop demo API. The login examples read the demo password from <span className="mono">TB_WEB_PASSWORD</span>: before starting Test Buddy, run <span className="mono">$env:TB_WEB_PASSWORD = "buddy123"; $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"</span> (a public demo password, and the names plans may read).</p>
           <ul className="space-y-2">
             {examples.map((ex) => (
               <li key={ex.file} className="flex items-center justify-between gap-3 text-sm">

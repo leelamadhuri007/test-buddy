@@ -5,22 +5,36 @@
 Everything runs against local test servers on 127.0.0.1 or with DNS answers replaced by mocks; nothing is sent to a
 real outside system.
 """
+import ast
+import base64
+import contextlib
+import html
 import http.server
+import io
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote, quote_plus
 
 from testbuddy import netpolicy
-from testbuddy.drivers import DriverError
+from testbuddy.apiimport import import_text
+from testbuddy.bugreport import bug_report
+from testbuddy.drivers import DriverError, StepFailed, driver_for
 from testbuddy.drivers.api import ApiDriver
+from testbuddy.drivers.fake import FakeDriver
+from testbuddy.envfile import PlanVariableError, load_env, plan_variable, server_owned
+from testbuddy.maestro import flow_to_plan
 from testbuddy.netpolicy import NetworkPolicyError, Policy, check_url
-from testbuddy.plan import Step, plan_from_dict, PlanError
-from testbuddy.redact import MASK, mask_text, mask_url
+from testbuddy.plan import Step, plan_from_dict, plans_from_dict, PlanError
+from testbuddy.redact import MASK, mask_known, mask_text, mask_url
+from testbuddy.report import write_report
 from testbuddy.runner import run_plan
 from testbuddy.safety import API_CHANGE, needs_approval, preapproved_api_change
 
@@ -493,7 +507,8 @@ class SecretMaskingTests(unittest.TestCase):
                 {"action": "request", "target": "GET /echo", "headers": {"X-Env-Secret": "{{env:TB_TEST_SECRET}}"}},
                 {"action": "check", "target": "json=nothing", "value": "x"},
                 url=server.url)
-            with mock.patch.dict(os.environ, {"TB_TEST_SECRET": DUMMY_SECRET, "TB_DEPLOYMENT": "local"}):
+            with mock.patch.dict(os.environ, {"TB_TEST_SECRET": DUMMY_SECRET, "TB_DEPLOYMENT": "local",
+                                              "TB_PLAN_VARIABLES": "TB_TEST_SECRET"}):
                 result = run_plan(plan, ApiDriver(server.url, headers={"Authorization": "Bearer " + DUMMY_SECRET}),
                                   out_root=tmp.name, approve=lambda s, r: True)
             self.assertEqual([s.status for s in result.steps][:3], ["PASSED"] * 3)
@@ -511,6 +526,306 @@ class SecretMaskingTests(unittest.TestCase):
             with self.assertRaises(DriverError) as e:
                 d.request("GET", f"/x?token={DUMMY_SECRET}")
         self.assertNotIn(DUMMY_SECRET, str(e.exception))
+
+
+# ------------------------------------------------------------------------------ which variables a plan may read
+
+REPO = Path(__file__).resolve().parents[2]
+SERVER_SECRETS = ("TB_JIRA_TOKEN", "TB_DATABASE_URL", "TB_SLACK_WEBHOOK", "TB_TEAMS_WEBHOOK", "TB_PERFECTO_TOKEN",
+                  "PERFECTO_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "PGPASSWORD",
+                  "POSTGRES_PASSWORD", "DATABASE_URL", "HTTPS_PROXY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN",
+                  "TB_PLAN_VARIABLES")
+FORM = {"start": "form", "screens": {"form": {"elements": [
+    {"id": "nameET", "text": "", "editable": True}, {"id": "title", "text": "Hello"}]}}}
+
+
+def plan_env(listed="", **values):
+    """The server's environment for one test: what plans may read, and (made-up) values."""
+    return mock.patch.dict(os.environ, {"TB_DEPLOYMENT": "local", "TB_PLAN_VARIABLES": listed, **values})
+
+
+def form_plan(*steps):
+    return plan_from_dict({"name": "form", "app": {"package": "com.example.shop"}, "steps": list(steps)})
+
+
+def settings_in_code(source: str) -> set[str]:
+    """The names of environment variables a Python file mentions: every TB_... text, every text looked up in os.environ
+    (also through another name for it, like env or e) and every text assigned to a name like key_env or TOKEN_ENV."""
+    names, nodes = set(), list(ast.walk(ast.parse(source)))
+    also = "|".join({"env", *(n.targets[0].id for n in nodes if isinstance(n, ast.Assign) and isinstance(
+        n.targets[0], ast.Name) and ast.unparse(n.value).endswith("os.environ"))})
+    env = rf"(\benviron|\b({also}))"
+    for n in nodes:
+        texts = []
+        if isinstance(n, ast.Constant) and re.fullmatch(r"TB_[A-Z0-9_]+[A-Z0-9]", str(n.value)):
+            texts = [n]
+        elif isinstance(n, ast.Call) and re.search(env + r"\.(get|pop|setdefault)$|getenv$", ast.unparse(n.func)):
+            texts = n.args[:1]
+        elif isinstance(n, ast.Subscript) and re.search(env + "$", ast.unparse(n.value)):
+            texts = [n.slice]
+        elif isinstance(n, ast.Compare) and any(re.search(env + "$", ast.unparse(c)) for c in n.comparators):
+            texts = [n.left]
+        elif isinstance(n, ast.Assign) and re.search(r"_env(_\w+)?$", ast.unparse(n.targets[0]), re.I):
+            texts = list(ast.walk(n.value))
+        names |= {t.value for t in texts if isinstance(t, ast.Constant) and re.fullmatch(r"[A-Z][A-Z0-9_]+", str(t.value))}
+    return names
+
+
+class PlanVariablePolicyTests(unittest.TestCase):
+    def refusal(self, name):
+        with self.assertRaises(PlanVariableError, msg=name) as e:
+            plan_variable(name)
+        return str(e.exception)
+
+    def test_nothing_may_be_read_unless_it_is_listed(self):
+        with plan_env("", TB_WEB_PASSWORD="pw-1"):
+            self.refusal("TB_WEB_PASSWORD")
+            del os.environ["TB_PLAN_VARIABLES"]
+            self.refusal("TB_WEB_PASSWORD")
+        with plan_env(" TB_OTHER , TB_WEB_PASSWORD", TB_WEB_PASSWORD="pw-1", TB_WEB_PASSWORD2="pw-2"):
+            self.assertEqual(plan_variable("TB_WEB_PASSWORD"), "pw-1")
+            self.assertEqual(plan_variable("TB_OTHER"), "")                       # listed, not set
+            for name in ("TB_WEB_PASSWORD2", "TB_WEB", "tb_web_password", " TB_WEB_PASSWORD", ""):
+                self.refusal(name)
+        with plan_env("*,TB_*,.*", TB_WEB_PASSWORD="pw-1"):                        # no patterns
+            self.refusal("TB_WEB_PASSWORD")
+
+    def test_server_secrets_are_refused_even_when_listed_in_any_case(self):
+        for name in SERVER_SECRETS:
+            for asked in (name, name.lower(), name.title()):
+                with plan_env(f"{name},{asked}", **({} if name == "TB_PLAN_VARIABLES" else {name: "dummy"})):
+                    self.refusal(asked)
+
+    def test_test_accounts_names_can_be_listed(self):
+        for name in ("TB_WEB_PASSWORD", "TB_DEMO_PASSWORD", "TB_APP_PASSWORD", "API_TOKEN", "API_PASSWORD",
+                     "DEMO_PASSWORD", "TEST_PASSWORD", "QA_USER"):
+            with plan_env(name, **{name: "value"}):
+                self.assertEqual(plan_variable(name), "value")
+
+    def test_the_answer_does_not_tell_whether_a_variable_exists(self):
+        for name in ("TB_JIRA_TOKEN", "MY_OWN_THING"):
+            for listed in ("", "TB_JIRA_TOKEN"):
+                with plan_env(listed, **{name: "dummy"}):
+                    there = self.refusal(name)
+                    del os.environ[name]
+                    self.assertEqual(self.refusal(name), there)
+
+    def test_the_same_rules_for_values_from_an_env_file(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ):
+            for name in ("TB_PLAN_VARIABLES", "TB_JIRA_TOKEN", "TB_WEB_PASSWORD", "NOT_LISTED"):
+                os.environ.pop(name, None)
+            f = Path(d) / "made-up.env"
+            f.write_text("TB_PLAN_VARIABLES=TB_WEB_PASSWORD,TB_JIRA_TOKEN\nTB_JIRA_TOKEN=dummy\nNOT_LISTED=dummy\n"
+                         "TB_WEB_PASSWORD=pw-1\n", encoding="utf-8")
+            load_env(f)
+            self.assertEqual(plan_variable("TB_WEB_PASSWORD"), "pw-1")
+            self.refusal("TB_JIRA_TOKEN")
+            self.refusal("NOT_LISTED")
+
+    def test_every_setting_in_the_code_is_protected(self):
+        """A new setting that is not covered by envfile.OWN_NAMES / OWN_PREFIXES fails here."""
+        names = set()
+        for folder in ("engine/testbuddy", "web/backend/testbuddy_web"):
+            for f in (REPO / folder).rglob("*.py"):
+                names |= settings_in_code(f.read_text(encoding="utf-8"))
+        names |= set(re.findall(r"^#? ?([A-Z][A-Z0-9_]+)=", (REPO / ".env.example").read_text(encoding="utf-8"), re.M))
+        self.assertTrue({"TB_JIRA_TOKEN", "TB_DATABASE_URL", "OPENAI_API_KEY", "PERFECTO_TOKEN", "TB_TRUSTED_ORIGINS",
+                         "TB_PLAN_VARIABLES", "HTTPS_PROXY", "CI_JOB_URL", "ANTHROPIC_AUTH_TOKEN"} <= names, names)       # the search works
+        names.remove("TB_WEB_PASSWORD")                                             # .env.example: a test password
+        self.assertEqual(sorted(n for n in names if not server_owned(n)), [])
+
+    def test_the_search_finds_new_settings(self):
+        found = settings_in_code('import os\nA = "TB_NEW_TOKEN"\nb = os.environ.get("NEW_KEY")\nc = os.environ["NEW_2"]\n'
+                                 'd = os.getenv("NEW_3")\nclass P:\n    key_env = "NEW_4"\ne = "NEW_5" in os.environ\n'
+                                 'f = os.environ\ng = f.get("NEW_6")\n')
+        self.assertEqual(found, {"TB_NEW_TOKEN", "NEW_KEY", "NEW_2", "NEW_3", "NEW_4", "NEW_5", "NEW_6"})
+        self.assertFalse(any(server_owned(n) for n in found))                       # so each would fail the test above
+
+
+class PlanVariableRunTests(unittest.TestCase):
+    def setUp(self):
+        self.server = Server()
+        self.addCleanup(self.server.close)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+
+    def written(self) -> str:
+        return "\n".join(p.read_bytes().decode("utf-8", "replace") for p in self.out.rglob("*") if p.is_file())
+
+    def assert_refused(self, r, steps_before=0):
+        self.assertEqual(r.status, "FAILED")
+        self.assertIn("may not be read by test plans", r.steps[steps_before].message)
+        self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
+        write_report(r)
+        self.assertNotIn(DUMMY_SECRET.lower(), (self.written() + bug_report(r)).lower())
+        self.assertEqual(list(self.out.rglob("*.png")), [])
+
+    # ---------------------------------------------------------------- refused
+
+    def test_an_api_plan_sends_nothing(self):
+        first = {"action": "request", "target": "GET /first"}
+        for name in ("TB_JIRA_TOKEN", "tb_jira_token", "UNLISTED_VALUE"):
+            v = "{{env:" + name + "}}"
+            for where, step in {
+                "path": {"action": "request", "target": f"GET /x/{v}"},
+                "query": {"action": "request", "target": f"GET /x?a={v}"},
+                "host": {"action": "request", "target": f"GET http://{v}.invalid/"},
+                "header": {"action": "request", "target": "GET /x", "headers": {"X-A": f"Bearer {v}"}},
+                "body": {"action": "request", "target": "POST /x", "body": {"a": [v]}},
+                "check": {"action": "check", "target": "json=ok", "value": v},
+                "load address": {"action": "load_test", "target": f"GET /x?a={v}", "value": "requests=2"},
+                "load header": {"action": "load_test", "target": "GET /x", "value": "requests=2", "headers": {"A": v}},
+            }.items():
+                with self.subTest(where, name=name), plan_env("TB_JIRA_TOKEN,tb_jira_token", **{
+                        "TB_JIRA_TOKEN": DUMMY_SECRET, "UNLISTED_VALUE": DUMMY_SECRET}), \
+                        mock.patch("socket.getaddrinfo", side_effect=AssertionError("a name was looked up")), \
+                        mock.patch.object(ApiDriver, "start", side_effect=AssertionError("it was started")):
+                    r = run_plan(api_plan(first, step, url=self.server.url), ApiDriver(self.server.url), self.out,
+                                 approve=lambda s, why: True)
+                    self.assert_refused(r, steps_before=1)
+                self.assertEqual(self.server.received, [])
+
+    def test_headers_of_the_whole_plan(self):
+        plan = plan_from_dict({"name": "h", "platform": "api", "steps": [{"action": "request", "target": "GET /x"}],
+                               "app": {"url": self.server.url, "headers": {"X-A": "{{env:TB_JIRA_TOKEN}}"}}})
+        with plan_env("", TB_JIRA_TOKEN=DUMMY_SECRET):
+            self.assert_refused(run_plan(plan, driver_for(plan), self.out))
+        self.assertEqual(self.server.received, [])
+
+    def test_the_driver_refuses_too(self):
+        """The check before the run is for a clean stop; this is the one nothing gets around."""
+        v = "{{env:TB_JIRA_TOKEN}}"
+        with plan_env("TB_JIRA_TOKEN", TB_JIRA_TOKEN=DUMMY_SECRET), \
+                mock.patch("socket.getaddrinfo", side_effect=AssertionError("a name was looked up")):
+            d = ApiDriver(self.server.url)
+            for call in (lambda: d.fill(v), lambda: d.request("GET", f"/{v}"), lambda: d.request("POST", "/x", v),
+                         lambda: d.request("GET", "http://example.invalid/", headers={"A": v}),
+                         lambda: d.sender("GET", "http://example.invalid/", {"A": v}),
+                         lambda: d.sender("GET", f"http://{v}.invalid/")):
+                with self.assertRaises(StepFailed) as e:
+                    call()
+                self.assertNotIn(DUMMY_SECRET, str(e.exception))
+            self.assertEqual(d.secret_values, set())
+        self.assertEqual(self.server.received, [])
+
+    def test_a_screen_plan_opens_and_types_nothing(self):
+        for name in ("TB_JIRA_TOKEN", "UNLISTED_VALUE"):
+            d = FakeDriver(FORM)
+            with plan_env("TB_JIRA_TOKEN", **{name: DUMMY_SECRET}):
+                r = run_plan(form_plan({"action": "check", "target": "id=title"},
+                                       {"action": "type", "target": "id=nameET", "value": f"env:{name}"}), d, self.out)
+            self.assert_refused(r, steps_before=1)
+            self.assertFalse(d.started)
+            self.assertEqual(d.typed, {})
+
+    def test_data_rows_and_imported_plans(self):
+        rows = {"name": "rows", "platform": "api", "app": {"url": self.server.url}, "data": [{"secret": "env:TB_JIRA_TOKEN"}],
+                "steps": [{"action": "request", "target": "GET /x", "headers": {"X-A": "{{secret}}"}}]}
+        postman = {"info": {"name": "p", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+                   "item": [{"name": "a", "request": {"method": "GET", "url": self.server.url + "/x",
+                                                      "header": [{"key": "X-A", "value": "{{env:TB_JIRA_TOKEN}}"}]}}]}
+        imported = import_text(json.dumps(postman), "p.json")[1]
+        self.assertIn("env:TB_JIRA_TOKEN", json.dumps(imported))
+        flow = flow_to_plan("appId: com.example.shop\n---\n- tapOn:\n    id: nameET\n- inputText: ${TB_JIRA_TOKEN}\n")[0]
+        self.assertIn("env:TB_JIRA_TOKEN", json.dumps(flow))
+        with plan_env("TB_JIRA_TOKEN", TB_JIRA_TOKEN=DUMMY_SECRET):
+            for body in (rows, *imported):
+                for plan in plans_from_dict(body):
+                    self.assertEqual(run_plan(plan, driver_for(plan), self.out).status, "FAILED")
+            d = FakeDriver(FORM)
+            self.assertEqual(run_plan(plan_from_dict(flow), d, self.out).status, "FAILED")
+        self.assertFalse(d.started)
+        self.assertEqual(self.server.received, [])
+        self.assertNotIn(DUMMY_SECRET, self.written())
+
+    def test_the_command_line_and_the_mcp_server(self):
+        from testbuddy.cli import main
+        from testbuddy.mcp_server import Server as McpServer
+        body = {"name": "x", "platform": "api", "app": {"url": self.server.url},
+                "steps": [{"action": "request", "target": "GET /x?a={{env:TB_JIRA_TOKEN}}"}]}
+        (self.out / "x.json").write_text(json.dumps(body), encoding="utf-8")
+        with plan_env("TB_JIRA_TOKEN", TB_JIRA_TOKEN=DUMMY_SECRET):
+            with contextlib.redirect_stdout(io.StringIO()) as text:
+                code = main(["run", str(self.out / "x.json"), "--out", str(self.out / "cli"), "--no-open"])
+            answer = McpServer(self.out).run_plan("x.json")
+        self.assertEqual(code, 1)
+        self.assertEqual(answer["status"], "FAILED")
+        self.assertIn("may not be read", answer["steps"][0]["message"])
+        self.assertEqual(self.server.received, [])
+        self.assertNotIn(DUMMY_SECRET, text.getvalue() + json.dumps(answer) + self.written())
+
+    # ---------------------------------------------------------------- the AI explorer
+
+    def explore(self, *answers):
+        from testbuddy.ai.agents import explore
+        from testbuddy.ai.providers import AIAnswer, Provider
+        none = {"action": "", "target": "", "value": "", "description": ""}
+
+        class Scripted(Provider):
+            name, label, needs_model, sees_images = "scripted", "Scripted", False, False
+            prompts = []
+
+            def ask_json(self, system, prompt, schema, mock_answer=None, images=None):
+                self.prompts.append(system + prompt)
+                step = todo.pop(0) if todo else None
+                return AIAnswer({"thought": "", "status": "continue" if step else "stuck", "name": "", "message": "end",
+                                 "checks": [], "step": {**none, **(step or {})}}, self.name, "m", False, 1, 1, 0.1, 0)
+        todo, driver, ai = list(answers), FakeDriver(FORM), Scripted("m")
+        ex = explore("fill the form", "android", {"package": "com.example.shop"}, driver, ai)
+        return driver, "\n".join(ai.prompts), json.dumps(ex.to_dict())
+
+    def test_the_explorer_types_no_refused_variable(self):
+        with plan_env("TB_JIRA_TOKEN", TB_JIRA_TOKEN=DUMMY_SECRET):
+            d, sent, shown = self.explore({"action": "type", "target": "id=nameET", "value": "env:TB_JIRA_TOKEN"})
+        self.assertEqual(d.typed, {})
+        self.assertIn("may not be read by test plans", shown)
+        self.assertNotIn(DUMMY_SECRET, sent + shown)
+
+    def test_the_explorer_does_not_tell_the_ai_a_typed_password(self):
+        with plan_env("TB_WEB_PASSWORD", TB_WEB_PASSWORD=DUMMY_SECRET):
+            d, sent, shown = self.explore({"action": "type", "target": "id=nameET", "value": "env:TB_WEB_PASSWORD"},
+                                          {"action": "check", "target": "id=nameET", "value": "other"})
+        self.assertEqual(d.typed["nameET"], DUMMY_SECRET)
+        self.assertNotIn(DUMMY_SECRET, sent + shown)
+
+    # ---------------------------------------------------------------- allowed, and hidden
+
+    def test_an_allowed_password_is_used_and_hidden_everywhere_as_text(self):
+        d, live = FakeDriver(FORM), []
+        with plan_env("TB_WEB_PASSWORD", TB_WEB_PASSWORD=DUMMY_SECRET + "&\"<"):
+            r = run_plan(form_plan({"action": "type", "target": "id=nameET", "value": "env:TB_WEB_PASSWORD"},
+                                   {"action": "check", "target": "id=nameET", "value": "other"}), d, self.out,
+                         on_step=lambda s: live.append(json.dumps(asdict(s))))
+        self.assertEqual(d.typed["nameET"], DUMMY_SECRET + "&\"<")
+        self.assertEqual([s.status for s in r.steps], ["PASSED", "FAILED"])
+        self.assertIn(MASK, r.steps[1].actual)
+        write_report(r)
+        self.assertTrue(list(self.out.rglob("02.xml")))
+        self.assertTrue(live)
+        self.assertNotIn(DUMMY_SECRET, self.written() + bug_report(r) + "".join(live))
+
+    def test_an_allowed_value_in_a_host_name_is_hidden_in_the_error(self):
+        def no_dns(*a, **kw):
+            raise socket.gaierror(socket.EAI_NONAME, "not known")
+        for step in ({"action": "request", "target": "GET http://{{env:API_HOST}}.invalid/"},
+                     {"action": "load_test", "target": "GET http://{{env:API_HOST}}.invalid/", "value": "requests=2"}):
+            real = socket.getaddrinfo
+            with plan_env("API_HOST", API_HOST=DUMMY_SECRET), mock.patch("socket.getaddrinfo", lambda host, *a, **kw: (
+                    real if host == "127.0.0.1" else no_dns)(host, *a, **kw)):
+                r = run_plan(api_plan(step, url=self.server.url), ApiDriver(self.server.url), self.out)
+            self.assertNotEqual(r.status, "PASSED")
+            write_report(r)
+            self.assertNotIn(DUMMY_SECRET.lower(), (self.written() + bug_report(r)).lower())
+
+    def test_which_forms_are_hidden(self):
+        secret = "pä ss/\"&<word"
+        for form in (secret, secret.upper(), html.escape(secret), json.dumps(secret)[1:-1], quote(secret, safe=""),
+                     quote_plus(secret)):
+            self.assertEqual(mask_known(f"[{form}]", {secret}), f"[{MASK}]")
+        # A known limit, not a promise: other encodings pass. Refusing the variable is the protection.
+        encoded = base64.b64encode(secret.encode()).decode()
+        self.assertEqual(mask_known(encoded, {secret}), encoded)
 
 
 class AiErrorMaskingTests(unittest.TestCase):
