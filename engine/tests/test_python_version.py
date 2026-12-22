@@ -8,6 +8,7 @@ import importlib.util
 import io
 import re
 import sys
+import tempfile
 import tomllib
 import types
 import unittest
@@ -66,7 +67,8 @@ class OneMinimumTests(unittest.TestCase):
 class AuditTests(unittest.TestCase):
     """requirements/audit.py with pip-audit and the advisory database replaced: nothing can be left out or hidden."""
 
-    def run_audit(self, *args, vulnerable=(), locks=None):
+    def run_audit(self, *args, vulnerable=(), locks=None, vulns=None):
+        """vulns: {package: [pip-audit vulnerability records]}, for every version of that package."""
         audit, seen = load("audit"), []
 
         def fake_pip_audit(path, tmp):
@@ -74,8 +76,8 @@ class AuditTests(unittest.TestCase):
             for line in Path(path).read_text(encoding="utf-8").splitlines():
                 name, version = line.split("==")
                 seen.append((name, version))
-                vulns = [{"id": "TEST-1", "aliases": [], "fix_versions": ["99"]}] if name in vulnerable else []
-                deps.append({"name": name, "version": version, "vulns": vulns})
+                found = [{"id": "TEST-1", "aliases": [], "fix_versions": ["99"]}] if name in vulnerable else []
+                deps.append({"name": name, "version": version, "vulns": found + (vulns or {}).get(name, [])})
             return deps, len(deps)
 
         out = io.StringIO()
@@ -114,6 +116,71 @@ class AuditTests(unittest.TestCase):
 
     def test_the_old_legacy_report_is_gone(self):
         self.assertEqual(self.run_audit("--tier", "legacy")[0], 2)             # not a silent success
+
+
+class TemporaryExceptionTests(unittest.TestCase):
+    """The one reviewed, temporary exception (Pillow's ImageMath crash, GHSA-rr9w-vmjp-9cg9): accepted for that exact
+    advisory of that exact version while it has no fixed release, and visible; nothing else gets through."""
+
+    GHSA, CVE = "GHSA-rr9w-vmjp-9cg9", "CVE-2026-137940"
+    IMAGEMATH = {"id": CVE, "aliases": [GHSA], "fix_versions": []}
+    run_audit = AuditTests.run_audit
+
+    def test_this_exact_advisory_is_accepted_and_shown(self):
+        for record in (self.IMAGEMATH, {"id": self.GHSA, "aliases": [self.CVE], "fix_versions": []}):
+            result, printed, _ = self.run_audit("--all-locks", vulns={"pillow": [record]})
+            self.assertEqual(result, 0, printed)
+            self.assertIn("ACCEPTED (temporary exception, does not fail the audit): pillow==13.0.0", printed)
+            self.assertIn(self.GHSA, printed)
+            self.assertIn("why accepted: CVE-2026-137940", printed)
+            self.assertIn("No known vulnerabilities found, apart from 1 temporarily accepted", printed)
+
+    def test_another_pillow_advisory_still_fails(self):
+        other = {"id": "GHSA-aaaa-bbbb-cccc", "aliases": ["CVE-2026-1"], "fix_versions": []}
+        result, printed, _ = self.run_audit("--all-locks", vulns={"pillow": [self.IMAGEMATH, other]})
+        self.assertEqual(result, 1, printed)
+        self.assertIn("pillow==13.0.0  GHSA-aaaa-bbbb-cccc  severity: HIGH", printed)
+        self.assertIn("1 known vulnerabilities in 1 package versions: pillow==13.0.0 (1 temporarily accepted", printed)
+
+    def test_other_packages_still_fail_even_with_the_same_advisory_id(self):
+        for vulns in ({"urllib3": [self.IMAGEMATH]}, {"urllib3": [{"id": "PYSEC-1", "aliases": [], "fix_versions": []}]}):
+            result, printed, _ = self.run_audit("--all-locks", vulns=vulns)
+            self.assertEqual(result, 1, printed)
+            self.assertNotIn("ACCEPTED (", printed)
+
+    def test_another_pillow_version_still_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pins = Path(folder) / "installed.txt"
+            pins.write_text("pillow==12.2.0\n", encoding="utf-8")
+            result, printed, _ = self.run_audit("--requirements", str(pins), vulns={"pillow": [self.IMAGEMATH]})
+        self.assertEqual(result, 1, printed)
+        self.assertIn("pillow==12.2.0  CVE-2026-137940", printed)
+
+    def test_it_ends_when_a_fixed_release_exists(self):
+        fixed = {**self.IMAGEMATH, "fix_versions": ["13.0.1"]}
+        result, printed, _ = self.run_audit("--all-locks", vulns={"pillow": [fixed]})
+        self.assertEqual(result, 1, printed)
+        self.assertIn("a fixed release exists, so its temporary exception no longer applies", printed)
+
+    def test_it_cannot_become_a_general_bypass(self):
+        audit = load("audit")
+        self.assertEqual(set(audit.ACCEPTED), {("pillow", "13.0.0", self.GHSA)})   # a new entry needs review here
+        for package, version, advisory in audit.ACCEPTED:
+            self.assertRegex(version, r"^\d+(\.\d+)*$")                          # an exact version, no range
+            self.assertRegex(advisory, r"^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$")  # one advisory, no pattern
+            self.assertNotRegex(package, r"[*?\[\]]")
+        self.assertNotIn("ignore-vuln", (REQ / "audit.py").read_text(encoding="utf-8"))  # pip-audit's own bypass
+
+    def test_test_buddy_does_not_use_imagemath(self):
+        """The reason for the exception: if Test Buddy starts using ImageMath, the exception must go."""
+        users = []
+        for folder in ("engine", "web", "requirements", "test-agent", "qa-tools"):
+            for path in (ROOT / folder).rglob("*.py"):
+                if {"node_modules", "__pycache__"} & set(path.parts) or path.name in ("audit.py", Path(__file__).name):
+                    continue
+                if re.search(r"\bImageMath\b", path.read_text(encoding="utf-8", errors="replace")):
+                    users.append(str(path.relative_to(ROOT)))
+        self.assertEqual(users, [])
 
 
 class WorkflowTests(unittest.TestCase):
