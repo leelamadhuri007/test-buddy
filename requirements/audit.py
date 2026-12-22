@@ -8,7 +8,9 @@
 version pinned in the matching lockfiles, whatever Python or operating system an entry is for (pip-audit on the
 lockfile itself would skip entries for other Pythons and platforms). Every finding is printed with its advisory ID,
 aliases, severity (looked up in the OSV database), package, version, fixed versions and the lockfiles that pin it.
-Nothing is ignored or suppressed. Exit status: 0 = no known vulnerability, 1 = vulnerabilities found, 2 = the audit
+Nothing is ignored or suppressed, except the reviewed, temporary exceptions in ACCEPTED below: each is printed as
+ACCEPTED with its reason, and only for its exact package, version and advisory while no fixed release exists.
+Exit status: 0 = no known vulnerability (apart from ACCEPTED ones), 1 = vulnerabilities found, 2 = the audit
 is incomplete (pip-audit failed or skipped a package, a lockfile is missing, a severity lookup failed): also a
 failure, an incomplete audit never passes.
 
@@ -30,6 +32,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lock  # noqa: E402  (requirements/lock.py: the list of lockfiles and the lockfile reader)
 
 OSV_URL = "https://api.osv.dev/v1/vulns/"
+
+# Temporary, reviewed exceptions: (package, exact version, advisory ID) -> why it is accepted. An exception applies
+# only to that one advisory of that one version, and only while the advisory has no fixed release: once one exists,
+# the finding fails the audit again until the package is upgraded and the entry removed. See requirements/README.md
+# ("Temporary exception"); a test lists the allowed entries, so a new one cannot be added without review.
+ACCEPTED = {
+    ("pillow", "13.0.0", "GHSA-rr9w-vmjp-9cg9"): (
+        "CVE-2026-137940: Pillow's ImageMath integer division and modulo can crash Python (moderate; local, needs "
+        "user interaction, availability only). Test Buddy never uses ImageMath (a test checks). No fixed Pillow "
+        "release exists yet: remove this exception when one does."),
+}
+
+
+def accepted(finding):
+    """The reason this finding is a temporary, reviewed exception, else None: exact package, version and advisory
+    (its ID or an alias), and only while no fixed release exists."""
+    if finding["fix"]:
+        return None
+    for advisory in [finding["id"], *finding["aliases"]]:
+        reason = ACCEPTED.get((canonical(finding["package"]), finding["version"], advisory))
+        if reason:
+            return reason
+    return None
 
 
 def lock_pins(patterns):
@@ -186,17 +211,39 @@ def main():
     unique = {}
     for f in findings:
         unique.setdefault((f["package"], f["version"], f["id"]), f)
-    rows = sorted(unique.values(), key=lambda f: (f["package"].lower(), f["version"], f["id"]))
-    for f in rows:
+    found = sorted(unique.values(), key=lambda f: (f["package"].lower(), f["version"], f["id"]))
+    for f in found:
         f["severity"] = severity(f["id"], f["aliases"])
+        f["accepted"] = accepted(f)
+    rows = [f for f in found if not f["accepted"]]
+    allowed = [f for f in found if f["accepted"]]
+    for f in rows:
         print(f"{f['package']}=={f['version']}  {f['id']}  severity: {f['severity']}\n"
               f"    aliases: {', '.join(f['aliases']) or '-'}\n"
               f"    fixed in: {', '.join(f['fix']) or 'no fixed release'}\n"
               f"    pinned in: {f['where']}")
+        if accepted({**f, "fix": []}):
+            print("    a fixed release exists, so its temporary exception no longer applies: upgrade the package "
+                  "and remove the exception from ACCEPTED in requirements/audit.py")
+    for f in allowed:
+        print(f"ACCEPTED (temporary exception, does not fail the audit): {f['package']}=={f['version']}  {f['id']}  "
+              f"severity: {f['severity']}\n"
+              f"    aliases: {', '.join(f['aliases']) or '-'}\n"
+              f"    fixed in: no fixed release\n"
+              f"    pinned in: {f['where']}\n"
+              f"    why accepted: {f['accepted']}")
+    used = {(canonical(f["package"]), f["version"], a) for f in allowed for a in [f["id"], *f["aliases"]]}
+    for key in ACCEPTED:
+        if key not in used:
+            print(f"note: the exception for {key[0]}=={key[1]} {key[2]} matched nothing in this audit; once that "
+                  "version is no longer pinned anywhere, remove it from ACCEPTED in requirements/audit.py")
     packages = sorted({(f["package"], f["version"]) for f in rows})
+    also = f" ({len(allowed)} temporarily accepted, listed above)" if allowed else ""
     if rows:
         print("=" * 100 + f"\n{len(rows)} known vulnerabilities in {len(packages)} package versions: "
-              + ", ".join(f"{p}=={v}" for p, v in packages))
+              + ", ".join(f"{p}=={v}" for p, v in packages) + also)
+    elif allowed:
+        print(f"No known vulnerabilities found, apart from {len(allowed)} temporarily accepted (listed above).")
     else:
         print("No known vulnerabilities found.")
 
@@ -210,7 +257,15 @@ def main():
                               f"{f['severity']} | {', '.join(f['fix']) or 'no fixed release'} | {f['where']} |\n")
                 out.write(f"\n**{len(rows)} known vulnerabilities in {len(packages)} package versions.**\n\n")
             else:
-                out.write("No known vulnerabilities found.\n\n")
+                out.write("No known vulnerabilities found" + (", apart from the temporarily accepted ones below.\n\n"
+                                                             if allowed else ".\n\n"))
+            if allowed:
+                out.write("**Temporarily accepted (reviewed exceptions in requirements/audit.py):**\n\n"
+                          "| Package | Version | Advisory | Aliases | Severity | Why accepted |\n|---|---|---|---|---|---|\n")
+                for f in allowed:
+                    out.write(f"| {f['package']} | {f['version']} | {f['id']} | {', '.join(f['aliases'])} | "
+                              f"{f['severity']} | {f['accepted']} |\n")
+                out.write("\n")
     if _osv_failures:
         print("=" * 100 + f"\nINCOMPLETE: the severity of {len(_osv_failures)} advisories could not be looked up in OSV "
               "(listed above as LOOKUP FAILED):\n  " + "\n  ".join(_osv_failures), file=sys.stderr)
