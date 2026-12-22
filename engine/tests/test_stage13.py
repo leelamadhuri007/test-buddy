@@ -552,8 +552,11 @@ class McpDataFileTests(unittest.TestCase):
 
     def test_dot_dot_traversal_is_refused_unopened(self):
         out = str(self.outside)
-        for data in ("../../outside/rows.json", "..\\..\\outside\\rows.json", "data/../../../outside/rows.csv",
-                     "..\\../outside/ROWS.JSON", "../../../outside/rows.json"):
+        cases = ["../../outside/rows.json", "data/../../../outside/rows.csv", "../../../outside/rows.json",
+                 "../../outside/ROWS.JSON"]                  # (case variation, without backslashes)
+        if os.name == "nt":          # \ separates folders only on Windows; elsewhere it is part of a file name
+            cases += ["..\\..\\outside\\rows.json", "..\\../outside/ROWS.JSON"]
+        for data in cases:
             with self.subTest(data=data):
                 self.assert_refused(data, out)
 
