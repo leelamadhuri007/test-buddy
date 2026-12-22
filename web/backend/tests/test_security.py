@@ -6,6 +6,7 @@ Everything runs in-process against local test servers; nothing is sent to a real
 """
 import http.server
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from testbuddy.drivers.api import ApiDriver
 from testbuddy.drivers.fake import FakeDriver
-from testbuddy_web import auth
+from testbuddy_web import app as app_module, auth
 from testbuddy_web.app import create_app
 
 from test_api import ADMIN, GOOD, SHOP, fake_doctor, logged_in
@@ -454,6 +455,73 @@ class PlanVariableTests(LiveToolOwnershipTests):
             r = self.theo.get(f"/api/runs/{run}")
         self.assertIn("may not be read by test plans", r.text)
         self.assertEqual(self.received, [])
+
+
+class ExampleVariableTests(Base):
+    """/api/examples tells testers and admins which variables a bundled example cannot read yet: names and a status,
+    never a value, and never whether a variable plans may not read exists."""
+    MARKER = "marker-pw-7f3Qz"
+
+    def setUp(self):
+        super().setUp()
+        self.vera, self.theo = self.add("vera", "viewer"), self.add("theo", "tester")
+        self.logged = []
+        handler = logging.Handler(logging.DEBUG)
+        handler.emit = lambda record: self.logged.append(record.getMessage())
+        logging.getLogger().addHandler(handler)
+        self.addCleanup(logging.getLogger().removeHandler, handler)
+
+    def needs(self, client, **env):
+        with mock.patch.dict(os.environ, env):
+            r = client.get("/api/examples")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn(self.MARKER, r.text)
+        return {ex["file"]: ex.get("needs") for ex in r.json()}
+
+    def test_the_status_of_the_demo_password_and_never_its_value(self):
+        os.environ.pop("TB_WEB_PASSWORD", None)
+        cases = [({"TB_PLAN_VARIABLES": ""}, "not allowed"),
+                 ({"TB_PLAN_VARIABLES": "", "TB_WEB_PASSWORD": self.MARKER}, "not allowed"),
+                 ({"TB_PLAN_VARIABLES": "TB_WEB_PASSWORD"}, "not set"),
+                 ({"TB_PLAN_VARIABLES": "TB_WEB_PASSWORD", "TB_WEB_PASSWORD": self.MARKER}, "ok")]
+        for env, status in cases:
+            for client in (self.theo, self.admin):
+                self.assertEqual(self.needs(client, **env)["web-demo-cart.json"],
+                                 [{"name": "TB_WEB_PASSWORD", "status": status}], env)
+        self.assertFalse([m for m in self.logged if self.MARKER in m])
+
+    def test_viewers_get_no_needs_and_the_same_examples_otherwise(self):
+        with mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": ""}):
+            seen, tested = self.vera.get("/api/examples").json(), self.theo.get("/api/examples").json()
+        self.assertTrue(seen)
+        self.assertFalse([ex for ex in seen if "needs" in ex])
+        self.assertEqual(seen, [{k: v for k, v in ex.items() if k != "needs"} for ex in tested])
+        self.assertEqual({k for ex in seen for k in ex}, {"file", "name", "steps", "plan"})
+
+    def test_only_the_variables_the_bundled_examples_read(self):
+        needs = self.needs(self.theo, TB_PLAN_VARIABLES="")
+        self.assertEqual({n["name"] for ns in needs.values() for n in ns}, {"TB_WEB_PASSWORD", "TB_DEMO_PASSWORD"})
+        self.assertEqual(needs["web-demo-broken-mug.json"], [])
+        self.assertEqual(needs["demo-cart.json"], [{"name": "TB_DEMO_PASSWORD", "status": "not allowed"}])
+
+    def test_it_does_not_tell_whether_a_refused_variable_exists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "x.json").write_text(json.dumps({"name": "x", "platform": "web", "app": {"url": "https://x.test"},
+                "steps": [{"action": "type", "target": "id=a", "value": "env:TB_JIRA_TOKEN"},
+                          {"action": "type", "target": "id=b", "value": "env:MY_OWN_THING"}]}), encoding="utf-8")
+            with mock.patch.object(app_module, "EXAMPLES", Path(folder)):
+                os.environ.pop("TB_JIRA_TOKEN", None)
+                os.environ.pop("MY_OWN_THING", None)
+                answers = {json.dumps(self.needs(self.theo, **env)) for env in (
+                    {"TB_PLAN_VARIABLES": "TB_JIRA_TOKEN"},
+                    {"TB_PLAN_VARIABLES": "TB_JIRA_TOKEN", "TB_JIRA_TOKEN": self.MARKER, "MY_OWN_THING": self.MARKER})}
+        self.assertEqual(answers, {json.dumps({"x.json": [{"name": "MY_OWN_THING", "status": "not allowed"},
+                                                          {"name": "TB_JIRA_TOKEN", "status": "not allowed"}]})})
+
+    def test_an_example_can_still_be_added(self):
+        with mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": ""}):
+            ex = next(e for e in self.theo.get("/api/examples").json() if e["file"] == "web-demo-cart.json")
+            self.assertEqual(self.theo.post("/api/plans", json={"plan": ex["plan"]}).status_code, 201)
 
 
 class AiUsageTests(Base):

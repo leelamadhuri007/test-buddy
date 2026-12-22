@@ -39,6 +39,16 @@ def check_plan_variable(name: str) -> None:
                                 "settings and secrets are always refused)")
 
 
+def variable_status(name: str) -> str:
+    """For a warning before a run, never a value: "ok", "not set" (listed in TB_PLAN_VARIABLES but empty), or
+    "not allowed". A name plans may not read is "not allowed" whether or not it exists, as in check_plan_variable."""
+    try:
+        check_plan_variable(name)
+    except PlanVariableError:
+        return "not allowed"
+    return "ok" if os.environ.get(name) else "not set"
+
+
 def plan_variable(name: str) -> str:
     """The value of env:NAME in a test plan ("" when it is not set). The only place where a plan's env:NAME is read."""
     check_plan_variable(name)

@@ -150,6 +150,34 @@ class DiagnoseTests(unittest.TestCase):
         self.assertIn("is not set", r.message)
         self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
 
+    def test_refused_variable_says_how_to_fix_it_on_your_own_and_a_shared_install(self):
+        with mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": "", "TB_WEB_PASSWORD": "marker-pw-7f3"}):
+            r = self.run_steps({"action": "type", "target": "id=passwordET", "value": "env:TB_WEB_PASSWORD"})
+        d = r.diagnosis
+        self.assertEqual((d["category"], d["sure"]), ("ENVIRONMENT", "certain"))
+        todo = " ".join(f["text"] for f in d["suggestions"])
+        for words in ("you started Test Buddy yourself", "Ctrl+C", "stop its container", "add TB_WEB_PASSWORD to",
+                      "keep any names already listed", "start it again", "does not see variables set later",
+                      "someone else runs"):
+            self.assertIn(words, todo)
+        self.assertNotIn("marker-pw-7f3", json.dumps(d) + r.message)
+        self.assertNotIn("can never read it", todo)
+
+    def test_a_protected_setting_is_not_told_to_be_listed(self):
+        for name in ("TB_JIRA_TOKEN", "ANTHROPIC_API_KEY", "TB_DATABASE_URL"):
+            for listed in ("", name):        # listing a protected setting changes nothing, so neither does the advice
+                with mock.patch.dict(os.environ, {"TB_PLAN_VARIABLES": listed, name: "marker-pw-7f3"}):
+                    r = self.run_steps({"action": "type", "target": "id=passwordET", "value": f"env:{name}"})
+                d = r.diagnosis
+                self.assertEqual((d["category"], d["sure"]), ("ENVIRONMENT", "certain"), name)
+                todo = " ".join(f["text"] for f in d["suggestions"])
+                for words in (f"{name} is one of Test Buddy's own settings or secrets", "can never read it",
+                              "even when it is listed", "separate variable with an ordinary name",
+                              "add that name to TB_PLAN_VARIABLES", "restart Test Buddy", "change the step"):
+                    self.assertIn(words, todo, name)
+                self.assertNotIn(f"add {name} to", todo)
+                self.assertNotIn("marker-pw-7f3", json.dumps(d) + r.message)
+
     def test_device_error_is_environment(self):
         r = self.run_steps({"action": "tap", "target": "id=loginBtn"}, fail_start=True)
         self.assertEqual(r.status, ERROR)

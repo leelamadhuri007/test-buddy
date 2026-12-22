@@ -4,6 +4,10 @@ import { api } from '../api.js'
 import { can, useSession } from '../session.jsx'
 import { Badge, ErrorBox, PageTitle, usePoll, when } from '../ui.jsx'
 
+// Public demo passwords of the bundled examples (Buddy Shop, My Demo App), shown in the setup hint. Not secrets.
+const DEMO_VALUES = { TB_WEB_PASSWORD: 'buddy123', TB_DEMO_PASSWORD: '10203040' }
+const KINDS = { web: 'website', api: 'API', android: 'Android app', ios: 'iPhone app' }
+
 function ImportBox({ onDone }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -70,6 +74,13 @@ export default function Plans() {
     try { setStarted(await api.post('/api/plans/run-many', { plan_ids: ids })); setPicked([]) } catch (e) { setError(e) }
   }
 
+  // Examples that read a variable plans cannot read yet (testers only get "needs"; it never holds a value)
+  const missing = [...new Map((examples || []).flatMap((ex) => ex.needs || []).filter((n) => n.status !== 'ok')
+    .map((n) => [n.name, n])).values()]
+  const listed = [...new Set((examples || []).flatMap((ex) => (ex.needs || []).map((n) => n.name)))].join(',')
+  const usedBy = (name) => [...new Set((examples || []).filter((ex) => (ex.needs || []).some((n) => n.name === name))
+    .map((ex) => KINDS[ex.plan?.platform || 'android'] || 'app'))].join(', ')    // no platform = Android
+
   const addExample = async (ex) => {
     try { await api.post('/api/plans', { plan: ex.plan }); reload() } catch (e) { setError(e) }
   }
@@ -120,10 +131,34 @@ export default function Plans() {
         <div className="card mt-5">
           <h2 className="mb-1 font-semibold">Examples</h2>
           <p className="mb-3 text-sm muted">Ready-made plans. Android ones use the free Sauce Labs demo app (set the app file in Devices &amp; settings first). Website ones use Buddy Shop, a demo website that comes with Test Buddy (no phone needed). API ones use the Buddy Shop demo API. The login examples read the demo password from <span className="mono">TB_WEB_PASSWORD</span>: before starting Test Buddy, run <span className="mono">$env:TB_WEB_PASSWORD = "buddy123"; $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"</span> (a public demo password, and the names plans may read).</p>
+          {missing.length > 0 && (
+            <div role="status" className="mb-3 rounded-md border border-amber-500 p-3 text-sm">
+              <p className="font-semibold">Some examples cannot log in yet</p>
+              <ul className="mt-1 list-disc pl-5">
+                {missing.map((n) => (
+                  <li key={n.name}><code>{n.name}</code> ({usedBy(n.name)} examples) {n.status === 'not set'
+                    ? 'is listed in TB_PLAN_VARIABLES but has no value.'
+                    : 'is not available to test plans: it must be set and listed in TB_PLAN_VARIABLES.'}
+                  {DEMO_VALUES[n.name] && <> Its public demo value is <code>{DEMO_VALUES[n.name]}</code>.</>}</li>
+                ))}
+              </ul>
+              <ol className="mt-2 list-decimal pl-5">
+                <li>Stop Test Buddy: Ctrl+C in the window where it runs, or stop its container.</li>
+                <li>Set {missing.map((n) => n.name).join(' and ')}, and set TB_PLAN_VARIABLES to <code>{listed}</code> (keep any
+                  names it already lists, separated by commas). Windows PowerShell: <code>$env:NAME = "value"</code>.
+                  macOS and Linux: <code>export NAME=value</code>. Docker: under <code>environment:</code> in your own
+                  Compose file (docs/docker.md).</li>
+                <li>Start Test Buddy again from that same window. A running Test Buddy does not see variables set later;
+                  this message goes away when they are right.</li>
+              </ol>
+              <p className="mt-2 muted">You can still add these examples now.</p>
+            </div>
+          )}
           <ul className="space-y-2">
             {examples.map((ex) => (
               <li key={ex.file} className="flex items-center justify-between gap-3 text-sm">
-                <span>{ex.plan?.platform === 'web' ? '🌐 ' : ex.plan?.platform === 'api' ? '⇄ ' : ex.plan?.platform === 'ios' ? '📱 ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span></span>
+                <span>{ex.plan?.platform === 'web' ? '🌐 ' : ex.plan?.platform === 'api' ? '⇄ ' : ex.plan?.platform === 'ios' ? '📱 ' : ''}{ex.name} <span className="muted">({ex.steps} steps)</span>{(ex.needs || []).filter((n) => n.status !== 'ok').map((n) => (
+                  <span key={n.name} className="ml-2 rounded-md border border-amber-500 px-1.5 text-xs">needs {n.name}</span>))}</span>
                 {tester && <button className="btn-ghost" onClick={() => addExample(ex)}>Add to my plans</button>}
               </li>
             ))}

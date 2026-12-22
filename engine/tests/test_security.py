@@ -29,7 +29,7 @@ from testbuddy.bugreport import bug_report
 from testbuddy.drivers import DriverError, StepFailed, driver_for
 from testbuddy.drivers.api import ApiDriver
 from testbuddy.drivers.fake import FakeDriver
-from testbuddy.envfile import PlanVariableError, load_env, plan_variable, server_owned
+from testbuddy.envfile import PlanVariableError, load_env, plan_variable, server_owned, variable_status
 from testbuddy.maestro import flow_to_plan
 from testbuddy.netpolicy import NetworkPolicyError, Policy, check_url
 from testbuddy.plan import Step, plan_from_dict, plans_from_dict, PlanError
@@ -609,6 +609,24 @@ class PlanVariablePolicyTests(unittest.TestCase):
                     there = self.refusal(name)
                     del os.environ[name]
                     self.assertEqual(self.refusal(name), there)
+
+    def test_the_status_for_a_warning_never_holds_a_value(self):
+        os.environ.pop("TB_NOT_THERE", None)
+        with plan_env("TB_WEB_PASSWORD,TB_NOT_THERE", TB_WEB_PASSWORD="marker-pw-7f3"):
+            self.assertEqual(variable_status("TB_WEB_PASSWORD"), "ok")
+            self.assertEqual(variable_status("TB_NOT_THERE"), "not set")      # listed by the operator, empty
+        with plan_env("", TB_WEB_PASSWORD="marker-pw-7f3"):
+            self.assertEqual(variable_status("TB_WEB_PASSWORD"), "not allowed")
+        with plan_env("TB_WEB_PASSWORD", TB_WEB_PASSWORD=""):
+            self.assertEqual(variable_status("TB_WEB_PASSWORD"), "not set")    # empty counts as not set, as in a run
+
+    def test_the_status_does_not_tell_whether_a_refused_variable_exists(self):
+        refused = [(name, listed) for name in SERVER_SECRETS for listed in ("", name)] + [("MY_OWN_THING", "")]
+        for name, listed in refused:        # own settings even when listed, other names when not listed
+            with plan_env(listed, **({} if name == "TB_PLAN_VARIABLES" else {name: "dummy"})):
+                there = variable_status(name)
+                os.environ.pop(name, None)
+                self.assertEqual((name, there, variable_status(name)), (name, "not allowed", "not allowed"))
 
     def test_the_same_rules_for_values_from_an_env_file(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ):
