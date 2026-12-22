@@ -102,7 +102,7 @@ Rules:
   2. `audit.py --requirements <pip freeze --all> --all-locks`: fails the check on any
      known vulnerability in what the job installed (pip and setuptools included) or in any lock. Every finding is
      printed (ID, aliases, severity, package, version, fixed versions, lockfiles) and added to the job summary.
-     Nothing is ignored or suppressed; there is no ignore list;
+     Nothing is ignored or suppressed, except one reviewed, temporary exception (below);
   3. `java_audit.py`: the same for Java (see below).
 
 `audit.py` audits every version pinned in the chosen locks, whatever Python or operating system an entry is for
@@ -117,6 +117,30 @@ that is not in `LOCKS`, so no lock can escape the audit. Run it locally with the
 ```
 
 (`.venv` needs pip-audit for this: install `tools-py311.lock` into it, as above.)
+
+### Temporary exception: Pillow ImageMath (GHSA-rr9w-vmjp-9cg9)
+
+`audit.py` has one reviewed exception, in `ACCEPTED`: advisory
+[GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) (CVE-2026-137940) in `pillow==13.0.0`, pinned
+in `ci-py311.lock`, `web-py311.lock` and `demo-py311.lock`.
+
+- **Why:** the advisory was published on 2026-12-22, covers every Pillow version up to 13.0.0 and has no fixed release
+  yet, so no lock can avoid it. Without the exception, `dependency-audit` (a required check) fails on every pull
+  request, and blocks fixes that matter more.
+- **Impact:** integer division or modulo in Pillow's `ImageMath` module can raise a hardware exception that stops the
+  Python process. Rated moderate (CVSS 4.0 score 5.7): local, needs user interaction, and only availability is affected:
+  no data is read or changed.
+- **Why Test Buddy is not affected:** Test Buddy uses Pillow only for visual checks (`engine/testbuddy/visual.py`:
+  `Image`, `ImageChops`, `ImageDraw`) and never `ImageMath`. A test (`test_test_buddy_does_not_use_imagemath` in
+  `engine/tests/test_python_version.py`) fails if any of its Python files starts using it.
+- **Limits:** the exception covers only that advisory (by its ID or alias), only `pillow` 13.0.0, and only while the
+  advisory has no fixed release. Any other advisory, package or version still fails. It is printed as `ACCEPTED`, with
+  its reason, in the log and in the job summary. Tests (`TemporaryExceptionTests`) list the allowed entries, so a new
+  exception cannot be added without changing them.
+- **Removal (temporary):** when a fixed Pillow release exists, the audit fails again by itself. Then, in one pull
+  request: run `lock.py --upgrade-package pillow`, check that only Pillow changed in the three locks, delete the entry
+  from `ACCEPTED` and the test that lists it, delete this section, and run `audit.py --all-locks` (0 findings, no
+  `ACCEPTED` line) and the engine's visual tests.
 
 The required checks are `tests`, `dependency-audit` and `demo-plans`. `tests-python-311` and `demo-plans-python-311` run
 the same steps on Python 3.11; they are separate checks, so the required names stay the same.
