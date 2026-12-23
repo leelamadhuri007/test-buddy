@@ -154,6 +154,10 @@ as in a normal install.
 | Android or iPhone app tests | ⚠️ | Only with Appium running outside the container: on Docker Desktop, set Devices & settings to `http://host.docker.internal:4723`. Or use a device cloud |
 | Devices list, recorder and explorer with phones on your computer | ❌ | The container cannot see phones and emulators connected to your computer (adb) |
 
+**Devices & settings** therefore shows *Websites* and *APIs* as **Ready**, and *Android apps* and *iPhone apps* as
+**Needs setup**: that is normal in a container. With Appium outside the container or a device cloud, they show
+**Can't check from here**.
+
 Inside the container, `127.0.0.1` and `localhost` mean **the container**, not your computer. A test server on your
 computer is `host.docker.internal` on Docker Desktop.
 

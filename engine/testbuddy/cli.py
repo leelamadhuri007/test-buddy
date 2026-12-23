@@ -42,7 +42,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .doctor import checks, ready
+from .doctor import areas, checks, ready
 from .drivers import driver_for
 from .plan import PlanError, Step, app_file_exists, load_plan, load_plans
 from .report import write_report
@@ -686,8 +686,18 @@ def cmd_doctor(a) -> int:
     for c in results:
         mark = {True: "ok", False: "!!", None: "--"}[c["ok"]]
         print(f"  [{mark}] {c['name']}: {c['detail']}")
+    print("What you can test")
+    status = {"ready": "Ready", "setup": "Needs setup", "unknown": "Can't check from here"}
+    summary = areas(results, appium_url=a.appium)
+    for area in summary:
+        print(f"  {area['name']}: {status[area['status']]} ({area['detail']})")
     good = ready(results)
-    print("Ready to run tests." if good else "Fix the items marked !! first.")
+    if good:
+        print("Ready to run tests in the areas marked Ready.")
+    elif any(area["status"] == "ready" for area in summary):
+        print("The areas marked Ready work now. Fix the items marked !! for the others.")
+    else:
+        print("Fix the items marked !! first.")
     return 0 if good else 1
 
 
