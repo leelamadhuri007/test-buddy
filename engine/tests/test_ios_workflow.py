@@ -432,6 +432,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r'"context": "([^"]*)"', guide), ["tests", "dependency-audit", "demo-plans"])
         self.assertIn("    paths:\n", self.text)                     # why it cannot be required
 
+    def test_only_a_run_started_by_hand_can_use_another_mac(self):
+        """macos-26 (Apple chip) is an experiment: pull requests and pushes keep the Intel Mac and the check's name."""
+        triggers = self.text.partition("\non:\n")[2].partition("\npermissions:\n")[0]
+        self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):$", triggers), ["pull_request", "push", "workflow_dispatch"])
+        automatic, _, by_hand = triggers.partition("  workflow_dispatch:\n")
+        self.assertNotIn("inputs:", automatic)
+        self.assertIn("        type: choice\n        default: macos-26-intel\n", by_hand)
+        self.assertEqual(re.findall(r"(?m)^          - (.*)$", by_hand), ["macos-26-intel", "macos-26"])
+        # without inputs, both fall back to what stands after ||
+        self.assertEqual(re.findall(r"(?m)^    runs-on: (.*)$", self.text), ["${{ inputs.runner || 'macos-26-intel' }}"])
+        self.assertEqual(re.findall(r"(?m)^    name: (.*)$", self.text), [
+            "${{ inputs.runner && format('iphone-simulator ({0})', inputs.runner) || 'iphone-simulator' }}"])
+
     def test_the_actions_are_pinned(self):
         used = re.findall(r"uses: (.*)", self.text)
         self.assertEqual(len(used), 4)

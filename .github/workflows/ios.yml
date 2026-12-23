@@ -2,6 +2,8 @@
 # macOS machines (free for public repositories). It runs the iPhone example plans against the free Sauce Labs
 # My Demo App (simulator build), through Appium's XCUITest driver: the same way a customer's CI would.
 name: iPhone simulator
+# only a run started by hand has a chosen runner; the others keep GitHub's usual run name
+run-name: ${{ inputs.runner && format('iPhone simulator on {0}', inputs.runner) || '' }}
 
 on:
   pull_request:
@@ -20,6 +22,14 @@ on:
       - "requirements/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Which Mac (macos-26 is the Apple-chip experiment)"
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-26
 
 permissions:
   contents: read
@@ -35,8 +45,10 @@ env:
 # code, a commit cannot. To update one, take the commit of the new release from the action's own repository on GitHub.
 jobs:
   iphone-simulator:
-    # Intel Mac: GitHub's Apple-chip Macs often had no free machine (the job was cancelled unstarted)
-    runs-on: macos-26-intel
+    name: ${{ inputs.runner && format('iphone-simulator ({0})', inputs.runner) || 'iphone-simulator' }}
+    # Intel Mac: GitHub's Apple-chip Macs often had no free machine (the job was cancelled unstarted).
+    # Pull requests and pushes have no inputs, so they always get it
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     # Every step has its own limit, above the slowest run seen, so that a stuck Mac stops at a step with a name. Together
     # they are longer than the job may take: on a Mac that is slow everywhere, this limit ends the job.
     timeout-minutes: 60

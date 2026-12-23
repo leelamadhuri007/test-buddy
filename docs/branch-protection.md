@@ -41,6 +41,18 @@ When `iphone-simulator` fails, look at which step failed before re-running anyth
 | "Run the iPhone plans" | Most likely a real problem: the iPhone and the demo app worked just before. Each plan runs once and is never repeated. If the error says "Timed out attempting to launch app", the Mac was too slow to open the app within the 30 seconds Apple allows: look at `appium.log` in the run's `iphone-simulator-results` |
 | "Check the setup" | Only a report; it does not fail the check |
 
+Trying the Apple-chip Mac (`macos-26`, an experiment): pull requests and pushes to `main` always use the Intel Mac
+(`macos-26-intel`). Only a run started by hand can choose the other one, and it is then named
+`iphone-simulator (macos-26)`:
+
+```
+gh workflow run ios.yml --ref <branch> -f runner=macos-26
+```
+
+A run counts as passed when a Mac was assigned, the simulator, WebDriverAgent and Appium started, and both iPhone plans
+passed. Consider making it the default only after 10 runs over at least 5 days, half of them between 10:00 and 18:00 UTC,
+when the Intel Macs ran out: at least 9 must get a Mac and at least 9 must pass, without counting re-runs.
+
 Why the Windows checks are not required:
 - They are new, and they also only run when certain files change (see above).
 - They download from PyPI, npm, Playwright and (`windows-engine`) Maven Central, so one of those being away can fail them.
