@@ -120,9 +120,10 @@ jobs:
           # --keep-alive-timeout: Appium hangs up a request after 600 s by default, sooner than Test Buddy does
           # isHeadless: without it, Appium restarts a simulator that has no window (2 to 4 minutes)
           # usePrebuiltWDA: use the WebDriverAgent built above
+          # showXcodeLog: write every line of xcodebuild (which starts WebDriverAgent) to appium.log; only logging
           nohup appium --address 127.0.0.1 --port 4723 --log "$RUNNER_TEMP/appium.log" --log-level info \
             --keep-alive-timeout 1800 \
-            --default-capabilities '{"appium:isHeadless": true, "appium:usePrebuiltWDA": true}' \
+            --default-capabilities '{"appium:isHeadless": true, "appium:usePrebuiltWDA": true, "appium:showXcodeLog": true}' \
             > "$RUNNER_TEMP/appium-start.log" 2>&1 &
           # it has needed almost 4 minutes on a slow Mac
           until curl -sf --max-time 10 http://127.0.0.1:4723/status; do
@@ -162,6 +163,31 @@ jobs:
             --junit ios-results.xml --summary ios-summary.md
           cat ios-summary.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Collect diagnostics after a failure
+        # Only after a step failed, so the job has failed already: this step only gathers evidence and cannot change
+        # that. No bash -e here: each command runs on its own, and one that fails (exit code noted) does not stop the rest
+        if: failure()
+        timeout-minutes: 5
+        shell: bash {0}
+        run: |
+          OUT="$RUNNER_TEMP/ios-diagnostics"
+          mkdir -p "$OUT"
+          collect() {   # collect FILE COMMAND...: what it prints, and its exit code if it failed
+            "${@:2}" > "$OUT/$1" 2>&1
+            code=$?
+            if (( code )); then echo "(exit code $code)" >> "$OUT/$1"; fi
+          }
+          collect wda-simulator-log.txt xcrun simctl spawn "$TB_UDID" log show --last 20m --style compact \
+            --predicate 'process CONTAINS "WebDriverAgent" OR subsystem CONTAINS "WebDriverAgent"'
+          collect processes.txt ps -axo pid,ppid,etime,command
+          collect port-8100.txt lsof -nP -iTCP:8100
+          collect simulators.txt xcrun simctl list devices
+          collect crash-reports.txt find "$HOME/Library/Logs/DiagnosticReports" -iname "*WebDriverAgent*" -mmin -120 \
+            -print -exec cp {} "$OUT/" ";"
+          collect xcode-test-logs.txt find "$HOME/Library/Developer/Xcode/DerivedData" -path "*/WebDriverAgent-*/Logs/Test" \
+            -type d -print -exec tar -czf "$OUT/xcode-test-logs.tar.gz" {} ";"
+          ls -la "$OUT"
+
       - name: Keep the results
         if: always()
         timeout-minutes: 5
@@ -174,4 +200,5 @@ jobs:
             engine/ios-summary.md
             ${{ runner.temp }}/appium.log
             ${{ runner.temp }}/appium-start.log
+            ${{ runner.temp }}/ios-diagnostics/
           retention-days: 14
