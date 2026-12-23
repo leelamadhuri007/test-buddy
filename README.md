@@ -102,8 +102,9 @@ Android tests run in the same Test Buddy app, with more setup than websites:
    `$env:TB_DEMO_PASSWORD = "10203040"` and list both names:
    `$env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD,TB_DEMO_PASSWORD"`.
 
-**Devices & settings > Is this computer ready?** shows what is still missing. It marks **Android device** and
-**Appium server** as *Needs fixing* until Android is set up. Website and API tests work without them.
+**Devices & settings > Is this computer ready?** shows what you can test: *Ready*, *Needs setup* or *Can't check from
+here*, for websites, APIs, Android apps and iPhone apps. Until Android is set up, **Android apps** says *Needs setup*
+and names what is missing. Website and API tests work without it.
 
 ## All folders
 

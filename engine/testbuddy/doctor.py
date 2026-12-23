@@ -146,3 +146,57 @@ _BROWSER_PATHS = {
 
 def ready(results: list[dict]) -> bool:
     return all(c["ok"] is not False for c in results)
+
+
+def areas(results: list[dict], web_engine: str = "playwright", browser: str = "chrome", grid: str = "",
+          appium_url: str = "") -> list[dict]:
+    """What can be tested, worked out from the rows of checks(): [{name, status, detail}], where status is "ready",
+    "setup" (something is missing) or "unknown" (this computer cannot tell). A detail holds fixed sentences and names
+    of checks, never a row's own detail: addresses and settings stay out of it."""
+    rows = {c["name"]: c for c in results}
+    out = []
+
+    def ok(name: str):
+        return rows.get(name, {}).get("ok")
+
+    def add(name: str, needs: list[str], detail: str, status: str = "ready"):
+        needs = (["Python"] if ok("Python") is False else []) + needs
+        out.append({"name": name, "status": "setup" if needs else status,
+                    "detail": "needs " + ", ".join(needs) if needs else detail})
+
+    if web_engine == "selenium" and grid:
+        add("Websites", [], "browsers run on your Selenium Grid, which is not checked here", "unknown")
+    else:
+        row, wanted = (("Website testing (Selenium)", {"edge": "Edge", "firefox": "Firefox"}.get(browser, "Chrome"))
+                       if web_engine == "selenium" else ("Website testing (browser)", {
+                           "firefox": "Firefox", "webkit": "WebKit", "iphone": "WebKit"}.get(browser, "Chromium")))
+        needs = [row] if ok(row) is not True else [] if wanted in rows[row]["detail"] else [f"{wanted} for {row}"]
+        add("Websites", needs, "the browser for website tests is installed")
+    add("APIs", [], "nothing else is needed")
+
+    if ok("Device cloud") is not None:
+        for name in ("Android apps", "iPhone apps"):
+            add(name, [] if ok("Device cloud") else ["Device cloud"],
+                "apps run on your device cloud, which is not contacted by this check", "unknown")
+    else:
+        elsewhere = bool(appium_url) and "127.0.0.1" not in appium_url and "localhost" not in appium_url
+        appium = [] if ok("Appium server") else ["Appium server"]
+        found = sum(1 for name, c in rows.items() if name.startswith("Android device") and c["ok"])
+        # a run looks for a device here whenever adb is here, also when Appium is on another computer
+        needs = [] if found or (elsewhere and "adb" in rows) else ["adb" if "adb" in rows else "Android device"]
+        needs += appium + ([] if elsewhere or ok("Java") else ["Java"])
+        if elsewhere:
+            add("Android apps", needs, "Appium answers on another computer, whose Android tools are not checked here",
+                "unknown")
+        else:
+            add("Android apps", needs, "a device is connected and Appium answers. Appium's Android driver is not "
+                "checked" + (f". {found} devices are ready: a run needs one chosen" if found > 1 else ""))
+        mac = elsewhere or ok("iPhone apps") is True
+        add("iPhone apps", ([] if mac else ["a Mac with Xcode and Appium's iPhone driver"]) + appium,
+            "Appium answers on another computer, whose iPhone tools are not checked here" if elsewhere else
+            "Xcode, Appium and its iPhone driver are there; whether an iPhone or simulator works is not checked",
+            "unknown")
+    wrong = [name for name in ("Device cloud", "AI provider") if ok(name) is False]
+    if wrong:                                          # off is fine, so this shows only when one is set up wrongly
+        out.append({"name": "Optional extras", "status": "setup", "detail": "needs " + ", ".join(wrong)})
+    return out

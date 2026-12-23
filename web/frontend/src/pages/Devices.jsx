@@ -9,6 +9,12 @@ const MARK = {
   null: { icon: '–', cls: 'muted', label: 'Optional' },
 }
 
+const AREA = {
+  ready: { ...MARK.true, label: 'Ready' },
+  setup: { ...MARK.false, label: 'Needs setup' },
+  unknown: { icon: '?', cls: 'muted', label: "Can't check from here" },
+}
+
 export default function Devices() {
   const [doctor, doctorError, recheck] = usePoll(() => api.get('/api/doctor'), 0)
   const [settings, setSettings] = useState(null)
@@ -53,6 +59,20 @@ export default function Devices() {
         <ErrorBox error={doctorError} />
         {doctor && (
           <>
+            <h3 className="text-sm font-semibold">What you can test</h3>
+            <ul className="mb-5 divide-y divide-neutral-100 dark:divide-neutral-800">
+              {(doctor.areas || []).map((a) => {
+                const m = AREA[a.status]
+                return (
+                  <li key={a.name} className="flex flex-wrap gap-x-3 py-2.5 text-sm">
+                    <span className="w-28 shrink-0 font-medium">{a.name}</span>
+                    <span className={`w-44 shrink-0 font-semibold ${m.cls}`}><span aria-hidden>{m.icon}</span> {m.label}</span>
+                    <span className="min-w-0 break-words muted">{a.detail}</span>
+                  </li>
+                )
+              })}
+            </ul>
+            <h3 className="text-sm font-semibold">All checks</h3>
             <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
               {doctor.checks.map((c) => {
                 const m = MARK[String(c.ok)]
@@ -65,9 +85,6 @@ export default function Devices() {
                 )
               })}
             </ul>
-            <p className={`mt-3 text-sm font-semibold ${doctor.ready ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>
-              {doctor.ready ? '✓ Ready to run tests.' : '✕ Fix the items marked "Needs fixing" first.'}
-            </p>
           </>
         )}
       </div>
