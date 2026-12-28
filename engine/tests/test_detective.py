@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from testbuddy.bugreport import bug_report
-from testbuddy.diagnose import diagnose
+from testbuddy.diagnose import _environment, diagnose
 from testbuddy.drivers.fake import FakeDriver
 from testbuddy.heal import similarity, suggest
 from testbuddy.notify import load_run
@@ -182,6 +182,32 @@ class DiagnoseTests(unittest.TestCase):
         r = self.run_steps({"action": "tap", "target": "id=loginBtn"}, fail_start=True)
         self.assertEqual(r.status, ERROR)
         self.assertEqual(r.diagnosis["category"], "ENVIRONMENT")
+
+    def test_a_missing_android_tool_is_not_called_a_missing_device(self):
+        """The errors are Appium's own words (appium 4.0.2, appium-adb, appium-android-driver)."""
+        for error, title, fix in (
+                ("Could not find a driver for automationName 'UiAutomator2' and platformName 'Android'. Have you "
+                 "installed a driver that supports those capabilities?", "Appium's Android driver is not installed",
+                 "appium driver install uiautomator2"),
+                ("Neither ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported.",
+                 "Appium cannot find the Android SDK", "set ANDROID_HOME"),
+                ("The Android SDK root folder 'C:\\Sdk' does not exist on the local file system.",
+                 "Appium cannot find the Android SDK", "set ANDROID_HOME"),
+                ("The JAVA_HOME environment variable is not set for the current process", "Appium cannot find Java",
+                 "set JAVA_HOME"),
+                ("Could not find 'java.exe' neither in PATH nor under JAVA_HOME (C:\\jdk\\bin)", "Appium cannot find Java",
+                 "set JAVA_HOME"),
+                # as before
+                ("Could not find a connected Android device in 20000ms", "The device is not available", "emulator"),
+                ("Could not find a driver for automationName 'XCUITest' and platformName 'iOS'.",
+                 "The device is not available", "emulator")):
+            with self.subTest(error[:45]):
+                d = _environment("Could not open the app on the device: " + error)
+                self.assertEqual((d["category"], d["title"]), ("ENVIRONMENT", title))
+                [tip] = [s["text"] for s in d["suggestions"]]
+                self.assertIn(fix, tip)
+        tip = _environment("Cannot reach the Appium server at http://127.0.0.1:4723")["suggestions"][0]["text"]
+        self.assertIn("appium.cmd --address 127.0.0.1", tip)
 
     def test_unclear_needs_a_person(self):
         r = self.run_steps({"action": "tap", "target": "id=loginBtn"}, {"action": "tap", "target": "id=zzzQqq"})

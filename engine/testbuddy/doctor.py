@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+ANDROID_DRIVER = "Appium Android driver"
 
 
 def android_devices() -> list[str]:
@@ -22,7 +27,7 @@ def android_devices() -> list[str]:
 
 
 def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
-    """[{name, ok (True/False/None for optional), detail}]"""
+    """[{name, ok (True/False/None for optional), detail}]. The Android driver's row also has a status, see there."""
     supported = sys.version_info >= (3, 11)            # keep in step with requires-python in pyproject.toml
     out = [{"name": "Python", "ok": supported, "detail": sys.version.split()[0] + (
         "" if supported else ". Test Buddy needs Python 3.11 or newer (3.12 recommended)")}]
@@ -43,16 +48,63 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
         out.append({"name": "Appium server", "ok": True, "detail": f"running at {appium_url} (version {ver})"})
     except Exception:
         out.append({"name": "Appium server", "ok": False,
-                    "detail": f"not reachable at {appium_url}: open a terminal and run  appium"})
+                    "detail": f"not reachable at {appium_url}: " + (
+                        "start Appium on that computer" if _elsewhere(appium_url) else "open a terminal and run  appium "
+                        "--address 127.0.0.1  (Windows PowerShell: appium.cmd instead of appium)")})
+    from .cloud import status as cloud_status
+    cloud, after_appium = cloud_status(), len(out)
+    pool = ThreadPoolExecutor(1)                       # Appium takes seconds to answer: check the rest meanwhile
+    # on a device cloud, the driver of this computer's Appium is not used
+    driver = pool.submit(android_driver_check, appium_url, out[-1]["ok"]) if cloud["ok"] is None else None
+    pool.shutdown(wait=False)
     java = shutil.which("java")
     out.append({"name": "Java", "ok": bool(java), "detail": java or "not found (needed by Appium's Android driver)"})
     out.append(ios_check(appium_url))
-    from .cloud import status as cloud_status
-    out.append(cloud_status())
+    out.append(cloud)
     out.append(web_check())
     out.append(selenium_check())
     out.append(ai_check())
+    if driver:
+        out.insert(after_appium, driver.result())
     return out
+
+
+def _elsewhere(appium_url: str) -> bool:
+    return bool(appium_url) and "127.0.0.1" not in appium_url and "localhost" not in appium_url
+
+
+def android_driver_check(appium_url: str, running: bool) -> dict:
+    """Has this computer's Appium its Android driver (UiAutomator2)? status: "ready", "setup" (missing) or "unknown"
+    (cannot tell). ok is never False: a missing driver must not change the doctor's exit code, or stop anything.
+    Nothing of what Appium printed is shown, except a plain version number."""
+    def row(status: str, detail: str) -> dict:
+        return {"name": ANDROID_DRIVER, "ok": True if status == "ready" else None, "detail": detail, "status": status}
+
+    if _elsewhere(appium_url):
+        return row("unknown", "not checked: Appium runs on another computer, which needs the UiAutomator2 driver")
+    if not running:
+        return row("unknown", "checked once Appium is running")
+    appium = shutil.which("appium")                    # on Windows appium.cmd, which needs no script permission
+    if not appium:
+        return row("unknown", "could not be checked: the appium command was not found on this computer")
+    try:
+        # a file, not a pipe: on Windows a pipe stays open after the timeout, because only appium.cmd is stopped
+        with tempfile.TemporaryFile() as answer:
+            subprocess.run([appium, "driver", "list", "--installed", "--json"], stdin=subprocess.DEVNULL,
+                           stdout=answer, stderr=subprocess.DEVNULL, timeout=30, check=True)
+            answer.seek(0)
+            drivers = json.loads(answer.read().decode("utf-8", "replace"))
+        if not isinstance(drivers, dict):
+            raise ValueError
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return row("unknown", "could not be checked: Appium did not list its drivers")
+    if "uiautomator2" not in drivers:
+        return row("setup", "the UiAutomator2 driver is missing: run  appium driver install uiautomator2  (Windows "
+                            "PowerShell: appium.cmd instead of appium), then restart Appium")
+    info = drivers["uiautomator2"]
+    version = str(info.get("version", "")) if isinstance(info, dict) else ""
+    return row("ready", "UiAutomator2" + (f" {version}" if re.fullmatch(r"\d[\w.-]{0,30}", version) else "") +
+               " is installed")
 
 
 def ios_check(appium_url: str = "http://127.0.0.1:4723") -> dict:
@@ -179,18 +231,23 @@ def areas(results: list[dict], web_engine: str = "playwright", browser: str = "c
             add(name, [] if ok("Device cloud") else ["Device cloud"],
                 "apps run on your device cloud, which is not contacted by this check", "unknown")
     else:
-        elsewhere = bool(appium_url) and "127.0.0.1" not in appium_url and "localhost" not in appium_url
+        elsewhere = _elsewhere(appium_url)
         appium = [] if ok("Appium server") else ["Appium server"]
         found = sum(1 for name, c in rows.items() if name.startswith("Android device") and c["ok"])
         # a run looks for a device here whenever adb is here, also when Appium is on another computer
         needs = [] if found or (elsewhere and "adb" in rows) else ["adb" if "adb" in rows else "Android device"]
-        needs += appium + ([] if elsewhere or ok("Java") else ["Java"])
+        driver = rows.get(ANDROID_DRIVER, {}).get("status")
+        needs += appium + (["Appium's Android driver"] if driver == "setup" and not elsewhere else [])
+        needs += [] if elsewhere or ok("Java") else ["Java"]
         if elsewhere:
             add("Android apps", needs, "Appium answers on another computer, whose Android tools are not checked here",
                 "unknown")
         else:
-            add("Android apps", needs, "a device is connected and Appium answers. Appium's Android driver is not "
-                "checked" + (f". {found} devices are ready: a run needs one chosen" if found > 1 else ""))
+            known = driver == "ready"
+            add("Android apps", needs, ("a device is connected, and Appium has its Android driver" if known else
+                "a device is connected and Appium answers, but its Android driver could not be checked") +
+                (f". {found} devices are ready: a run needs one chosen" if found > 1 else ""),
+                "ready" if known else "unknown")
         mac = elsewhere or ok("iPhone apps") is True
         add("iPhone apps", ([] if mac else ["a Mac with Xcode and Appium's iPhone driver"]) + appium,
             "Appium answers on another computer, whose iPhone tools are not checked here" if elsewhere else

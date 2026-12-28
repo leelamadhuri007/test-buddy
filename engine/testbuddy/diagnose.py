@@ -55,11 +55,24 @@ def _environment(message: str) -> dict:
                 "this computer (open it in your own browser)."]
         title = "The website could not be opened"
     elif "cannot reach the appium" in m:
-        tips = ["Open a terminal and run  appium  then run the test again."]
+        tips = ["Open a terminal and run  appium  then run the test again. (Windows PowerShell on this computer:  "
+                "appium.cmd --address 127.0.0.1 )"]
         title = "Appium is not running"
     elif "app file not found" in m:
         tips = ["Check the app file path in Devices & settings (or the plan's app file)."]
         title = "The app file was not found"
+    elif "could not open the app" in m and "could not find" in m and "driver" in m and "uiautomator2" in m:
+        tips = ["On the computer that runs Appium, run  appium driver install uiautomator2  (Windows PowerShell: "
+                "appium.cmd instead of appium). Then restart Appium and run the test again."]
+        title = "Appium's Android driver is not installed"
+    elif "could not open the app" in m and ("android_home" in m or "android sdk root folder" in m):
+        tips = ["On the computer that runs Appium, set ANDROID_HOME to the Android SDK folder (on Windows usually "
+                "%LOCALAPPDATA%\\Android\\Sdk). Then open a new terminal, start Appium there and run the test again."]
+        title = "Appium cannot find the Android SDK"
+    elif "could not open the app" in m and "java_home" in m:
+        tips = ["On the computer that runs Appium, install a Java JDK (17 works) and set JAVA_HOME to its folder. "
+                "Then open a new terminal, start Appium there and run the test again."]
+        title = "Appium cannot find Java"
     elif "could not open the app" in m and ("device" in m or "udid" in m or "emulator" in m):
         tips = ["Start the emulator or reconnect the phone, then check Devices & settings > Check again."]
         title = "The device is not available"

@@ -13,9 +13,11 @@ To work on Test Buddy itself with the exact, hash-checked versions CI uses: `pyt
 
 ## Before a run
 
+Android tools not installed yet? Follow the [Android setup guide](../docs/android-setup.md) first.
+
 1. Start the Android emulator (Android Studio > Device Manager > Play), or connect a real phone (see "Real phones"
    below). `python -m testbuddy devices` lists what is connected and what to fix.
-2. In a terminal, start Appium: `appium`
+2. In a terminal, start Appium: `appium --address 127.0.0.1` (in Windows PowerShell: `appium.cmd --address 127.0.0.1`)
 3. From this `engine` folder: `python -m testbuddy doctor`. Under **What you can test**, *Android apps*
    should say `Ready`.
 
@@ -40,7 +42,7 @@ It proves the engine reports real failures instead of passing them.
 
 | Command | What it does |
 |---|---|
-| `python -m testbuddy doctor` | Checks Python, the Android device, Appium, Java, iPhone tools, website browsers, the device cloud and the AI provider, then says what you can test: websites, APIs, Android apps, iPhone apps (`Ready`, `Needs setup` or `Can't check from here`). Exit code 1 when any check is marked `!!`, even if other areas are ready |
+| `python -m testbuddy doctor` | Checks Python, the Android device, Appium and its Android driver (installed, missing or not checkable from here), Java, iPhone tools, website browsers, the device cloud and the AI provider, then says what you can test: websites, APIs, Android apps, iPhone apps (`Ready`, `Needs setup` or `Can't check from here`). Exit code 1 when any check is marked `!!`, even if other areas are ready |
 | `python -m testbuddy check <plan.json>` | Checks a plan without running it and lists its steps |
 | `python -m testbuddy run <plans...> [--app file.apk] [--udid emulator-5554] [--appium URL] [--timeout 10] [--out runs] [--no-open]` | Runs plan files, folders of plans or patterns (`plans/web-*.json`). Exit code 0 all passed, 1 a test failed, 2 blocked or could not run, 3 invalid plan |
 | `... run plans/ --server https://staging.example.com` | Websites and APIs: the same plans on another server (each plan keeps its path) |

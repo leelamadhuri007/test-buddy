@@ -131,8 +131,15 @@ class QuickStartTests(unittest.TestCase):
             self.assertIn(words, pages)
 
     def test_the_guides_link_only_to_what_exists(self):
-        for guide in (ROOT / "README.md", ROOT / "web" / "README.md"):
+        for guide in (ROOT / "README.md", ROOT / "web" / "README.md", ROOT / "docs" / "android-setup.md"):
             self.assertEqual(broken_links(guide), [], guide.name)
+
+    def test_the_android_guide_is_linked(self):
+        for guide in ("README.md", "web/README.md", "engine/README.md"):
+            self.assertIn("docs/android-setup.md)", (ROOT / guide).read_text(encoding="utf-8"), guide)
+        page = (ROOT / "web" / "frontend" / "src" / "pages" / "Devices.jsx").read_text(encoding="utf-8")
+        self.assertIn("'https://github.com/leelamadhuri007/test-buddy/blob/main/docs/android-setup.md'", page)
+        self.assertIn("href={ANDROID_GUIDE}", page)
 
     def test_the_link_check_itself_works(self):
         self.assertEqual(anchor("The Java practice project (`android-tests`)"), "the-java-practice-project-android-tests")
@@ -144,6 +151,73 @@ class QuickStartTests(unittest.TestCase):
             guide.write_text("[a](README.md#quick-start-windows) [b](README.md#no-such-part) [c](missing.md) "
                              "[d](https://example.test/x) [e](engine) [f](#test-buddy) [g](engine#x)", encoding="utf-8")
             self.assertEqual(broken_links(guide), ["README.md#no-such-part", "missing.md", "#test-buddy", "engine#x"])
+
+
+class AndroidGuideTests(unittest.TestCase):
+    """docs/android-setup.md: its commands are safe to paste into PowerShell, and name only what exists."""
+
+    def setUp(self):
+        self.guide = (ROOT / "docs" / "android-setup.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```powershell\n(.*?)```", self.guide, re.S)
+        self.commands = [line.strip() for line in "".join(blocks).splitlines()]
+        self.pages = "".join(f.read_text(encoding="utf-8") for f in (ROOT / "web" / "frontend" / "src").rglob("*.jsx"))
+
+    def test_powershell_can_run_them_and_appium_stays_on_this_computer(self):
+        for command in self.commands:
+            self.assertNotRegex(command, r"^(appium|npm)(\s|$)", "PowerShell may refuse it without .cmd")
+            self.assertNotRegex(command, r"(?i)setx\s+path", "setx can cut off a long PATH")
+        servers = [c for c in self.commands if re.match(r"appium\.cmd( -|$)", c)]
+        self.assertEqual(servers, ["appium.cmd --address 127.0.0.1"])
+        for command in ("npm.cmd install -g appium", "appium.cmd driver install uiautomator2",
+                        "appium.cmd driver doctor uiautomator2", "adb devices"):
+            self.assertIn(command, self.commands)
+
+    def test_the_testbuddy_commands(self):
+        from testbuddy import cli
+        source = Path(cli.__file__).read_text(encoding="utf-8")
+        used = re.findall(r"python -m testbuddy (\w+)", "\n".join(self.commands))
+        self.assertEqual(used, ["devices", "doctor"])
+        for name in used:
+            self.assertIn(f'add_parser("{name}"', source)
+        self.assertIn(".venv\\Scripts\\python -m testbuddy_web", self.commands)
+
+    def test_the_ready_line_is_the_one_shown(self):
+        from testbuddy.doctor import ANDROID_DRIVER, areas
+        rows = [{"name": n, "ok": True, "detail": ""} for n in ("Android device", "Appium server", "Java")]
+        rows += [{"name": ANDROID_DRIVER, "ok": True, "detail": "", "status": "ready"},
+                 {"name": "Device cloud", "ok": None, "detail": ""}]
+        [android] = [a for a in areas(rows) if a["name"] == "Android apps"]
+        self.assertEqual(android["status"], "ready")
+        self.assertIn(f"  Android apps: Ready ({android['detail']})\n", self.guide)
+        self.assertIn(f"**{ANDROID_DRIVER}**", self.guide)
+
+    def test_the_example_its_variables_and_the_app(self):
+        plan = json.loads((ROOT / "engine" / "examples" / "demo-cart.json").read_text(encoding="utf-8"))
+        self.assertIn(f"**{plan['name']}**", self.guide)
+        self.assertIn(f"All {len(plan['steps'])} steps passed.", " ".join(self.guide.split()))
+        self.assertIn("env:TB_DEMO_PASSWORD", json.dumps(plan))
+        self.assertIn('$env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD,TB_DEMO_PASSWORD"', self.commands)
+        self.assertIn("mda-2.3.0-27.apk", (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn("mda-2.3.0-27.apk", self.guide)
+
+    def test_the_buttons_and_messages_it_names(self):
+        for words in ("App file (.apk)", "Save settings", "Use this device", "Add to my plans", "▶ Run"):
+            self.assertIn(words, self.guide)
+            self.assertIn(words, self.pages)
+        from testbuddy import diagnose
+        source = Path(diagnose.__file__).read_text(encoding="utf-8")
+        for title in ("Appium's Android driver is not installed", "Appium cannot find the Android SDK",
+                      "Appium cannot find Java"):
+            self.assertIn(f"*{title}*", self.guide)
+            self.assertIn(f'"{title}"', source)
+
+    def test_phone_and_emulator_are_separate(self):
+        phone = self.guide.partition("\n### 2A: A real phone\n")[2].partition("\n### ")[0]
+        emulator = self.guide.partition("\n### 2B: An emulator\n")[2].partition("\n## ")[0]
+        self.assertIn("USB debugging", phone)
+        self.assertNotIn("Virtual Device", phone)
+        self.assertIn("Virtual Device Manager", emulator)
+        self.assertNotIn("USB", emulator)
 
 
 if __name__ == "__main__":
