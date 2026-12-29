@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from testbuddy.ai.agents import explore
 from testbuddy.plan import Plan
+from testbuddy.redact import mask_known
 
 APPROVAL_TIMEOUT = 600
 
@@ -106,8 +107,9 @@ class Explorer:
         finally:
             if device:
                 self._device_lock.release()
+        message = mask_known(final.get("message", ""), getattr(driver, "secret_values", None) or ())
         with self._lock:
-            self.state_.update(active=False, status=final["status"], message=final.get("message", ""),
+            self.state_.update(active=False, status=final["status"], message=message,
                                steps=final.get("steps", []), log=final.get("log", []), plan=final.get("plan", {}),
                                made_up=final.get("made_up", {}), usage=final.get("usage", []),
                                finished=time.strftime("%Y-%m-%dT%H:%M:%S"), version=self.state_["version"] + 1)

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from contextvars import ContextVar
 from urllib.parse import unquote_plus
@@ -30,8 +31,10 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from starlette.routing import Match
 
+from testbuddy.redact import short_address
+
 from . import auth
-from .db import Database, DatabaseUnavailable, now
+from .db import DEFAULT_SETTINGS, Database, DatabaseUnavailable, now
 
 CURRENT_USER: ContextVar[dict | None] = ContextVar("tb_user", default=None)
 _TRUSTED_ORIGINS_ENV = "TB_TRUSTED_ORIGINS"
@@ -42,6 +45,8 @@ UNAVAILABLE = ("Test Buddy cannot reach its database right now. Try again in a m
                "tell your administrator.")
 NUL_REFUSED = ("The text contains a NUL character (\\u0000), which Test Buddy cannot store. Remove it and try "
                "again.")
+_ADDRESS_SETTING = re.compile(rf"\b((?:appium_url|selenium_grid|cloud_name)=)(.*?)(?=, (?:{'|'.join(DEFAULT_SETTINGS)})=|$)",
+                              re.S)
 OUTAGE_LOG_EVERY = 30.0            # seconds between two "database not reachable" lines in the server log
 _log = logging.getLogger("testbuddy_web")
 _outage_logged = {"at": None}
@@ -458,4 +463,8 @@ def install(app: FastAPI, db: Database) -> None:
 
     @app.get("/api/audit")
     def audit_list(limit: int = 200):
-        return db.list_audit(max(1, min(limit, 1000)))
+        rows = db.list_audit(max(1, min(limit, 1000)))
+        for r in rows:                                  # older entries hold the whole address
+            if r["action"] == "settings.change":
+                r["detail"] = _ADDRESS_SETTING.sub(lambda m: m[1] + short_address(m[2].strip()), r["detail"])
+        return rows

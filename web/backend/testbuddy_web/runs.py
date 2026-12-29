@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from testbuddy.plan import Plan, Step, plan_from_dict
+from testbuddy.redact import mask_known
 from testbuddy.report import write_report
 from testbuddy.runner import run_plan
 
@@ -122,6 +123,7 @@ class RunManager:
         self._run(run_id, plan, free)
 
     def _run(self, run_id: int, plan: Plan, done: Callable[[], None]) -> None:
+        driver = None
         try:
             settings = {**self.db.settings(),                # the run's project decides which app folder
                         "_project_id": (self.db.get_run(run_id) or {}).get("project_id")}
@@ -171,7 +173,8 @@ class RunManager:
                                current_step=None)
         except Exception as e:                               # never leave a run "running" forever
             # a database error's text may describe the server: everyone who sees the run reads this message
-            message = (DATABASE_PROBLEM if is_database_error(e) else f"Test Buddy problem: {e}")
+            message = (DATABASE_PROBLEM if is_database_error(e) else "Test Buddy problem: " +
+                       mask_known(str(e), getattr(driver, "secret_values", None) or ()))
             try:
                 self.db.update_run(run_id, status="ERROR", message=message, finished=now(), approval=None,
                                    current_step=None)
