@@ -108,6 +108,16 @@ class QuickStartTests(unittest.TestCase):
         for words in ("Python 3.11 or newer", "20.19", "22.12"):
             self.assertIn(words, self.quick)
 
+    def test_setup_ends_with_the_commands_of_the_quick_start(self):
+        ending = (ROOT / "web" / "setup.ps1").read_text(encoding="utf-8").partition('"Done. Start Test Buddy with:"')[2]
+        self.assertEqual(re.findall(r"Write-Host '  (.+)'", ending), "".join(self.commands).splitlines()[1:])
+
+    def test_setup_and_its_guide_give_the_same_download_size(self):
+        sizes = [re.findall(r"about (\d+) MB", (ROOT / "web" / name).read_text(encoding="utf-8"))
+                 for name in ("setup.ps1", "README.md")]
+        self.assertEqual(len(sizes[0]), 1)
+        self.assertEqual(sizes[0], sizes[1])
+
     def test_the_module_it_starts(self):
         module = re.search(r"python -m (\w+)", self.commands[-1])[1]
         self.assertTrue((ROOT / "web" / "backend" / module / "__main__.py").is_file(), module)

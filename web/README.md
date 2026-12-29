@@ -23,10 +23,10 @@ powershell -ExecutionPolicy Bypass -File web\setup.ps1
 
 This creates `.venv` (Python packages, the exact hash-checked versions from the lockfile; see
 [requirements/README.md](../requirements/README.md)), downloads the test browser for website tests once (Chromium from
-Playwright: in December 2026 about 300 MB to download and about 1 GB on disk; the sizes change with each Playwright
+Playwright: in December 2026 about 440 MB to download and about 1 GB on disk; the sizes change with each Playwright
 version, so yours can differ) and builds the web interface. Nothing is installed system-wide. If that browser download is
-blocked (some work networks), setup continues: choose **Selenium** in Devices & settings to test websites with the
-Chrome or Edge already on the computer.
+blocked (some work networks), setup continues and reminds you at the end: choose **Selenium** in Devices & settings to
+test websites with the Chrome or Edge already on the computer.
 
 Setup checks Python and Node.js first and stops with an explanation, before it creates or downloads anything, if one is
 missing or too old. It is safe to run again, for example after an update: it keeps `.venv` and your data (`web/data`),

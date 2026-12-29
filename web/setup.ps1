@@ -77,13 +77,15 @@ try {
         python -m venv $venv
         if ($LASTEXITCODE -ne 0) { throw "Creating the Python environment (.venv) failed." }
     }
+    Write-Host "    Warning blocks marked !! that say 'Editable installation' are expected in this step and harmless."
     # Exact, hash-checked versions from the lockfile (requirements\README.md), pip itself included.
     & $venvPython "$root\requirements\install.py" web --quiet
     if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed." }
 
-    Write-Host "2/4 Test browser for website testing (Chromium from Playwright, about 150 MB, once)..."
+    Write-Host "2/4 Test browser for website testing (Chromium from Playwright, about 440 MB, once)..."
     & $venvPython -m playwright install chromium
-    if ($LASTEXITCODE -ne 0) {
+    $browserMissing = $LASTEXITCODE -ne 0
+    if ($browserMissing) {
         Write-Warning ("The Playwright browser could not be downloaded (blocked network?). Website tests can still run " +
                        "with Selenium and the Chrome or Edge on this computer: Devices & settings > Website tests run with > Selenium.")
     }
@@ -98,5 +100,15 @@ try {
 
     Write-Host ""
     Write-Host "Done. Start Test Buddy with:"
-    Write-Host "  .venv\Scripts\python -m testbuddy_web"
+    # The commands of the Quick start in README.md. Only shown: setup sets no variable.
+    Write-Host '  $env:TB_WEB_PASSWORD = "buddy123"'
+    Write-Host '  $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"'
+    Write-Host '  .venv\Scripts\python -m testbuddy_web'
+    Write-Host ""
+    Write-Host "The two `$env lines are for the website example (a public demo password). If your plans use other variables, set and list those too."
+    Write-Host "Next: create your account on the page that opens, then run the website example (README.md, Quick start, steps 5 to 7)."
+    if ($browserMissing) {
+        Write-Warning ("The test browser was not downloaded (step 2/4). Before you run a website test, run this setup again, or " +
+                       "choose Devices & settings > Website tests run with > Selenium.")
+    }
 } finally { Pop-Location }

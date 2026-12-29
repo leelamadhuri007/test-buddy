@@ -409,7 +409,12 @@ class SetupRunTests(unittest.TestCase):
     def assert_complete(self, result):
         code, printed = result
         self.assertEqual(code, 0, printed)
-        self.assertIn(self.squeeze("Done. Start Test Buddy with:"), printed)
+        self.assertIn(self.squeeze("""Done. Start Test Buddy with:
+            $env:TB_WEB_PASSWORD = "buddy123"
+            $env:TB_PLAN_VARIABLES = "TB_WEB_PASSWORD"
+            .venv\\Scripts\\python -m testbuddy_web
+            The two $env lines are for the website example"""), printed)
+        self.assertIn(self.squeeze("Next: create your account on the page that opens, then run the website example"), printed)
         installs = [(Path(program).name, said) for program, _, said in self.calls
                     if not only_looks(said) and not said.startswith("-m venv")]
         frontend = self.repo / "web" / "frontend"
@@ -431,6 +436,12 @@ class SetupRunTests(unittest.TestCase):
         self.assertEqual(sum(said.startswith("-m venv") for said in self.arguments()), 1)
         self.assert_complete(self.setup_script())
         self.assertFalse(any(said.startswith("-m venv") for said in self.arguments()), "the .venv was made again")
+
+    def test_the_warning_blocks_are_explained_before_they_appear_and_not_hidden(self):
+        code, printed = self.setup_script(("install.py", 0, "!! Editable installation. !!"))
+        self.assertEqual(code, 0, printed)
+        note = printed.index(self.squeeze("are expected in this step and harmless"))
+        self.assertLess(note, printed.index(self.squeeze("!! Editable installation. !!")))
 
     def test_folder_names_with_square_brackets_and_spaces(self):
         # Not [QA-2026]: PowerShell itself cannot open a script there (see the guide).
@@ -556,7 +567,8 @@ class SetupRunTests(unittest.TestCase):
                 code, printed = self.setup_script((step, 7, ""))
                 self.assertEqual(code, 1, printed)
                 self.assertIn(self.squeeze(message), printed)
-                self.assertNotIn(self.squeeze("Done. Start"), printed)
+                for words in ("Done. Start", "Next: create your account"):
+                    self.assertNotIn(self.squeeze(words), printed)
                 program, _, said = self.calls[-1]
                 self.assertIn(step, f"{program} {said}", "it went on after the step that failed")
                 self.assert_data_kept()
@@ -565,6 +577,9 @@ class SetupRunTests(unittest.TestCase):
         result = self.setup_script(("playwright", 1, ""))
         self.assert_complete(result)
         self.assertIn(self.squeeze("The Playwright browser could not be downloaded"), result[1])
+        reminder = self.squeeze("The test browser was not downloaded (step 2/4)")
+        self.assertIn(reminder, result[1].partition(self.squeeze("Next: create your account"))[2])   # the last words
+        self.assertNotIn(reminder, self.setup_script()[1])                                          # only when it failed
 
 
 if __name__ == "__main__":
