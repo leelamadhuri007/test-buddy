@@ -9,6 +9,8 @@ const MARK = {
   null: { icon: '–', cls: 'muted', label: 'Optional' },
 }
 
+const ANDROID_GUIDE = 'https://github.com/leelamadhuri007/test-buddy/blob/main/docs/android-setup.md'
+
 const AREA = {
   ready: { ...MARK.true, label: 'Ready' },
   setup: { ...MARK.false, label: 'Needs setup' },
@@ -75,7 +77,7 @@ export default function Devices() {
             <h3 className="text-sm font-semibold">All checks</h3>
             <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
               {doctor.checks.map((c) => {
-                const m = MARK[String(c.ok)]
+                const m = c.status ? AREA[c.status] : MARK[String(c.ok)]
                 return (
                   <li key={c.name} className="flex gap-3 py-2.5 text-sm">
                     <span className={`w-28 shrink-0 font-semibold ${m.cls}`}><span aria-hidden>{m.icon}</span> {m.label}</span>
@@ -117,6 +119,7 @@ export default function Devices() {
           </ul>
         )}
         <p className="mt-3 text-xs muted">A real phone: turn on Developer options (Settings › About phone › tap Build number 7 times), then USB debugging; plug it in and tap Allow on the phone. Tests install the app and tap through it like a person would.</p>
+        <p className="mt-2 text-sm">First time with Android? <a className="underline" href={ANDROID_GUIDE} target="_blank" rel="noreferrer">Android setup guide</a> (opens GitHub)</p>
       </div>
 
       <div className="card">

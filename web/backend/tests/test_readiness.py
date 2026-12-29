@@ -67,6 +67,31 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(self.status()["Websites"], "unknown")
         self.assertNotIn("4444", str(self.doctor()["areas"]))
 
+    def test_appiums_android_driver(self):
+        rows = [{"name": n, "ok": True, "detail": "x"} for n in ("Python", "Android device", "Appium server", "Java")]
+        for status, ok, android in (("ready", True, "ready"), ("setup", None, "setup"), ("unknown", None, "unknown")):
+            driver = {"name": "Appium Android driver", "ok": ok, "detail": "x", "status": status}
+            with self.subTest(status), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                self.c = logged_in(create_app(tmp, doctor=lambda url: [*map(dict, rows), dict(driver)]))
+                d = self.doctor()
+                self.assertIs(d["ready"], True)                  # as before E6.4: a missing driver never changes it
+                self.assertIn(driver, d["checks"])
+                self.assertEqual(self.status()["Android apps"], android)
+                # Appium on another computer: its driver is never called missing
+                r = self.c.put("/api/settings", json={"appium_url": "http://192.0.2.7:4723"})
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(self.status()["Android apps"], "unknown")
+                self.assertNotIn("192.0.2.7", str(self.doctor()["areas"]))
+
+    def test_a_device_cloud_leaves_out_this_computers_driver(self):
+        driver = {"name": "Appium Android driver", "ok": None, "detail": "x", "status": "setup"}
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            self.c = logged_in(create_app(tmp, doctor=lambda url: [*map(dict, ROWS), dict(driver)]))
+            self.assertIn(driver, self.doctor()["checks"])
+            r = self.c.put("/api/settings", json={"cloud": "perfecto", "cloud_name": "mycompany"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertNotIn(driver["name"], [c["name"] for c in self.doctor()["checks"]])
+
     def test_a_device_cloud_and_its_token(self):
         r = self.c.put("/api/settings", json={"cloud": "perfecto", "cloud_name": "mycompany"})
         self.assertEqual(r.status_code, 200, r.text)

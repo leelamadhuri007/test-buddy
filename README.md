@@ -77,7 +77,7 @@ the optional AI agent, settings and accounts.
 |---|---|---|
 | Test a website | The Test Buddy web app (Quick start above), or the [engine](engine/README.md) from the command line | Nothing more: setup downloads the test browser |
 | Test an API (JSON over HTTP) | The same | Nothing more |
-| Test an Android app | The same, with an emulator or a phone | An Android emulator or phone, Appium, Java 17: see [Android apps](#android-apps) below |
+| Test an Android app | The same, with an emulator or a phone | An Android emulator or phone, Appium, Java: see the [Android setup guide](docs/android-setup.md) |
 | Test an iPhone app | The same, through a Mac | A Mac with Xcode: see [iPhone apps](engine/README.md#iphone-apps) |
 | Learn to write Java test code (Appium + TestNG) | The [Java practice project](#the-java-practice-project-android-tests) in `android-tests` | Java 17, Maven, Android Studio, Appium |
 
@@ -90,13 +90,16 @@ the optional AI agent, settings and accounts.
 
 ## Android apps
 
-Android tests run in the same Test Buddy app, with more setup than websites:
+Android tests run in the same Test Buddy app, with more setup than websites. **New to this? Follow the
+[Android setup guide](docs/android-setup.md)**, step by step from a Windows computer without Android tools to the first
+passing test. In short, you need:
 
 1. An **Android emulator** (Android Studio > Device Manager) or a **phone** with USB debugging on: see
    [Before a run](engine/README.md#before-a-run) and [Real phones](engine/README.md#real-phones) in the engine guide.
-2. **Appium 2 or newer** with the `uiautomator2` driver, running in its own terminal: `appium`.
-3. **The app file** (`.apk`): copy it into `web\data\apps\shared\`, then give its file name in **Devices &
-   settings**. The examples use the free Sauce Labs My Demo App, `mda-2.3.0-27.apk`, from
+2. **Appium** with the `uiautomator2` driver, running in its own terminal: `appium.cmd --address 127.0.0.1`. A new
+   installation needs a newer Node.js than Test Buddy (see the guide). An Appium that already works can stay as it is.
+3. **The app file** (`.apk`): copy it into `web\data\apps\shared\` (make the folder if it is not there), then give its
+   file name in **Devices & settings**. The examples use the free Sauce Labs My Demo App, `mda-2.3.0-27.apk`, from
    https://github.com/saucelabs/my-demo-app-android/releases.
 4. The Android examples read My Demo App's public demo password: before starting Test Buddy, also set
    `$env:TB_DEMO_PASSWORD = "10203040"` and list both names:
@@ -150,7 +153,7 @@ The helpers only change test code (`src/test/java/` and `testng.xml`) and back u
 2. Download the demo app `mda-2.3.0-27.apk` from
    https://github.com/saucelabs/my-demo-app-android/releases and set its path in
    `android-tests/src/test/resources/config.properties` (`localApp=`).
-3. Start an Android emulator and `appium`, then in `android-tests` run `mvn test`. All tests should pass.
+3. Start an Android emulator and Appium (`appium.cmd --address 127.0.0.1`), then in `android-tests` run `mvn test`. All tests should pass.
 
 ## Using GitHub Copilot
 

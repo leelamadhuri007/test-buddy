@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from testbuddy.doctor import areas, checks, ready
+from testbuddy.doctor import ANDROID_DRIVER, areas, checks, ready
 from testbuddy.cloud import CloudError, cloud_from, is_repository_key, status as cloud_status
 from testbuddy.drivers import driver_for
 from testbuddy import ai, notify
@@ -555,8 +555,9 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     @app.get("/api/doctor")
     def doctor_route():
         settings = db.settings()
-        results = [c for c in doctor(settings["appium_url"]) if c.get("name") != "Device cloud"]
-        results.append(cloud_status(settings))
+        cloud = cloud_status(settings)
+        skip = {"Device cloud"} | (set() if cloud["ok"] is None else {ANDROID_DRIVER})     # not used on a cloud
+        results = [c for c in doctor(settings["appium_url"]) if c.get("name") not in skip] + [cloud]
         return {"ready": ready(results), "checks": results, "areas": areas(
             results, web_engine=settings["web_engine"], browser=settings["web_browser"],
             grid=settings["selenium_grid"], appium_url=settings["appium_url"])}
