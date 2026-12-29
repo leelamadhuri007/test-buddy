@@ -27,9 +27,9 @@ powershell -ExecutionPolicy Bypass -File web\setup.ps1
 ```
 
 This takes several minutes. It installs only into this folder (`.venv` and `web\frontend\node_modules`) and
-downloads a test browser once. pip may print warning blocks marked `!!` while it installs. Setup has worked when it
-ends with `Done. Start Test Buddy with:`. If it stops with an error, see the table in
-[web/README.md](web/README.md#one-time-setup).
+downloads a test browser once. pip may print warning blocks marked `!!` that say *Editable installation*: they are
+harmless. Setup has worked when it shows `Done. Start Test Buddy with:` and the commands of steps 3 and 4. If it stops
+with an error, see the table in [web/README.md](web/README.md#one-time-setup).
 
 **3. Set the demo password, in the same window, before you start Test Buddy:**
 
