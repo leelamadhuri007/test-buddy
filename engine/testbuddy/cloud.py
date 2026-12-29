@@ -30,6 +30,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from .redact import BAD_ADDRESS, short_address
+
 PROVIDERS = {"perfecto": "Perfecto"}
 TOKEN_ENV = {"perfecto": "TB_PERFECTO_TOKEN"}
 TOKEN_ENV_ALSO = {"perfecto": ("PERFECTO_TOKEN",)}      # the name live mode and its generated tests use
@@ -95,7 +97,14 @@ class Cloud:
 
     def describe(self) -> str:
         what = self.device or self.model or "any available device"
-        return f"{self.label} ({self.url}), device: {what}" + (f", OS {self.os_version}" if self.os_version else "")
+        return f"{self.label} ({short_address(self.url)}), device: {what}" + (f", OS {self.os_version}" if self.os_version else "")
+
+
+def check_cloud_name(name: str) -> None:
+    """A cloud name as it may be saved: the name, or the cloud's address with nothing else in it."""
+    if name and not re.fullmatch(r"(https?://)?[A-Za-z0-9-]+((\.app)?\.perfectomobile\.com/?)?", name, re.I):
+        raise CloudError("This is not a Perfecto cloud name. Give only the first part of "
+                         "https://<name>.perfectomobile.com, without a login, a path or anything after a ? or #.")
 
 
 def cloud_from(settings: dict | None = None, env=None) -> Cloud | None:
@@ -112,7 +121,7 @@ def cloud_from(settings: dict | None = None, env=None) -> Cloud | None:
     if not url and name:
         name = name.replace("https://", "").replace("http://", "").split(".")[0]
         if not re.fullmatch(r"[A-Za-z0-9-]+", name):
-            raise CloudError(f"'{name}' is not a Perfecto cloud name (the first part of "
+            raise CloudError("This is not a Perfecto cloud name (give the first part of "
                              "https://<name>.perfectomobile.com).")
         url = f"https://{name}.perfectomobile.com/nexperience/perfectomobile/wd/hub"
     missing = []
@@ -120,6 +129,8 @@ def cloud_from(settings: dict | None = None, env=None) -> Cloud | None:
         missing.append("the cloud name (TB_PERFECTO_CLOUD, or Devices & settings) or its address (TB_CLOUD_URL)")
     elif not re.match(r"^https?://", url):
         raise CloudError("The cloud address must start with https://")
+    elif short_address(url) == BAD_ADDRESS:
+        raise CloudError("The cloud address (TB_CLOUD_URL) is not valid.")
     token, token_from = "", ""
     for name in (TOKEN_ENV[provider],) + TOKEN_ENV_ALSO.get(provider, ()):
         token = str(env.get(name, "") or "").strip()

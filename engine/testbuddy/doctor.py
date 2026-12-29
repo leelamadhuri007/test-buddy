@@ -11,6 +11,8 @@ import tempfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from .redact import short_address
+
 ANDROID_DRIVER = "Appium Android driver"
 
 
@@ -45,10 +47,10 @@ def checks(appium_url: str = "http://127.0.0.1:4723") -> list[dict]:
     try:
         with urllib.request.urlopen(appium_url.rstrip("/") + "/status", timeout=5) as r:
             ver = json.loads(r.read()).get("value", {}).get("build", {}).get("version", "?")
-        out.append({"name": "Appium server", "ok": True, "detail": f"running at {appium_url} (version {ver})"})
+        out.append({"name": "Appium server", "ok": True, "detail": f"running at {short_address(appium_url)} (version {ver})"})
     except Exception:
         out.append({"name": "Appium server", "ok": False,
-                    "detail": f"not reachable at {appium_url}: " + (
+                    "detail": f"not reachable at {short_address(appium_url)}: " + (
                         "start Appium on that computer" if _elsewhere(appium_url) else "open a terminal and run  appium "
                         "--address 127.0.0.1  (Windows PowerShell: appium.cmd instead of appium)")})
     from .cloud import status as cloud_status
@@ -113,7 +115,7 @@ def ios_check(appium_url: str = "http://127.0.0.1:4723") -> dict:
     name = "iPhone apps"
     if sys.platform != "darwin":
         if "127.0.0.1" not in appium_url and "localhost" not in appium_url:
-            return {"name": name, "ok": None, "detail": f"Appium at {appium_url} is used; it must have the "
+            return {"name": name, "ok": None, "detail": f"Appium at {short_address(appium_url)} is used; it must have the "
                                                         "XCUITest driver on a Mac (or be a device cloud)"}
         return {"name": name, "ok": None, "detail": "optional: iPhone tests need a Mac with Xcode (Apple's rule). "
                                                     "Set the Appium address (--appium, or Devices & settings) to a "

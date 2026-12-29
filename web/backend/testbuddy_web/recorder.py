@@ -80,10 +80,10 @@ class Recorder:
                 self.driver = self.driver_factory(plan, {**settings, "app_path": app_path or settings.get("app_path")})
                 self.device = self.driver.start()
             except Exception as e:
+                text = mask_known(str(e), getattr(self.driver, "secret_values", None) or ())
                 self.driver = None
                 self._device_lock.release()
                 where = "the website" if url else "the app on the device"
-                text = str(e)
                 raise RecorderError(text if text.startswith("Could not open") else f"Could not open {where}: {text}")                     from None
             self.active, self.steps = True, []
             self.package, self.app_path, self.url = ("", "", url) if url else (package.strip(), app_path, "")
@@ -161,7 +161,8 @@ class Recorder:
                 self._snapshot()
                 raise RecorderError("That element is gone from the screen. The screen was refreshed: try again.")
             except DriverError as e:
-                raise RecorderError(mask_known(f"Device problem: {e}", self.secrets)) from None
+                raise RecorderError(mask_known(f"Device problem: {e}", self.secrets | set(
+                    getattr(self.driver, "secret_values", None) or ()))) from None
 
     def _element(self, x, y) -> tuple[Element, str]:
         if x is None or y is None:

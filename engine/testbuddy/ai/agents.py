@@ -236,7 +236,8 @@ def explore(goal: str, platform: str, app: dict, driver, provider: Provider | No
                 pass
 
     def finish(status: str, message: str = ""):
-        ex.status, ex.message = status, message
+        ex.status = status                             # masked here: shown live, before the driver has stopped
+        ex.message = mask_known(message, getattr(driver, "secret_values", None) or ())
         ex.made_up = dict(faker.values)
         plan = {"name": (ex.name or "Explored: " + goal)[:120], "instruction": goal[:500], "app": dict(app),
                 "steps": ex.steps}

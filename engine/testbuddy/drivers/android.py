@@ -7,6 +7,7 @@ address instead and skips the local adb check."""
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import shutil
 import time
@@ -15,6 +16,7 @@ import urllib.request
 
 from ..devices import choose, explain_install_error, list_devices
 from ..locators import Locator, android_strategy
+from ..redact import BAD_ADDRESS, address_secrets, mask_known, short_address
 from . import DriverError, ElementNotFound
 
 W3C_ELEMENT = "element-6066-11e4-a52e-4f735466cecf"      # the W3C WebDriver element key
@@ -30,6 +32,8 @@ class AndroidDriver:
         if cloud:
             server, check_device = cloud.url, False
         self.server = server.rstrip("/")
+        self.address = short_address(self.server)            # what messages may show
+        self.secret_values = address_secrets(self.server)    # masked in results, see runner.py
         self.app_package = app_package
         self.app_path = app_path
         self.udid = udid
@@ -43,16 +47,18 @@ class AndroidDriver:
     # ------------------------------------------------------------------ HTTP
 
     def _call(self, method: str, path: str, body: dict | None = None, timeout: float = 120) -> object:
+        if self.address == BAD_ADDRESS:
+            raise DriverError("The Appium address is not valid. Use an address like http://127.0.0.1:4723.")
         url = self.server + path
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
         try:
+            req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 payload = json.loads(r.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as e:
             if self.cloud and e.code in (401, 403):
                 raise DriverError(f"{self.cloud.label} refused the security token (HTTP {e.code}). Check that "
-                                  f"{self.cloud.token_env} holds a current token for {self.server}.") from None
+                                  f"{self.cloud.token_env} holds a current token for {self.address}.") from None
             try:
                 payload = json.loads(e.read().decode("utf-8") or "{}")
             except json.JSONDecodeError:
@@ -76,16 +82,21 @@ class AndroidDriver:
                 + self._late_session(path, body)) from None
         except urllib.error.URLError as e:
             if isinstance(e.reason, TimeoutError):
-                raise DriverError(f"Appium at {self.server} did not answer within {int(timeout)} seconds.") from None
+                raise DriverError(f"Appium at {self.address} did not answer within {int(timeout)} seconds.") from None
+            reason = mask_known(str(e.reason), self.secret_values)
             if self.cloud:
-                raise DriverError(f"Cannot reach {self.cloud.label} at {self.server} ({e.reason}). Check the cloud "
+                raise DriverError(f"Cannot reach {self.cloud.label} at {self.address} ({reason}). Check the cloud "
                                   "name and this computer's internet or proxy.") from None
-            raise DriverError(f"Cannot reach the Appium server at {self.server} ({e.reason}). Is `appium` running?") \
+            raise DriverError(f"Cannot reach the Appium server at {self.address} ({reason}). Is `appium` running?") \
                 from None
+        except (http.client.HTTPException, ValueError) as e:     # their texts repeat the address: name only the kind
+            raise DriverError(f"The address {self.address} cannot be used, or what answers there is not Appium "
+                              f"({type(e).__name__}). Use an address like http://127.0.0.1:4723.") from None
         value = payload.get("value") if isinstance(payload, dict) else None
         if isinstance(value, dict) and "error" in value:
-            message = str(value.get("message", "")).splitlines()[0][:300] if value.get("message") else ""
-            raise _W3CError(value.get("error", ""), self.cloud.redact(message) if self.cloud else message)
+            message = mask_known(str(value.get("message") or ""), self.secret_values)      # before it is cut short
+            message = self.cloud.redact(message) if self.cloud else message
+            raise _W3CError(value.get("error", ""), (message.splitlines() or [""])[0][:300])
         return value
 
     def _late_session(self, path: str, body: dict | None) -> str:

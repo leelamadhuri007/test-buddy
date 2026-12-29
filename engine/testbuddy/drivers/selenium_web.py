@@ -19,6 +19,7 @@ from urllib.parse import urljoin
 
 from .. import netpolicy
 from ..locators import Locator
+from ..redact import BAD_ADDRESS, address_secrets, mask_known, short_address
 from . import DriverError, ElementNotFound
 from .web import _SCREEN_JS
 
@@ -83,6 +84,8 @@ class SeleniumWebDriver:
         self.headless = headless
         self.browser_name = browser.lower() if browser.lower() in BROWSERS else "chrome"
         self.grid = (grid or "").strip().rstrip("/")
+        self.grid_shown = short_address(self.grid)           # what messages may show
+        self.secret_values = address_secrets(self.grid)      # masked in results, see runner.py
         self._log = False                       # True: errors come from the browser log (local Chrome/Edge)
         self._d = None
         self._lock = threading.RLock()            # one WebDriver command at a time
@@ -99,7 +102,7 @@ class SeleniumWebDriver:
             raise DriverError("Selenium is not installed: pip install selenium") from None
         with self._lock:
             name = self.browser_name
-            where = f" on the Selenium Grid at {self.grid}" if self.grid else " through Selenium"
+            where = f" on the Selenium Grid at {self.grid_shown}" if self.grid else " through Selenium"
             if name == "firefox":
                 opts = webdriver.FirefoxOptions()
                 if self.headless:
@@ -127,6 +130,9 @@ class SeleniumWebDriver:
                                       "hosted): its browsers run on other computers, where Test Buddy cannot check "
                                       "which addresses they reach. Leave the Grid address empty to use the "
                                       "browsers on this server.")
+                if self.grid_shown == BAD_ADDRESS:
+                    raise DriverError("The Selenium Grid address is not valid. Use an address like "
+                                      "http://127.0.0.1:4444.")
             else:
                 self._proxy = netpolicy.EgressProxy(blocked=self._blocked)
                 if name == "firefox":
@@ -166,15 +172,14 @@ class SeleniumWebDriver:
                     self._d = launch()
             except WebDriverException as e:
                 self._close_proxy()
-                first = (str(e).splitlines() or [type(e).__name__])[0][:200]
                 raise DriverError(f"Could not open the website {self.url}: could not start {NAMES[name]}{where} "
-                                  f"({first})") from None
+                                  f"({self._first_line(e)})") from None
             except Exception as e:                      # e.g. the Grid address cannot be reached
                 self._close_proxy()
                 if not self.grid:
                     raise
-                raise DriverError(f"Could not reach the Selenium Grid at {self.grid} ({type(e).__name__}: "
-                                  f"{str(e)[:150]}). Is it running?") from None
+                raise DriverError(f"Could not reach the Selenium Grid at {self.grid_shown} ({type(e).__name__}: "
+                                  f"{self._first_line(e, 150)}). Is it running?") from None
             try:
                 self._size_page()
                 self._d.set_page_load_timeout(60)
@@ -189,16 +194,19 @@ class SeleniumWebDriver:
                 raise
             except WebDriverException as e:
                 self.stop()
-                raise DriverError(f"Could not open the website {self.url}: {str(e).splitlines()[0][:200]}") from None
+                raise DriverError(f"Could not open the website {self.url}: {self._first_line(e)}") from None
             except Exception as e:                      # e.g. the browser stopped answering (a timeout)
                 self.stop()
-                detail = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
                 raise DriverError(f"Could not open the website {self.url}: the browser stopped answering "
-                                  f"({detail})") from None
+                                  f"({self._first_line(e)})") from None
             caps = self._d.capabilities
             return {"platform": "Web", "browser": f"{NAMES[name]} {caps.get('browserVersion', '')} (Selenium"
                                                   f"{' Grid' if self.grid else ''})",
                     "screen": f"{self.width}x{self.height}", "url": self.url}
+
+    def _first_line(self, e: Exception, most: int = 200) -> str:
+        """The start of an error's text, for a message. Secrets are hidden first: cut in half they are not found."""
+        return (mask_known(str(e), self.secret_values).splitlines() or [type(e).__name__])[0][:most]
 
     def stop(self) -> None:
         with self._lock:
@@ -310,7 +318,7 @@ class SeleniumWebDriver:
         try:
             found = self._d.find_elements(*self._by(loc))
         except InvalidSelectorException as e:
-            raise DriverError(f"The locator {loc} is not valid here: {str(e).splitlines()[0][:150]}") from None
+            raise DriverError(f"The locator {loc} is not valid here: {self._first_line(e, 150)}") from None
         visible = []
         for el in found:
             try:
@@ -430,7 +438,7 @@ class SeleniumWebDriver:
             try:
                 self._d.get(target)
             except WebDriverException as e:
-                raise DriverError(f"Could not open {address}: {str(e).splitlines()[0][:200]}") from None
+                raise DriverError(f"Could not open {address}: {self._first_line(e)}") from None
             self._wait_loaded()
             self._check_landed()
             self._check_reached(address)

@@ -16,8 +16,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from testbuddy.doctor import ANDROID_DRIVER, areas, checks, ready
-from testbuddy.cloud import CloudError, cloud_from, is_repository_key, status as cloud_status
+from testbuddy.cloud import CloudError, check_cloud_name, cloud_from, is_repository_key, status as cloud_status
 from testbuddy.drivers import driver_for
+from testbuddy.redact import BAD_ADDRESS, short_address
 from testbuddy import ai, notify
 from testbuddy.envfile import variable_status
 from testbuddy.plan import Plan, PlanError, app_file_exists, plan_from_dict
@@ -167,6 +168,22 @@ class Settings(BaseModel):
     cloud_model: str | None = Field(None, max_length=200)            # any device of this model (a pattern)
     cloud_os_version: str | None = Field(None, max_length=20)
     # the cloud's security token is deliberately not a setting: TB_PERFECTO_TOKEN in the server's environment only
+
+
+def short_addresses(settings: dict) -> dict:
+    """Settings for people who cannot change them, and for the activity log: servers as http://host:port only."""
+    return {k: short_address(v) if k in ("appium_url", "selenium_grid", "cloud_name") else v for k, v in settings.items()}
+
+
+def checked_address(address: str, wanted: str) -> str:
+    """A server address as it may be saved. A login or a token in it is refused, without repeating it."""
+    address = address.strip()
+    if any(c in address for c in "@?#"):
+        raise HTTPException(422, {"errors": [wanted + " It must not contain a user name, a password or anything "
+                                                      "after a ? or #."]})
+    if address and (not address.startswith(("http://", "https://")) or short_address(address) == BAD_ADDRESS):
+        raise HTTPException(422, {"errors": [wanted]})
+    return address
 
 
 def make_driver(plan: Plan, settings: dict):
@@ -615,13 +632,17 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
 
     @app.get("/api/settings")
     def get_settings():
-        return db.settings()
+        return db.settings() if me()["role"] == "admin" else short_addresses(db.settings())
 
     @app.put("/api/settings")
     def put_settings(body: Settings):
         values = {k: v for k, v in body.model_dump().items() if v is not None}
         if "cloud_name" in values:
             values["cloud_name"] = values["cloud_name"].strip()
+            try:
+                check_cloud_name(values["cloud_name"])
+            except CloudError as e:
+                raise HTTPException(422, {"errors": [str(e)]}) from None
         merged = {**db.settings(), **values}
         if merged.get("cloud"):
             try:                                 # a bad cloud name is refused now; a missing token is only a warning
@@ -634,11 +655,13 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             except appfiles.AppFileError as e:
                 raise HTTPException(422, {"errors": [str(e)]}) from None
         if "selenium_grid" in values:
-            values["selenium_grid"] = values["selenium_grid"].strip()
-            if values["selenium_grid"] and not values["selenium_grid"].startswith(("http://", "https://")):
-                raise HTTPException(422, {"errors": ["Selenium Grid: an address like http://127.0.0.1:4444 "
-                                                     "(or empty to use the browsers on this computer)."]})
-        audit(db, "settings.change", "", ", ".join(f"{k}={v}" for k, v in values.items()))
+            values["selenium_grid"] = checked_address(
+                values["selenium_grid"], "Selenium Grid: an address like http://127.0.0.1:4444 "
+                                         "(or empty to use the browsers on this computer).")
+        if "appium_url" in values:
+            values["appium_url"] = checked_address(
+                values["appium_url"], "Appium server: an address like http://127.0.0.1:4723.")
+        audit(db, "settings.change", "", ", ".join(f"{k}={v}" for k, v in short_addresses(values).items()))
         return db.save_settings(values)
 
     @app.get("/api/summary")

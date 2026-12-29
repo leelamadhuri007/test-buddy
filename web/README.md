@@ -104,7 +104,10 @@ Buddy and start it again. A step-by-step first test is in the [Quick start](../R
   Test Buddy page sends, so other websites cannot act in Test Buddy through your browser; a change is also refused
   when the browser says it comes from another site (Origin, Sec-Fetch-Site). If Test Buddy is reached through a proxy
   that changes the address, list the page's address in `TB_TRUSTED_ORIGINS` (e.g. `https://testbuddy.example`).
-  No passwords or keys are written to the activity log. Wrong passwords for names that do not exist are limited
+  No passwords or keys are written to the activity log. The Appium and Selenium Grid addresses cannot be saved with a user
+  name, a password or anything after a `?` or `#`, and the Perfecto cloud name only as a name or
+  `https://<name>.perfectomobile.com`; people who are not admins, the checks and the activity log show only
+  `http://host:port`. Wrong passwords for names that do not exist are limited
   like real accounts, and one computer can try at most 20 times in 15 minutes (kept in the database: a
   restart does not reset it). Logging in or changing your password starts a new session; a password change ends all others.
 - **Every route has an explicit role** (`ROUTE_ROLES` in `auth.py`); a route missing from it is refused for everyone,

@@ -9,7 +9,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from urllib.parse import quote, quote_plus, unquote_plus, urlsplit, urlunsplit
+from urllib.parse import quote, quote_plus, unquote, unquote_plus, urlsplit, urlunsplit
 
 MASK = "•••"
 SECRET_NAME = re.compile(
@@ -62,6 +62,44 @@ def mask_url(url: str, known=()) -> str:
     except ValueError:
         url = _URL_CREDS.sub(lambda m: m.group(1) + MASK + "@", url)
     return mask_known(url, known)
+
+
+BAD_ADDRESS = "an address that is not valid"
+_HOST = re.compile(r"\w[\w-]*(\.\w[\w-]*)*\.?|[0-9a-f:.]*:[0-9a-f:.]*(%\w+)?", re.I)      # a name or IPv4, or IPv6
+# parts of a server's path that say nothing secret, and that results may show
+_PLAIN_PATH = {"wd", "hub", "session", "status", "grid", "appium", "selenium", "webdriver", "nexperience",
+               "perfectomobile"}
+
+
+def short_address(url: str) -> str:
+    """Only http://host:port of a server's address (Appium, Selenium Grid, device cloud). mask_url is not enough for
+    these: a token can also be in the path."""
+    url = url.strip()
+    if not url:
+        return ""
+    try:
+        p = urlsplit(url if "://" in url else "//" + url)
+        host, port = p.hostname or "", p.port
+    except ValueError:
+        return BAD_ADDRESS
+    if (p.scheme not in ("", "http", "https") or not _HOST.fullmatch(host) or re.search(r"[\s\\\x00-\x1f\x7f]", url)
+            or "@" in p.path + p.query + p.fragment):         # a password with / ? or # in it: the host is not the host
+        return BAD_ADDRESS
+    return (f"{p.scheme}://" if p.scheme else "") + (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
+
+
+def address_secrets(url: str) -> set[str]:
+    """What short_address leaves out, for a driver's secret_values: error texts of other programs may repeat it, whole
+    or in parts, as written or decoded. Usual paths (/wd/hub) and short words in a path are not secrets."""
+    if short_address(url) in ("", BAD_ADDRESS):
+        return set()
+    url = url.strip()
+    p = urlsplit(url if "://" in url else "//" + url)
+    path = [s for s in p.path.split("/") if s and s.lower() not in _PLAIN_PATH]
+    found = {s for s in (*path, p.path.rstrip("/")) if path and len(s) >= 8}
+    found |= {p.query, p.fragment, p.netloc.rpartition("@")[0], p.username, p.password,
+              *(pair.partition("=")[2] for pair in p.query.split("&"))} - {None, ""}
+    return found | {unquote(s) for s in found} | {unquote_plus(s) for s in found}
 
 
 def _mask_pair(part: str) -> str:
