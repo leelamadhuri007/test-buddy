@@ -542,7 +542,7 @@ def recorded_sql(path) -> list[str]:
 class InstanceLockTests(unittest.TestCase):
     """E5.2 M2c: every server and command opens the database through Database(), which claims the backend's
     single-instance lock before the start-up steps and releases it if they fail; commands release it however they end.
-    On SQLite the lock does nothing: behaviour unchanged (PostgreSQL's lock: postgres_tests.py)."""
+    On SQLite this lock does nothing: test_double_start.py has the data folder's (PostgreSQL's: postgres_tests.py)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -579,11 +579,13 @@ class InstanceLockTests(unittest.TestCase):
             Database(self.path, backend=backend)
         self.assertEqual(calls, ["claim", "connect", "release"])
 
-    def test_sqlite_is_unchanged_two_at_once_and_close_changes_nothing(self):
+    def test_sqlite_opened_twice_leaves_runs_alone_until_a_server_starts(self):
         first = Database(self.path)
         run = first.create_run(None, "r", [])
         first.update_run(run, status="RUNNING")
-        second = Database(self.path)                       # not refused, and recovers runs as before
+        second = Database(self.path)                       # a command beside a server: not refused, changes nothing
+        self.assertEqual(second.get_run(run)["status"], "RUNNING")
+        second.stop_unfinished_runs()                      # a starting server
         self.assertEqual(second.get_run(run)["status"], "ERROR")
         first.close()
         second.close()

@@ -286,6 +286,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
                ai_provider: Callable[[], Any] = ai.get_provider) -> FastAPI:
     data_dir = Path(data_dir or DEFAULT_DATA)
     db = open_database(data_dir)
+    db.stop_unfinished_runs()
     runs_dir = (data_dir / "runs").resolve()
     apps_root = data_dir / "apps"                 # the only app files a run, recording or exploration may install
     driver_factory = appfiles.guard(driver_factory, apps_root)

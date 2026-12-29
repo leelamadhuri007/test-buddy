@@ -213,7 +213,9 @@ class StartupTests(unittest.TestCase):
     def main(self, *args, **patches):
         """python -m testbuddy_web <args> with create_app or open_database replaced: (exit code, stderr text)."""
         err = io.StringIO()
-        with mock.patch("sys.argv", ["testbuddy_web", "--no-open", *args]), \
+        data = tempfile.TemporaryDirectory()                      # never the real web/data
+        self.addCleanup(data.cleanup)
+        with mock.patch("sys.argv", ["testbuddy_web", "--no-open", "--data-dir", data.name, *args]), \
                 mock.patch("testbuddy.envfile.load_env"), mock.patch("uvicorn.run") as run, \
                 mock.patch("webbrowser.open") as browser, mock.patch("getpass.getpass") as asked, \
                 mock.patch("builtins.print", wraps=print), redirect_stderr(err):

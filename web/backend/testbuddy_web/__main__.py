@@ -6,11 +6,13 @@ Locked out? On the computer that runs Test Buddy:  python -m testbuddy_web --res
 In a container (docs/docker.md) the first admin is made with  --create-admin USERNAME  inside the container:
 the setup page only accepts this computer, and a container's visitors arrive from Docker's network."""
 import argparse
+import errno
 import getpass
 import sys
 import threading
 import webbrowser
 from contextlib import closing
+from pathlib import Path
 
 UNREACHABLE = "Database operation failed. Check the database configuration and availability, then try again."
 
@@ -27,6 +29,41 @@ def server_options(env=None) -> dict:
     if not trusted:
         return {"proxy_headers": False, "forwarded_allow_ips": ""}
     return {"proxy_headers": True, "forwarded_allow_ips": ",".join(trusted)}
+
+
+def _try_lock(f) -> None:
+    """Lock an open file for this process, without waiting: OSError when it cannot. The system drops the lock when the
+    file is closed or the process ends, also in a crash. Programs started by this one do not inherit it."""
+    if sys.platform == "win32":
+        import msvcrt
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def lock_data_folder(data_dir: str | Path):
+    """One server per data folder, whatever its port: a starting server marks unfinished runs as stopped, which must
+    never happen to the runs of a server still working. Returns the open lock file: the lock lasts until it is closed.
+    Only the lock counts, not the file, which stays there and is never deleted."""
+    from .db import DatabaseProblem
+    try:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        f = open(Path(data_dir) / "server.lock", "ab")
+    except OSError as e:
+        raise DatabaseProblem(f"the data folder {data_dir} cannot be used ({e.strerror}).") from None
+    try:
+        _try_lock(f)
+    except OSError as e:
+        f.close()
+        if e.errno in (errno.EACCES, errno.EAGAIN):
+            raise DatabaseProblem(f"it is already running with the data folder {data_dir}. Use that one, or stop it "
+                                  "first. Nothing was changed. (To run a second one, give it another folder with "
+                                  "--data-dir.)") from None
+        raise DatabaseProblem(f"the data folder {data_dir} does not support file locks ({e.strerror}), so Test Buddy "
+                              "cannot tell whether another one is using it. Use a folder on this computer's own disk "
+                              "(--data-dir).") from None
+    return f
 
 
 def reset_password(username: str, data_dir: str | None) -> int:
@@ -107,8 +144,13 @@ def main() -> None:
             sys.exit(reset_password(a.reset_password, a.data_dir))
         if a.create_admin:
             sys.exit(create_admin(a.create_admin, a.data_dir))
-        from .app import create_app
-        app = create_app(a.data_dir)                  # before the browser opens: it may not start
+        from .app import DEFAULT_DATA, create_app
+        lock = lock_data_folder(a.data_dir or DEFAULT_DATA)       # before the database is opened
+        try:
+            app = create_app(a.data_dir)              # before the browser opens: it may not start
+        except BaseException:
+            lock.close()
+            raise
     except DatabaseProblem as e:
         # an unreachable server's message names it and quotes the driver: a fixed text instead. The others (a
         # setting or schema refused) are Test Buddy's own words, naming no server.
@@ -120,8 +162,9 @@ def main() -> None:
     print(f"Test Buddy is starting at {url}  (press Ctrl+C to stop)")
     if not a.no_open:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host=a.host, port=a.port, log_level="warning",   # default: this computer only
-                **server_options())
+    with lock:
+        uvicorn.run(app, host=a.host, port=a.port, log_level="warning",   # default: this computer only
+                    **server_options())
 
 
 if __name__ == "__main__":

@@ -230,8 +230,11 @@ class AccountTests(unittest.TestCase):
 
     def test_listen_address(self):
         """127.0.0.1 unless --host says otherwise (only a container listens on 0.0.0.0)."""
+        data = tempfile.TemporaryDirectory()
+        self.addCleanup(data.cleanup)
         for args, host in [([], "127.0.0.1"), (["--host", "0.0.0.0"], "0.0.0.0")]:
-            with self.subTest(args), mock.patch("sys.argv", ["testbuddy_web", "--no-open", *args]), \
+            with self.subTest(args), \
+                    mock.patch("sys.argv", ["testbuddy_web", "--no-open", "--data-dir", data.name, *args]), \
                     mock.patch("uvicorn.run") as run, mock.patch("testbuddy.envfile.load_env"), \
                     mock.patch("testbuddy_web.app.create_app"), mock.patch("builtins.print"):
                 cli.main()
