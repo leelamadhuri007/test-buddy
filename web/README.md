@@ -77,6 +77,10 @@ the Python it was made with) and run the setup again. Your plans, runs and accou
 The page opens in your browser. Press Ctrl+C in the terminal to stop it. If you set or change a variable, stop Test
 Buddy and start it again. A step-by-step first test is in the [Quick start](../README.md#quick-start-windows).
 
+Only one Test Buddy can run with the same data folder: a second one stops with *it is already running with the data
+folder*, and changes nothing. `--data-dir` gives another one its own folder. The small `server.lock` file in the data
+folder belongs to this check: leave it there.
+
 **Docker** (website and API tests, and the first step towards hosting): see
 [docs/docker.md](../docs/docker.md). It runs separately from this install and never uses its `web/data` folder.
 

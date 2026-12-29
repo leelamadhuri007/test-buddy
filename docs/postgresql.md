@@ -158,7 +158,8 @@ during this run.") after the next start.
 
 On PostgreSQL, only one Test Buddy may use the database at a time (more exactly, one per database schema). It holds a
 lock in PostgreSQL while it runs. A second one stops with *Another Test Buddy server or command is already using this
-PostgreSQL database*, and changes nothing.
+PostgreSQL database*, and changes nothing. (With the same data folder too, it stops earlier: *it is already running with
+the data folder*.)
 
 **The admin commands count too. Stop the server first**, then run the command and start the server again:
 

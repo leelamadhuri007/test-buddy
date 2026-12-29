@@ -146,7 +146,8 @@ class SQLiteBackend:
             c.execute("COMMIT")
 
     def claim_instance(self) -> None:
-        """Nothing on SQLite: its file is in the data folder of one installation (unchanged behaviour)."""
+        """Nothing on SQLite: commands may run beside a server, and a second server is refused by the data folder's
+        lock (__main__.lock_data_folder)."""
 
     def release_instance(self) -> None:
         pass
@@ -195,7 +196,7 @@ class Database:
         self._lock = threading.Lock()
         self._b = backend or SQLiteBackend(self.path)
         # every server and command opens the database here: on PostgreSQL, refused while another one uses it, before
-        # the start-up steps below (which assume no other server's runs are in progress)
+        # anything is read or written
         self._b.claim_instance()
         try:
             self._start()
@@ -212,9 +213,12 @@ class Database:
             first = c.execute("SELECT MIN(id) AS id FROM projects").fetchone()["id"]
             c.execute("UPDATE plans SET project_id=? WHERE project_id IS NULL", (first,))
             c.execute("UPDATE runs SET project_id=? WHERE project_id IS NULL", (first,))
-            # a run that was in progress when the server stopped can never finish: say so
-            c.execute("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
-                      "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
+
+    def stop_unfinished_runs(self) -> None:
+        """A run that was in progress when the server stopped can never finish: say so. Only for a starting server
+        (create_app), never a command: another server's runs may be in progress."""
+        self._exec("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
+                   "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
 
     def close(self) -> None:
         """Done with the database (a command's end): on PostgreSQL this releases the single-instance lock."""

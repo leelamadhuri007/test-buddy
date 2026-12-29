@@ -717,7 +717,7 @@ class CredentialTests(PgCase):
 
 
 class InstanceTests(PgCase):
-    """One Test Buddy per database schema (E5.2 M2c): the start-up steps mark every unfinished run ERROR, so a second
+    """One Test Buddy per database schema (E5.2 M2c): a starting server marks every unfinished run ERROR, so a second
     server or a command (--reset-password, --create-admin) is refused while one uses the database, before anything is
     read or written, with a message naming nothing about the server. The lock goes when it closes or its process
     ends."""
@@ -746,7 +746,10 @@ class InstanceTests(PgCase):
         first = self.database()
         run = self.running(first)
         first.close()
-        self.assertEqual(self.database().get_run(run)["status"], "ERROR")
+        db = self.database()
+        self.assertEqual(db.get_run(run)["status"], "RUNNING")            # opening it (a command) changes nothing
+        db.stop_unfinished_runs()                                         # a starting server
+        self.assertEqual(db.get_run(run)["status"], "ERROR")
 
     def test_two_servers_starting_at_the_same_moment_only_one_runs(self):
         got = self.processes(_instance_worker, self.url, self.path, 3)
@@ -1102,7 +1105,10 @@ class AppTests(PgCase):
 
     def main(self, open_database) -> tuple:
         err = io.StringIO()
-        with mock.patch("sys.argv", ["testbuddy_web", "--no-open"]), mock.patch("testbuddy.envfile.load_env"), \
+        data = tempfile.TemporaryDirectory()                      # never the real web/data
+        self.addCleanup(data.cleanup)
+        with mock.patch("sys.argv", ["testbuddy_web", "--no-open", "--data-dir", data.name]), \
+                mock.patch("testbuddy.envfile.load_env"), \
                 mock.patch("uvicorn.run") as run, mock.patch("testbuddy_web.app.open_database", open_database), \
                 redirect_stderr(err), captured_logs() as logs:
             with self.assertRaises(SystemExit) as done:
