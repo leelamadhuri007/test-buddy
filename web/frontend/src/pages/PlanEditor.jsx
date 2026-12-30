@@ -304,7 +304,7 @@ export default function PlanEditor() {
               <input className="input mt-1 mono" value={plan.app.package} onChange={(e) => set({ app: { ...plan.app, package: e.target.value } })} placeholder="com.saucelabs.mydemoapp.android" />
             </label>
             <label className="text-sm font-medium">App file <span className="muted font-normal">(optional; otherwise the one in Settings)</span>
-              <input className="input mt-1 mono" value={plan.app.path} onChange={(e) => set({ app: { ...plan.app, path: e.target.value } })} placeholder="C:\apps\my-app.apk" />
+              <input className="input mt-1 mono" value={plan.app.path} onChange={(e) => set({ app: { ...plan.app, path: e.target.value } })} placeholder="my-app.apk" />
             </label>
             </>)}
           </div>

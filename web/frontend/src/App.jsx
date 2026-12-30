@@ -44,7 +44,7 @@ export default function App() {
     if (current && current.id !== project) { localStorage.setItem(PROJECT_KEY, String(current.id)); setProjectId(current.id) }
   }, [current, project])
 
-  if (failed && !state) return <p className="p-8">Cannot reach the Test Buddy server. Is it still running? (python -m testbuddy_web)</p>
+  if (failed && !state) return <p className="p-8">Cannot reach the Test Buddy server. Is it still running? If not, start it the way you started it before.</p>
   if (!state) return <p className="p-8 muted">Loading…</p>
   if (!state.user) return <Login setup={state.setup_needed} onDone={setState} />
 

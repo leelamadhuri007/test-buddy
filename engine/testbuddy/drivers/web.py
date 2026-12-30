@@ -20,6 +20,7 @@ import threading
 from urllib.parse import urljoin
 
 from .. import netpolicy
+from ..hints import python
 from ..locators import Locator
 from . import DriverError, ElementNotFound
 
@@ -141,8 +142,9 @@ class WebDriver:
             from playwright.sync_api import Error as PwError
             from playwright.sync_api import sync_playwright
         except ImportError:
-            raise DriverError("Playwright is not installed: pip install playwright  then  "
-                              "python -m playwright install chromium") from None
+            browser = "webkit" if self.device else self.browser_name      # an iPhone's browser is WebKit
+            raise DriverError(f"Playwright is not installed: in the Test Buddy folder run  {python()} -m pip install playwright  then  "
+                              f"{python()} -m playwright install {browser}") from None
         try:
             self._pw = sync_playwright().start()
             if self.device and self.device not in self._pw.devices:
@@ -174,7 +176,7 @@ class WebDriver:
         except PwError as e:
             msg = str(e).splitlines()[0]
             if "Executable doesn't exist" in str(e):
-                msg = f"the browser is not installed: run  python -m playwright install {self.browser_name}"
+                msg = f"the browser is not installed: in the Test Buddy folder run  {python()} -m playwright install {self.browser_name}"
             elif "spawn" in msg:                       # e.g. Windows would not start the browser program
                 msg = (f"this computer would not start Playwright's {self.browser_name.capitalize()} ({msg}). "
                        f"Use Chromium, or Selenium with an installed browser")

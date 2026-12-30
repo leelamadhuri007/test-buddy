@@ -150,7 +150,7 @@ function ProviderCard({ status }) {
       <div className="card max-w-3xl">
         <p className="text-lg font-semibold">{status.provider ? `${status.label} is not set up yet` : 'AI is off'}</p>
         {status.missing?.length > 0 && <p className="mt-1 text-sm">Missing: <span className="mono">{status.missing.join(', ')}</span></p>}
-        <p className="mt-2 text-sm">Set these on the computer that runs Test Buddy (copy <span className="mono">.env.example</span> to <span className="mono">.env</span>, or use <span className="mono">setx</span>), then restart Test Buddy:</p>
+        <p className="mt-2 text-sm">Set these on the computer that runs Test Buddy (copy <span className="mono">.env.example</span> to <span className="mono">.env</span>, or set them as environment variables: <span className="mono">setx</span> on Windows, <span className="mono">export</span> on macOS and Linux), then restart Test Buddy:</p>
         <ul className="mt-2 list-disc pl-5 text-sm">
           <li><b>Free, on this computer:</b> install Ollama, run <span className="mono">ollama pull llama3.1</span>, then <span className="mono">TB_AI_PROVIDER=ollama</span> and <span className="mono">TB_AI_MODEL=llama3.1</span></li>
           <li><b>Claude:</b> <span className="mono">TB_AI_PROVIDER=claude</span> and sign in with <span className="mono">ant auth login</span> (or set <span className="mono">ANTHROPIC_API_KEY</span>)</li>

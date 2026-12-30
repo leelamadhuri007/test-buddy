@@ -1,7 +1,7 @@
 // Log in, or (the very first time) create the first admin account.
 import { useState } from 'react'
 import { api } from '../api.js'
-import { ErrorBox } from '../ui.jsx'
+import { ErrorBox, PythonCommand } from '../ui.jsx'
 
 export default function Login({ setup, onDone }) {
   const [form, setForm] = useState({ username: '', display_name: '', password: '', again: '' })
@@ -44,7 +44,7 @@ export default function Login({ setup, onDone }) {
         </label>}
         <button className="btn-primary w-full" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create account' : 'Log in'}</button>
         {!setup && <p className="text-xs muted">Forgot your password? An admin can set a new one on the People page, or on the
-          computer that runs Test Buddy: <span className="mono">python -m testbuddy_web --reset-password USERNAME</span></p>}
+          computer that runs Test Buddy: <PythonCommand args="-m testbuddy_web --reset-password USERNAME" />. In Docker: see docs/docker.md.</p>}
       </form>
     </div>
   )

@@ -18,6 +18,7 @@ import time
 from urllib.parse import urljoin
 
 from .. import netpolicy
+from ..hints import python
 from ..locators import Locator
 from ..redact import BAD_ADDRESS, address_secrets, mask_known, short_address
 from . import DriverError, ElementNotFound
@@ -99,7 +100,7 @@ class SeleniumWebDriver:
             from selenium import webdriver
             from selenium.common.exceptions import WebDriverException
         except ImportError:
-            raise DriverError("Selenium is not installed: pip install selenium") from None
+            raise DriverError(f"Selenium is not installed: in the Test Buddy folder run  {python()} -m pip install selenium") from None
         with self._lock:
             name = self.browser_name
             where = f" on the Selenium Grid at {self.grid_shown}" if self.grid else " through Selenium"
