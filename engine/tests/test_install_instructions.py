@@ -135,8 +135,8 @@ class QuickStartTests(unittest.TestCase):
     def test_the_buttons_and_pages_it_names(self):
         pages = "".join(f.read_text(encoding="utf-8") for f in (ROOT / "web" / "frontend" / "src").rglob("*.jsx"))
         named = [" ".join(b.split()) for b in re.findall(r"\*\*(.+?)\*\*", self.quick, re.S)]   # bold may wrap
-        for words in ("Create the first account", "Test plans", "Examples", "Add to my plans", "▶ Run", "Open report",
-                      "▶ Run again"):
+        for words in ("Create the first account", "▶ Run your first test", "Test plans", "Examples", "Add to my plans",
+                      "▶ Run", "Open report", "▶ Run again"):
             self.assertIn(words, named)
             self.assertIn(words, pages)
 

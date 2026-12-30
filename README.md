@@ -53,6 +53,9 @@ The page opens in your browser. Keep the window open while you use Test Buddy. P
 **5. Create the first account.** On the first start, the page asks you to **Create the first account**: a username
 and a password of at least 10 characters. This account is the administrator (admin) and can add other people later.
 
+To see a test right away, click **▶ Run your first test** on the dashboard. It adds a small example to your test plans
+and runs it; it needs no password. The next steps run a longer example that logs in.
+
 **6. Add the website demo.** Click **Test plans** in the menu. Under **Examples**, find **Website: log in and add a
 backpack to the cart** and click **Add to my plans**.
 
