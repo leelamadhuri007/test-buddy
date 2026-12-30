@@ -1,0 +1,15 @@
+{
+  "name": "Website: my first test",
+  "platform": "web",
+  "instruction": "On the Buddy Shop demo website, open the Trail Backpack, add it and check the cart shows it. Needs no login and no settings: the dashboard's first-test button runs it.",
+  "app": {"url": "http://127.0.0.1:8765/demo-shop/"},
+  "steps": [
+    {"action": "check", "target": "text=Products", "description": "The shop opens on the Products page"},
+    {"action": "tap", "target": "text=Trail Backpack", "description": "Open the Trail Backpack"},
+    {"action": "check", "target": "id=product-title", "value": "Trail Backpack", "description": "The product page is open"},
+    {"action": "tap", "target": "id=add-to-cart", "description": "Add to cart"},
+    {"action": "check", "target": "testid=cart-count", "value": "1", "description": "The cart badge shows 1"},
+    {"action": "tap", "target": "desc=Cart", "description": "Open the cart"},
+    {"action": "check", "target": "testid=cart-item", "value": "Trail Backpack", "description": "The backpack is in the cart"}
+  ]
+}
