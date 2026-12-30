@@ -5,7 +5,7 @@ once, by hand in the GitHub page or with the GitHub CLI below.
 
 ## What to require
 
-The checks come from the three workflows in `.github/workflows/`. Their exact names, as GitHub reports them:
+The checks come from the workflows in `.github/workflows/`. Their exact names, as GitHub reports them:
 
 | Check | Workflow | Runs on | Require it? |
 |---|---|---|---|
@@ -19,6 +19,10 @@ The checks come from the three workflows in `.github/workflows/`. Their exact na
 | `windows-python-311` | Windows (`windows.yml`) | the same | **no**: the same on Python 3.11, without the second setup |
 | `windows-browsers` | Windows (`windows.yml`) | the same | **no**: website tests in Edge and Firefox |
 | `windows-engine` | Windows (`windows.yml`) | the same | **no**: all engine tests, except `test_selenium_export_passes` and the nine that need a Selenium Grid or a phone |
+| `setup-linux` | macOS and Linux setup (`unix-setup.yml`) | only pull requests that change `web/`, `engine/`, `requirements/`, `.gitattributes` or `unix-setup.yml` | **no**: the real `web/setup.sh`, twice, on Ubuntu 24.04 with Python 3.12, then the first test in the built page |
+| `setup-linux-python-311` | macOS and Linux setup (`unix-setup.yml`) | the same | **no**: the same on Ubuntu 22.04 with Python 3.11, without the second setup |
+| `setup-mac-apple` | macOS and Linux setup (`unix-setup.yml`) | the same | **no**: the same as `setup-linux`, on an Apple-chip Mac (`macos-26`) |
+| `setup-mac-intel` | macOS and Linux setup (`unix-setup.yml`) | the same | **no**: on an Intel Mac (`macos-26-intel`) with Python 3.11, without the second setup |
 
 The Python 3.11 checks: `tests`, `dependency-audit` and `demo-plans` run on Python 3.12 (recommended). Python 3.11 is the
 oldest supported version and has its own two checks. While they are not required, GitHub allows a merge even if one of
@@ -58,6 +62,10 @@ Why the Windows checks are not required:
 - They download from PyPI, npm, Playwright and (`windows-engine`) Maven Central, so one of those being away can fail them.
   Look at which step failed before re-running anything. After about ten clean runs, decide whether to require
   `windows-python-312`; first remove `paths` from `windows.yml`, so that it runs on every pull request.
+
+Why the macOS and Linux setup checks are not required: for the same reasons, and the two Mac checks also depend on GitHub
+having a free Mac. They show that setup works on GitHub's machines, which have many tools installed already; they do not
+replace trying it on someone's own Mac or Linux computer.
 
 Recommended rules for `main`:
 

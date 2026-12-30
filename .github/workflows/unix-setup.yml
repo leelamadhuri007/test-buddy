@@ -1,0 +1,78 @@
+# Test Buddy on macOS and Linux: the real setup (web/setup.sh) on a clean machine, then that Test Buddy starts. The Windows
+# setup has its own checks (windows.yml).
+#
+# Not required for merging (docs/branch-protection.md): it downloads from PyPI, npm and Playwright, and GitHub does not
+# always have a free Mac, so look at why it failed before running it again. It only runs when these files change; before a
+# check here is made required, remove "paths", or every other pull request waits for it forever.
+name: macOS and Linux setup
+
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "engine/**"
+      - "requirements/**"
+      - ".gitattributes"
+      - ".github/workflows/unix-setup.yml"
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "engine/**"
+      - "requirements/**"
+      - ".gitattributes"
+      - ".github/workflows/unix-setup.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The actions are pinned to the exact commit of an official release (the comment names it): a tag can be moved to other
+# code, a commit cannot. To update one, take the commit of the new release from the action's own repository on GitHub.
+jobs:
+  setup:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false                 # a failure on one machine does not cancel the others
+      matrix:
+        include:
+          - { check: setup-linux, runner: ubuntu-24.04, python: "3.12", again: true }
+          - { check: setup-linux-python-311, runner: ubuntu-22.04, python: "3.11", again: false }
+          - { check: setup-mac-apple, runner: macos-26, python: "3.12", again: true }          # Apple chip
+          - { check: setup-mac-intel, runner: macos-26-intel, python: "3.11", again: false }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+      - name: Versions
+        run: |
+          uname -srm
+          python3 --version
+          node --version
+          npm --version
+      - name: Set up Test Buddy, with the command from web/README.md
+        run: sh web/setup.sh
+      - name: The installation is complete and Test Buddy starts
+        run: .venv/bin/python web/backend/tests/check_windows_setup.py --python ${{ matrix.python }}
+      - name: Set up again, over the first one
+        if: matrix.again
+        run: sh web/setup.sh
+      - name: Still complete after the second setup
+        if: matrix.again
+        run: .venv/bin/python web/backend/tests/check_windows_setup.py --python ${{ matrix.python }}
+      - name: Setup changed no file of the repository (the lockfiles too)
+        run: |
+          changed=$(git status --porcelain)
+          if [ -n "$changed" ]; then echo "$changed"; git --no-pager diff; exit 1; fi
+      - name: What setup.sh does when something is missing or broken (all must run; a skipped one fails)
+        working-directory: web/backend
+        run: ../../.venv/bin/python ../../engine/tests/no_skips.py 33 test_unix_setup.py test_unix_setup
+      - name: The first test, in the built page (all must run; a skipped one fails)
+        working-directory: web/backend
+        run: ../../.venv/bin/python ../../engine/tests/no_skips.py 7 test_first_test.py test_first_test

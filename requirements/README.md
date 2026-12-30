@@ -18,7 +18,7 @@ not pin). The lockfiles pin our own CI and development environments to what has 
 | Set | Installs | Used by | Lock |
 |---|---|---|---|
 | `ci` | engine with every extra (`visual,web,selenium,claude,maestro`) + web backend with `test` and `postgres` | CI `tests`, `tests-postgres`, `dependency-audit`, iPhone simulator | `ci-py311.lock` |
-| `web` | web backend with `test` (engine `visual,web,selenium,maestro`; no Claude package, no PostgreSQL) | `web\setup.ps1`, the Docker image | `web-py311.lock` |
+| `web` | web backend with `test` (engine `visual,web,selenium,maestro`; no Claude package, no PostgreSQL) | `web\setup.ps1`, `web/setup.sh`, the Docker image | `web-py311.lock` |
 | `demo` | engine with `visual,web` only | CI `demo-plans` | `demo-py311.lock` |
 | `agent` | what `test-agent/agent.py` needs (the Claude package), without Test Buddy | you, for the [test agent](../test-agent/README.md) | `agent-py311.lock` |
 | tools | uv and pip-audit, in their own environment | CI `dependency-audit` | `tools-py311.lock` |
@@ -27,8 +27,8 @@ not pin). The lockfiles pin our own CI and development environments to what has 
 a lock's name is the lowest Python it is for. CI runs the tests and the demo plans on 3.12 and 3.11; newer Pythons are
 allowed but not tested. Python 3.9 and 3.10 are not supported: Python itself no longer gets security fixes there, and
 many fixed releases need 3.11+ (for example pillow 13). The minimum is stated in both `pyproject.toml` files, `LOCKS`
-in `lock.py`, `SETS` in `install.py`, `engine/testbuddy/doctor.py` and `web/setup.ps1`: change them together
-(`engine/tests/test_python_version.py` fails if they differ). Python 3.11 gets security fixes until October 2027:
+in `lock.py`, `SETS` in `install.py`, `engine/testbuddy/doctor.py`, `web/setup.ps1` and `web/setup.sh`: change them together
+(`engine/tests/test_python_version.py` and `web/backend/tests/test_unix_setup.py` fail if they differ). Python 3.11 gets security fixes until October 2027:
 raise the minimum before then.
 
 All locks are universal: one file serves Windows, Linux and macOS (Intel and Apple chips). Platform-only packages
@@ -54,7 +54,7 @@ Run it with the Python of the environment to install into (for example `.venv\Sc
 4. runs `pip check`, which fails if a declared dependency is missing from the lock or has a wrong version.
 
 `python requirements/install.py ci --dry-run` only prints which lock it would use. `--quiet` (used by
-`web\setup.ps1`) shortens pip's install output; the lock line, pip's warnings and errors and the `pip check` result are
+`web\setup.ps1` and `web/setup.sh`) shortens pip's install output; the lock line, pip's warnings and errors and the `pip check` result are
 still shown.
 
 ### PostgreSQL support (optional, Linux and macOS)

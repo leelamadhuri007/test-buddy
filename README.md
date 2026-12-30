@@ -11,6 +11,8 @@ computers. Website and API tests need no phone, emulator, Java or AI.
 
 ## Quick start (Windows)
 
+On a Mac or Linux, see [Quick start (macOS and Linux)](#quick-start-macos-and-linux).
+
 Your first test runs on **Buddy Shop**, a small demo website that comes with Test Buddy.
 
 **1. Install the two programs Test Buddy needs**, then open a **new** PowerShell window:
@@ -73,6 +75,34 @@ two lines, start Test Buddy again, and click **▶ Run again**. Your account and
 
 **Next:** [web/README.md](web/README.md) explains every page: recording tests, importing OpenAPI and Postman files,
 the optional AI agent, settings and accounts.
+
+## Quick start (macOS and Linux)
+
+Meant for **macOS 14 or newer** and **Ubuntu 22.04 or newer**, but not tested on all of them. Other Linux systems:
+best effort. Alpine Linux is not supported. This setup is new: its GitHub checks are meant for Ubuntu 22.04 and 24.04 and
+macOS 26 only, and nobody has tried it yet on a real, newly configured personal Mac or Linux computer.
+
+The steps are the same as on Windows; only the commands differ. Install **Python 3.11 or newer** (3.12 recommended) and
+**Node.js 20.19 or newer in version 20, or 22.12 or newer** (step 1), then open a new terminal window in the repository
+folder (the folder with this README) and set up Test Buddy (step 2), without `sudo`:
+
+```sh
+sh web/setup.sh
+```
+
+The Python environment and the project's packages go into this folder. The test browser goes into your own browser cache:
+`~/.cache/ms-playwright` on Linux, `~/Library/Caches/ms-playwright` on macOS.
+
+If it stops with an error, it says what to do; see also [web/README.md](web/README.md#setup-on-macos-and-linux). Then set
+the demo password and start Test Buddy in the same window (steps 3 and 4):
+
+```sh
+export TB_WEB_PASSWORD="buddy123"
+export TB_PLAN_VARIABLES="TB_WEB_PASSWORD"
+.venv/bin/python -m testbuddy_web
+```
+
+Go on with **step 5** [above](#quick-start-windows): create the first account. Your runs are saved in `web/data/runs/`.
 
 ## Which part do I need?
 

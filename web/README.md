@@ -8,6 +8,8 @@ not reachable from other computers: hosting it for a team (HTTPS, a server) come
 
 ## One-time setup
 
+For Windows. On a Mac or Linux, see [Setup on macOS and Linux](#setup-on-macos-and-linux).
+
 Needs:
 
 - **Python 3.11 or newer** (3.12 recommended), from [python.org](https://www.python.org/downloads/). Tick *Add python.exe
@@ -50,6 +52,54 @@ later, delete `.venv` and run setup again (your data in `web/data` stays).
 
 **Upgrading from Python 3.9 or 3.10** (no longer supported): install Python 3.12, delete the `.venv` folder (it keeps
 the Python it was made with) and run the setup again. Your plans, runs and accounts are in `web/data`, not in `.venv`.
+
+### Setup on macOS and Linux
+
+| System | Support |
+|---|---|
+| macOS 14 or newer, Apple chip or Intel | meant to work (on an older macOS, setup warns and goes on, but the test browser will probably not work) |
+| Ubuntu 22.04 or newer | meant to work |
+| Other Linux systems, such as Debian, Mint or Fedora | best effort: not tested |
+| Alpine Linux | not supported: the test browser's package does not exist for it |
+
+**What is tested:** the GitHub checks for this setup are meant to run on Ubuntu 24.04, Ubuntu 22.04, macOS 26 on an Apple
+chip and macOS 26 on Intel, and on no other version. Their results are on the repository's **Actions** page, under *macOS
+and Linux setup*. Nobody has tried this setup yet on a real, newly configured personal Mac or Linux computer.
+
+Install the same Python and Node.js versions as above. Ubuntu 22.04's own Python (3.10) and the Node.js of Ubuntu 22.04
+and 24.04 are too old: install newer ones next to them. Setup looks for `python3`, `python3.12`, `python3.13`,
+`python3.14` and `python3.11`, and takes the first one that is new enough. Then, from the repository folder:
+
+```sh
+sh web/setup.sh
+```
+
+It does the same as the Windows setup, and is just as safe to run again: it checks everything first, and never deletes or
+changes `.venv`, `web/data` or a `.env` file that is already there, apart from updating the packages in a working `.venv`.
+Stop Test Buddy first.
+
+The Python environment and the project's packages go into this folder (`.venv` and `web/frontend/node_modules`). The test
+browser goes into your own browser cache, outside this folder: `~/.cache/ms-playwright` on Linux,
+`~/Library/Caches/ms-playwright` on macOS.
+
+| If setup says | Do this |
+|---|---|
+| Do not run it with sudo or as root | Run it as your normal user. With `sudo`, the files would belong to the administrator, and you could not update them later |
+| Python is only Apple's stand-in | Install Python from python.org and open a new window |
+| Python's venv part is missing | Ubuntu and Debian have it in a package of its own: run the `sudo apt install` command that setup shows |
+| The `.venv` folder is incomplete | An earlier setup was interrupted, or the folder came from Windows: delete the `.venv` folder and run setup again |
+| The test browser was downloaded but does not start | Linux lacks libraries it needs. On Ubuntu or Debian: `.venv/bin/python -m playwright install-deps chromium` (asks for the administrator password). Setup never installs them itself |
+
+**Start it** as described below, with these commands instead:
+
+```sh
+export TB_WEB_PASSWORD="buddy123"
+export TB_PLAN_VARIABLES="TB_WEB_PASSWORD"
+.venv/bin/python -m testbuddy_web
+```
+
+Some messages inside Test Buddy still show the Windows form of a command. There, use `.venv/bin/python` for
+`.venv\Scripts\python`, and `export NAME="value"` for `$env:NAME = "value"`.
 
 ## Start it
 

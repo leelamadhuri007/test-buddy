@@ -112,6 +112,15 @@ class QuickStartTests(unittest.TestCase):
         ending = (ROOT / "web" / "setup.ps1").read_text(encoding="utf-8").partition('"Done. Start Test Buddy with:"')[2]
         self.assertEqual(re.findall(r"Write-Host '  (.+)'", ending), "".join(self.commands).splitlines()[1:])
 
+    def test_macos_and_linux_have_the_same_steps_with_their_own_commands(self):
+        script = (ROOT / "web" / "setup.sh").read_text(encoding="utf-8")
+        unix = (ROOT / "README.md").read_text(encoding="utf-8").partition("\n## Quick start (macOS and Linux)\n")[2]
+        commands = "".join(re.findall(r"```sh\n(.*?)```", unix.partition("\n## ")[0], re.S)).splitlines()
+        self.assertEqual(commands, ["sh web/setup.sh", 'export TB_WEB_PASSWORD="buddy123"',
+                                    'export TB_PLAN_VARIABLES="TB_WEB_PASSWORD"', ".venv/bin/python -m testbuddy_web"])
+        ending = script.partition('"Done. Start Test Buddy with:"')[2]
+        self.assertEqual(re.findall(r"echo '  (.+)'", ending), commands[1:])
+
     def test_setup_and_its_guide_give_the_same_download_size(self):
         sizes = [re.findall(r"about (\d+) MB", (ROOT / "web" / name).read_text(encoding="utf-8"))
                  for name in ("setup.ps1", "README.md")]

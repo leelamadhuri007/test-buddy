@@ -1,0 +1,2 @@
+# setup.sh only works with Linux line endings, also in a copy made on Windows (core.autocrlf).
+*.sh text eol=lf
