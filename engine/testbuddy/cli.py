@@ -1,4 +1,5 @@
-"""Command line:
+"""Command line (python is the one Test Buddy is installed in: .venv\\Scripts\\python on Windows, .venv/bin/python on
+macOS and Linux, in the Test Buddy folder):
 
     python -m testbuddy doctor                     check this computer: adb, emulator/phone, Appium, Java, API key
     python -m testbuddy check examples/demo-cart.json      check a plan without running it
@@ -594,7 +595,7 @@ def cmd_import(a) -> int:
         print(f"Wrote {target}: {len(plan['steps'])} steps{rows}.")
     for note in notes:
         print(f"  Note: {note}")
-    print("Look at each plan, then check it: python -m testbuddy check <plan.json>")
+    print("Look at each plan, then check it: the command you just used, with  check <plan.json>  after testbuddy")
     return 0
 
 

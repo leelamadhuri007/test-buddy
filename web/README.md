@@ -98,7 +98,8 @@ export TB_PLAN_VARIABLES="TB_WEB_PASSWORD"
 .venv/bin/python -m testbuddy_web
 ```
 
-Some messages inside Test Buddy still show the Windows form of a command. There, use `.venv/bin/python` for
+Messages inside Test Buddy show the command for your system, or both forms. Some guides, such as the Android one,
+still show only the Windows form. There, use `.venv/bin/python` for
 `.venv\Scripts\python`, and `export NAME="value"` for `$env:NAME = "value"`.
 
 ## Start it

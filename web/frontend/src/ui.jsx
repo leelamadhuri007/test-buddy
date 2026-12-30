@@ -59,12 +59,18 @@ export function usePoll(load, ms, keepGoing = () => false, deps = []) {
   return [data, error, run]
 }
 
+/** A command for the project's own Python, for every system: this page may be open on another computer than Test Buddy's. */
+export function PythonCommand({ args }) {
+  return <>in the Test Buddy folder run <span className="mono">{'.venv\\Scripts\\python'} {args}</span> (Windows)
+    or <span className="mono">.venv/bin/python {args}</span> (macOS and Linux)</>
+}
+
 export function ErrorBox({ error }) {
   if (!error) return null
   return (
     <div role="alert" className="mb-4 whitespace-pre-line rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
       {error.status === undefined && /fetch/i.test(error.message)
-        ? 'Cannot reach the Test Buddy server. Is it still running? (python -m testbuddy_web)'
+        ? 'Cannot reach the Test Buddy server. Is it still running? If not, start it the way you started it before.'
         : error.message}
     </div>
   )

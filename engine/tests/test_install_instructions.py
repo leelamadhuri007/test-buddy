@@ -55,7 +55,7 @@ class InstallInstructionTests(unittest.TestCase):
         from testbuddy.ai.providers import AISetupError, ClaudeProvider
         with mock.patch.dict(sys.modules, {"anthropic": None}), self.assertRaises(AISetupError) as e:
             ClaudeProvider().ask_json("s", "p", {})
-        self.assertIn("pip install -e engine[claude]", str(e.exception))
+        self.assertIn('pip install -e "engine[claude]"', str(e.exception))      # quoted: zsh reads [...] as a pattern
         self.assertNotIn("testbuddy[", str(e.exception))
 
 

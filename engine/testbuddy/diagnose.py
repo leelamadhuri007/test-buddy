@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .envfile import server_owned
 from .heal import suggest
+from .hints import python, set_variable
 from .screen import parse
 
 LABELS = {"APP_CRASH": "App crash", "APP_BUG": "Likely app bug", "TEST_PROBLEM": "Test needs updating",
@@ -48,7 +49,10 @@ def _environment(message: str) -> dict:
                 "computer (VPN, firewall)."]
         title = "The API could not be reached"
     elif "playwright is not installed" in m or "browser is not installed" in m:
-        tips = ["In the Test Buddy folder run:  .venv\\Scripts\\python -m playwright install chromium"]
+        named = re.search(r"playwright install (chromium|firefox|webkit)\b", m)
+        package = f"{python()} -m pip install playwright  then  " if "playwright is not installed" in m else ""
+        tips = [f"In the Test Buddy folder run:  {package}{python()} -m playwright install "
+                f"{named.group(1) if named else 'chromium'}"]
         title = "The test browser is not installed"
     elif "could not open the website" in m:
         tips = ["Check the website address in the plan, and that the website is running and reachable from "
@@ -138,7 +142,7 @@ def diagnose(result, plan=None) -> dict:
         return _out("ENVIRONMENT", f"The secret {var} is not set on this computer",
                     f"Step {n} uses a value read from the environment variable {var}, which is not set. "
                     "This is not an app failure.",
-                    [{"text": f"In the terminal that starts Test Buddy:  $env:{var} = \"...\"  then start it again."}],
+                    [{"text": f"In the terminal that starts Test Buddy:  {set_variable(var)}  then start it again."}],
                     [shot], n, "certain")
 
     if failed.action in ("check_accessibility", "check_speed", "load_test"):

@@ -30,6 +30,8 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from ..hints import python
+
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 # Claude models that accept server-side refusal fallbacks (fallbacks="default").
 CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"}
@@ -172,7 +174,8 @@ class ClaudeProvider(Provider):
         except ImportError:
             # never "pip install testbuddy...": that name on PyPI is not ours (requirements/README.md)
             raise AISetupError("The Claude package is not installed. In the Test Buddy folder run: "
-                               "pip install -e engine[claude]  (or only the package itself: pip install anthropic)") from None
+                               f'{python()} -m pip install -e "engine[claude]"  (or only the package itself: '
+                               f"{python()} -m pip install anthropic)") from None
         client = anthropic.Anthropic(timeout=_timeout(), max_retries=2)
         extra = {}
         if self.model in CLAUDE_FALLBACK_MODELS:      # if a safety check declines, the API retries on another model

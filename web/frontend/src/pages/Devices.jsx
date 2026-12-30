@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { can, useSession } from '../session.jsx'
-import { ErrorBox, PageTitle, usePoll } from '../ui.jsx'
+import { ErrorBox, PageTitle, PythonCommand, usePoll } from '../ui.jsx'
 
 const MARK = {
   true: { icon: '✓', cls: 'text-green-700 dark:text-green-400', label: 'OK' },
@@ -139,7 +139,7 @@ export default function Devices() {
                 <option value="perfecto">Perfecto device cloud (real Android phones and iPhones)</option>
               </select>
               <span className="mt-1 block text-xs font-normal muted">{settings.cloud === 'perfecto'
-                ? <>The security token is never stored here. Set it on the computer that runs Test Buddy, then restart it: <span className="mono">setx TB_PERFECTO_TOKEN "…"</span>. App file: the app's key in Perfecto's repository, e.g. <span className="mono">PRIVATE:my-app.apk</span>, or empty for an app already installed. Your company must allow Test Buddy on its Perfecto account.</>
+                ? <>The security token is never stored here. Set it on the computer that runs Test Buddy, then restart it: <span className="mono">setx TB_PERFECTO_TOKEN "…"</span> on Windows, or <span className="mono">export TB_PERFECTO_TOKEN="…"</span> on macOS and Linux, in the terminal that starts it. App file: the app's key in Perfecto's repository, e.g. <span className="mono">PRIVATE:my-app.apk</span>, or empty for an app already installed. Your company must allow Test Buddy on its Perfecto account.</>
                 : 'Android: an emulator or phone connected to this computer. iPhone: a Mac running Appium (set the Appium server).'}</span>
             </label>
             {settings.cloud === 'perfecto' && <>
@@ -173,8 +173,8 @@ export default function Devices() {
               <span className="mt-1 block text-xs font-normal muted">{settings.web_engine === 'selenium'
                 ? (settings.selenium_grid ? 'The Grid must offer this browser.' : 'Must be installed on this computer. The matching driver is found or downloaded by Selenium the first time.')
                 : settings.web_browser === 'iphone'
-                  ? <>Websites as an iPhone shows them: its screen size, touch and Safari's browser name. It is an emulation on this computer, not Safari on a real iPhone. One-time download: <span className="mono">python -m playwright install webkit</span></>
-                  : <>Firefox and WebKit need a one-time download: <span className="mono">python -m playwright install firefox webkit</span></>}</span>
+                  ? <>Websites as an iPhone shows them: its screen size, touch and Safari's browser name. It is an emulation on this computer, not Safari on a real iPhone. One-time download: <PythonCommand args="-m playwright install webkit" />.</>
+                  : <>Firefox and WebKit need a one-time download: <PythonCommand args="-m playwright install firefox webkit" />.</>}</span>
             </label>
             {settings.web_engine === 'selenium' &&
               field('selenium_grid', 'Selenium Grid (optional)', 'Run the browsers on a Selenium Grid instead of this computer. Empty = this computer.', 'http://127.0.0.1:4444')}
@@ -235,14 +235,22 @@ function Integrations() {
       <ErrorBox error={error} />
       <details className="mt-3 text-sm">
         <summary className="cursor-pointer font-medium">How to set them up</summary>
-        <p className="mt-2">Set these environment variables in PowerShell, then close and restart Test Buddy. The keys stay on this
-          computer and are never shown or saved by Test Buddy.</p>
+        <p className="mt-2">Set these environment variables on the computer that runs Test Buddy. The keys stay on that computer and
+          are never shown or saved by Test Buddy.</p>
+        <p className="mt-2">Windows: in PowerShell, then close and restart Test Buddy.</p>
         <pre className="mono mt-2 overflow-auto whitespace-pre rounded-md border border-neutral-200 p-2 dark:border-neutral-700">{`setx TB_SLACK_WEBHOOK "https://hooks.slack.com/services/..."
 setx TB_TEAMS_WEBHOOK "https://...powerplatform.com/... (Teams workflow webhook)"
 setx TB_JIRA_URL "https://yourcompany.atlassian.net"
 setx TB_JIRA_PROJECT "QA"
 setx TB_JIRA_EMAIL "you@yourcompany.com"
 setx TB_JIRA_TOKEN "<your Jira API token>"`}</pre>
+        <p className="mt-2">macOS and Linux: in the terminal that starts Test Buddy, then start it again there. They last only for that window.</p>
+        <pre className="mono mt-2 overflow-auto whitespace-pre rounded-md border border-neutral-200 p-2 dark:border-neutral-700">{`export TB_SLACK_WEBHOOK="https://hooks.slack.com/services/..."
+export TB_TEAMS_WEBHOOK="https://...powerplatform.com/... (Teams workflow webhook)"
+export TB_JIRA_URL="https://yourcompany.atlassian.net"
+export TB_JIRA_PROJECT="QA"
+export TB_JIRA_EMAIL="you@yourcompany.com"
+export TB_JIRA_TOKEN="<your Jira API token>"`}</pre>
         <p className="mt-2 muted">Slack: create an incoming webhook for your channel (Slack app settings, Incoming Webhooks). Teams: in the
           channel, choose ⋯ → Workflows → “Post to a channel when a webhook request is received”, and copy its address. Jira Cloud: create an API
           token in your Atlassian account settings. Jira Server or Data Center: use a personal access token and leave TB_JIRA_EMAIL unset.

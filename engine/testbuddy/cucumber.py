@@ -536,8 +536,9 @@ def _howto(style: dict, stem: str, path: str, ios: bool, plan: Plan, notes: list
               "| `pom-dependencies.xml` | add its dependencies to your `pom.xml` (keep the versions you already have) |",
               ""]
     if secrets:
-        lines += ["## 2. Set the secrets (never in a file)", "```powershell"]
-        lines += [f'$env:{n} = "<the value>"' for n in secrets] + ["```", ""]
+        lines += ["## 2. Set the secrets (never in a file)", "Windows PowerShell:", "```powershell"]
+        lines += [f'$env:{n} = "<the value>"' for n in secrets] + ["```", "macOS and Linux:", "```sh"]
+        lines += [f'export {n}="<the value>"' for n in secrets] + ["```", ""]
     lines += ["## 3. Run", "Start Appium (`appium`)" + (" and an iPhone simulator or a real iPhone (on a Mac)."
                                                            if ios else " and an emulator, or connect a phone."),
               "```powershell", f'mvn test "-Dtest=RunCucumberTest" "-Dapp={app}"', "```",

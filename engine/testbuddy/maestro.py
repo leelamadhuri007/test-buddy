@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import re
 
+from .hints import python
 from .locators import parse_locator
 from .plan import Plan, PlanError, Step, plan_from_dict
 from .safety import needs_approval
@@ -208,7 +209,8 @@ def flow_to_plan(text: str, name: str = "") -> tuple[dict, list[str]]:
     try:
         import yaml
     except ImportError:
-        raise MaestroError("Reading Maestro flows needs PyYAML: pip install pyyaml") from None
+        raise MaestroError("Reading Maestro flows needs PyYAML: in the Test Buddy folder run  "
+                           f"{python()} -m pip install pyyaml") from None
     try:
         docs = [d for d in yaml.safe_load_all(text)]
     except yaml.YAMLError as e:

@@ -11,6 +11,7 @@ import tempfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from .hints import python
 from .redact import short_address
 
 ANDROID_DRIVER = "Appium Android driver"
@@ -154,8 +155,9 @@ def web_check() -> dict:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        return {"name": name, "ok": None, "detail": "not installed (only needed for website tests): "
-                                                    "pip install playwright  then  python -m playwright install chromium"}
+        return {"name": name, "ok": None, "detail": "not installed (only needed for website tests): in the Test "
+                                                    f"Buddy folder run  {python()} -m pip install playwright  then  "
+                                                    f"{python()} -m playwright install chromium"}
     try:
         with sync_playwright() as p:
             path, fox, kit = p.chromium.executable_path, p.firefox.executable_path, p.webkit.executable_path
@@ -165,8 +167,8 @@ def web_check() -> dict:
                     "".join(f" and {b}" for b in extra) + " is ready"}
     except Exception:
         pass
-    return {"name": name, "ok": None, "detail": "browser not installed (only needed for website tests): "
-                                                "python -m playwright install chromium"}
+    return {"name": name, "ok": None, "detail": "browser not installed (only needed for website tests): in the Test "
+                                                f"Buddy folder run  {python()} -m playwright install chromium"}
 
 
 def selenium_check() -> dict:
@@ -176,7 +178,8 @@ def selenium_check() -> dict:
         import selenium
     except ImportError:
         return {"name": name, "ok": None, "detail": "not installed (optional; only if you want Selenium instead of "
-                                                    "Playwright): pip install selenium"}
+                                                    f"Playwright): in the Test Buddy folder run  {python()} -m pip install "
+                                                    "selenium"}
     found = [b for b, paths in _BROWSER_PATHS.items() if any(os.path.isfile(os.path.expandvars(p)) for p in paths)]
     if found:
         return {"name": name, "ok": True, "detail": f"Selenium {selenium.__version__} with {' and '.join(found)}"}

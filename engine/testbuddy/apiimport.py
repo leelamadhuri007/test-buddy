@@ -19,6 +19,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from .hints import python
 from .testdata import SECRET_COLUMN, _typed
 
 MAX_OPERATIONS = 300
@@ -62,7 +63,8 @@ def parse(text: str, filename: str = ""):
     try:
         import yaml
     except ImportError:
-        raise ImportError_("This looks like YAML. Reading YAML needs PyYAML: pip install -e engine[maestro] "
+        raise ImportError_("This looks like YAML. Reading YAML needs PyYAML: in the Test Buddy folder run  "
+                           f'{python()} -m pip install -e "engine[maestro]"  '
                            "(or save the file as JSON).") from None
     try:
         return yaml.safe_load(text)
