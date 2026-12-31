@@ -43,6 +43,7 @@ class AndroidDriver:
         self.check_device = check_device
         self.device = None
         self.session = ""
+        self.stop_problem = ""                                # what stop() may have left open
 
     # ------------------------------------------------------------------ HTTP
 
@@ -124,6 +125,9 @@ class AndroidDriver:
     # ------------------------------------------------------------------ session
 
     def start(self) -> dict:
+        """Opens the app. A run that is stopped meanwhile waits for this, then closes the session: Appium gives the
+        session's id only when it is open, does not cancel when the caller hangs up, and lists open sessions only with
+        an option that is off by default. Leaving earlier could keep the device in use with nobody able to close it."""
         if self.check_device and shutil.which("adb"):
             self.device = choose(self.udid, list_devices(details=False))     # DriverError with what to do
             self.udid = self.device.udid
@@ -167,8 +171,11 @@ class AndroidDriver:
             return
         try:
             self._call("DELETE", f"/session/{self.session}", timeout=60)
-        except (DriverError, _W3CError):
-            pass
+        except (DriverError, _W3CError) as e:
+            if getattr(e, "error", "") != "invalid session id":      # that one is closed already
+                until = (f"{self.cloud.label} ends it" if self.cloud else
+                         f"Appium closes it after {self.idle_timeout} seconds without commands")
+                self.stop_problem = f"The device session could not be closed: the device may stay in use until {until}."
         self.session = ""
 
     # ------------------------------------------------------------------ elements

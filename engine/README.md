@@ -213,6 +213,9 @@ python -m testbuddy run plans\cart.json --cloud perfecto --cloud-name mycompany 
   remaining steps are marked "not run". No retries that could hide an app failure.
 - Steps that could pay, transfer, buy, delete or confirm something need a person to type `yes`; without that they
   are BLOCKED. When nobody is there to approve (e.g. a scheduled run), they are always blocked.
+- A run stopped by a person (in the web app) is STOPPED, never FAILED, and does not count in the pass rate. The action
+  in progress finishes, a load test sends no further request, and the browser or device is closed as usual. A phone
+  that is still opening is waited for (this can take minutes): Appium cannot cancel that safely.
 - A value `env:NAME` is read from an environment variable, typed on the device, and not written as text to the console,
   `results.json` or the report. A screenshot shows what the screen shows.
 - Plans can read only the variables listed in `TB_PLAN_VARIABLES` (empty by default), never Test Buddy's own settings

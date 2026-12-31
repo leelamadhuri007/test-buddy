@@ -2,7 +2,10 @@
 Risky steps wait for a person to press Approve or Block in the page.
 
 App (Android) plans use the one device: one at a time, and not during a recording. Website and API plans need no
-device: several run at the same time, up to the "parallel_runs" setting; more wait in the queue (QUEUED)."""
+device: several run at the same time, up to the "parallel_runs" setting; more wait in the queue (QUEUED).
+
+Stopping a run only sets that run's own StopSignal: its worker thread notices, closes the browser or device it opened
+itself, and gives back the device or place only if it holds one."""
 from __future__ import annotations
 
 import threading
@@ -13,7 +16,7 @@ from typing import Callable
 from testbuddy.plan import Plan, Step, plan_from_dict
 from testbuddy.redact import mask_known
 from testbuddy.report import write_report
-from testbuddy.runner import run_plan
+from testbuddy.runner import STOPPED, StopSignal, run_plan
 
 from .appfiles import AppFileError
 from .db import Database, DatabaseUnavailable, is_database_error, now
@@ -40,6 +43,7 @@ class RunManager:
         self._slots = threading.Condition()              # website and API runs
         self._running = 0
         self._approvals: dict[int, tuple[threading.Event, list]] = {}
+        self._stops: dict[int, StopSignal] = {}          # every run not finished yet
         self.threads: list[threading.Thread] = []
 
     def busy(self) -> bool:
@@ -71,13 +75,15 @@ class RunManager:
             # The run and its data are saved atomically, before ownership of the device passes to the worker.
             run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by,
                                         test_data=plan.extra.get("test_data"))
-            t = threading.Thread(target=self._queued, args=(run_id, plan, device, held), daemon=True,
+            self._stops[run_id] = StopSignal()
+            t = threading.Thread(target=self._work, args=(run_id, plan, device, held), daemon=True,
                                  name=f"run-{run_id}")
             t.start()
         except Exception:
             if held:
                 self._busy.release()
             if run_id is not None:
+                self._stops.pop(run_id, None)
                 # A worker could not be started. Best effort: mark the row terminal, preserving the original error.
                 try:
                     self.db.update_run(run_id, status="ERROR", finished=now(),
@@ -90,29 +96,64 @@ class RunManager:
 
     def answer(self, run_id: int, approve: bool) -> bool:
         waiting = self._approvals.get(run_id)
-        if not waiting:
+        if not waiting or self.stopping(run_id):
             return False
         waiting[1].append(approve)
         waiting[0].set()
         return True
 
+    def active(self, run_id: int) -> bool:
+        return run_id in self._stops
+
+    def stopping(self, run_id: int) -> bool:
+        """Asked to stop and not finished yet (closing the browser or device can take a while)."""
+        stop = self._stops.get(run_id)
+        return bool(stop and stop.requested())
+
+    def stop(self, run_id: int, by: str = "") -> bool | None:
+        """Ask this one run to stop: True, False when it was already asked to, None when it is too late."""
+        stop = self._stops.get(run_id)
+        asked = stop.request(by) if stop else None
+        if asked:                                        # wake it if it waits for an answer or for a place
+            waiting = self._approvals.get(run_id)
+            if waiting:
+                waiting[0].set()
+            with self._slots:
+                self._slots.notify_all()
+        return asked
+
     # ------------------------------------------------------------------ the background run
 
-    def _queued(self, run_id: int, plan: Plan, device: bool, held: bool) -> None:
+    def _work(self, run_id: int, plan: Plan, device: bool, held: bool) -> None:
+        try:
+            self._queued(run_id, plan, device, held, self._stops[run_id])
+        finally:
+            self._stops.pop(run_id, None)
+
+    def _never_started(self, run_id: int, stop: StopSignal) -> None:
+        """Stopped while waiting: it holds neither the device nor a place, so there is nothing to give back."""
+        stop.end()
+        self.db.update_run(run_id, status=STOPPED, message=f"{stop.text()} before it started.", finished=now())
+
+    def _queued(self, run_id: int, plan: Plan, device: bool, held: bool, stop: StopSignal) -> None:
         """Wait for the device (app runs) or for a free place (website and API runs), then run."""
         if device:
             if not held:
                 if not self._busy.acquire(blocking=False):
                     self.db.update_run(run_id, message="Waiting for the device (another app test or a recording "
                                                        "is using it)...")
-                    self._busy.acquire()
-            self._run(run_id, plan, self._busy.release)
+                    while not self._busy.acquire(timeout=0.5):
+                        if stop.requested():
+                            return self._never_started(run_id, stop)
+            self._run(run_id, plan, self._busy.release, stop)
             return
         with self._slots:
             if self._running >= self.limit():
                 self.db.update_run(run_id, message="Waiting for a free place: the most tests at the same time "
                                                    "are running (Devices & settings).")
             while self._running >= self.limit():
+                if stop.requested():
+                    return self._never_started(run_id, stop)
                 self._slots.wait(5)                       # also notices a changed setting
             self._running += 1
 
@@ -120,10 +161,11 @@ class RunManager:
             with self._slots:
                 self._running -= 1
                 self._slots.notify_all()
-        self._run(run_id, plan, free)
+        self._run(run_id, plan, free, stop)
 
-    def _run(self, run_id: int, plan: Plan, done: Callable[[], None]) -> None:
+    def _run(self, run_id: int, plan: Plan, done: Callable[[], None], stop: StopSignal) -> None:
         driver = None
+        live = {}                                            # the engine's RunResult, once the device is ready
         try:
             settings = {**self.db.settings(),                # the run's project decides which app folder
                         "_project_id": (self.db.get_run(run_id) or {}).get("project_id")}
@@ -131,8 +173,6 @@ class RunManager:
                 plan.platform, "Opening the app on the device (installing it can take a minute)...")
             self.db.update_run(run_id, status="STARTING", started=now(), message=opening)
             driver = self.driver_factory(plan, settings)
-
-            live = {}                                        # the engine's RunResult, once the device is ready
 
             def on_event(kind: str, result, number: int) -> None:
                 live["result"] = result
@@ -154,6 +194,8 @@ class RunManager:
                                              "target": step.target},
                                    message=f"Waiting for your approval: this step {reason}.")
                 try:
+                    if stop.requested():             # asked just before this wait was known
+                        event.set()
                     answered = event.wait(APPROVAL_TIMEOUT)
                 finally:
                     self._approvals.pop(run_id, None)
@@ -162,23 +204,33 @@ class RunManager:
                 return ok
 
             result = run_plan(plan, driver, out_root=self.runs_dir, timeout=float(settings.get("timeout") or 10),
-                              approve=approve, on_step=on_step, on_event=on_event)
+                              approve=approve, on_step=on_step, on_event=on_event, stop=stop)
             write_report(result)
             self.db.update_run(run_id, status=result.status, message=result.message, finished=now(),
                                seconds=result.seconds, folder=result.folder, device=result.device,
                                steps=[asdict(s) for s in result.steps], current_step=None, approval=None,
                                diagnosis=result.diagnosis or None)
         except AppFileError as e:                            # a setup problem the person can fix
-            self.db.update_run(run_id, status="ERROR", message=str(e), finished=now(), approval=None,
-                               current_step=None)
+            self._problem(run_id, stop, str(e))
         except Exception as e:                               # never leave a run "running" forever
             # a database error's text may describe the server: everyone who sees the run reads this message
             message = (DATABASE_PROBLEM if is_database_error(e) else "Test Buddy problem: " +
                        mask_known(str(e), getattr(driver, "secret_values", None) or ()))
             try:
-                self.db.update_run(run_id, status="ERROR", message=message, finished=now(), approval=None,
-                                   current_step=None)
+                self._problem(run_id, stop, message, live.get("result"))
             except DatabaseUnavailable:                      # still unreachable: the next start marks it ERROR
                 pass
         finally:
             done()
+
+    def _problem(self, run_id: int, stop: StopSignal, message: str, result=None) -> None:
+        """The run broke off: ERROR, or STOPPED when a person had already stopped it."""
+        status = "ERROR"
+        if stop.end():
+            status, message = STOPPED, f"{stop.text()}. {message}"
+            if result:                                       # its results were saved: they need a report to open
+                try:
+                    write_report(result)
+                except Exception:
+                    pass
+        self.db.update_run(run_id, status=status, message=message, finished=now(), approval=None, current_step=None)

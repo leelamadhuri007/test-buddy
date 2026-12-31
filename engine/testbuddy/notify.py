@@ -118,6 +118,15 @@ def _http(method: str, url: str, body: bytes | None = None, headers: dict | None
 
 # ---------------------------------------------------------------- Slack
 
+MARK = {"PASSED": "✔", "STOPPED": "■"}          # all others: ✖
+
+
+def _overall(runs: list) -> str:
+    """PASSED when all passed; STOPPED when nothing worse happened than a person stopping a run; else FAILED."""
+    seen = {r.status for r in runs} - {"PASSED"}
+    return "FAILED" if seen - {"STOPPED"} else "STOPPED" if seen else "PASSED"
+
+
 def slack_text(runs: list, title: str = "") -> str:
     """One message for one or more runs: the totals, then each problem with its likely cause."""
     counts = {}
@@ -125,8 +134,8 @@ def slack_text(runs: list, title: str = "") -> str:
         counts[r.status] = counts.get(r.status, 0) + 1
     words = {"PASSED": "passed", "FAILED": "failed", "BLOCKED": "blocked", "ERROR": "could not run"}
     total = ", ".join(f"{n} {words.get(s, s.lower())}" for s, n in counts.items())
-    ok = all(r.status == "PASSED" for r in runs)
-    lines = [f"{':white_check_mark:' if ok else ':x:'} *{title or 'Test Buddy'}*: {total}"]
+    icon = {"PASSED": ":white_check_mark:", "STOPPED": ":black_square_for_stop:"}
+    lines = [f"{icon.get(_overall(runs), ':x:')} *{title or 'Test Buddy'}*: {total}"]
     for r in runs:
         if r.status == "PASSED":
             if len(runs) <= 10:
@@ -135,7 +144,7 @@ def slack_text(runs: list, title: str = "") -> str:
         d = r.diagnosis or {}
         s = failed_step(r)
         where = f" at step {s.number} ({s.summary})" if s else ""
-        lines.append(f"• :x: *{r.name}*: {r.status.lower()}{where}")
+        lines.append(f"• {icon.get(r.status, ':x:')} *{r.name}*: {r.status.lower()}{where}")
         if d.get("title"):
             lines.append(f"    {d.get('label', '')}: {d['title']}")
         elif r.message:
@@ -171,10 +180,10 @@ def teams_card(runs: list, title: str = "", text: str = "") -> dict:
         for r in runs:
             counts[r.status] = counts.get(r.status, 0) + 1
         words = {"PASSED": "passed", "FAILED": "failed", "BLOCKED": "blocked", "ERROR": "could not run"}
-        ok = all(r.status == "PASSED" for r in runs)
+        overall = _overall(runs)
         body.append({"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True,
-                     "color": "Good" if ok else "Attention",
-                     "text": f"{'✔' if ok else '✖'} {title or 'Test Buddy'}"})
+                     "color": {"PASSED": "Good", "STOPPED": "Default"}.get(overall, "Attention"),
+                     "text": f"{MARK.get(overall, '✖')} {title or 'Test Buddy'}"})
         body.append({"type": "TextBlock", "spacing": "None", "isSubtle": True, "wrap": True,
                      "text": ", ".join(f"{n} {words.get(s, s.lower())}" for s, n in counts.items())})
         facts = []
@@ -189,7 +198,7 @@ def teams_card(runs: list, title: str = "", text: str = "") -> dict:
                 value += f". {d.get('label', '')}: {d['title']}"
             elif r.message:
                 value += f". {r.message}"
-            facts.append({"title": f"✖ {r.status.lower()}", "value": value[:400]})
+            facts.append({"title": f"{MARK.get(r.status, '✖')} {r.status.lower()}", "value": value[:400]})
         if facts:
             body.append({"type": "FactSet", "facts": facts[:25]})
     card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
@@ -330,6 +339,8 @@ def create_jira_issue(run) -> dict:
     {key, url, duplicate, attached}."""
     if run.status == "PASSED":
         raise NotifyError("This run passed: there is nothing to report.")
+    if run.status == "STOPPED":
+        raise NotifyError("A person stopped this run: it is not a failure to report.")
     base, headers, project, token = _jira_setup()
     fields = issue_fields(run)
     existing = find_open_issue(fields["labels"][1])

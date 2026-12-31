@@ -7,11 +7,11 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
-from .runner import BLOCKED, ERROR, FAILED, PASSED, SKIPPED, RunResult
+from .runner import BLOCKED, ERROR, FAILED, PASSED, SKIPPED, STOPPED, RunResult
 
 STATUS = {PASSED: ("#0aac23", "✓", "Passed"), FAILED: ("#dc3c3d", "✕", "Failed"),
           BLOCKED: ("#fbb315", "!", "Blocked"), ERROR: ("#f18a59", "!", "Error"),
-          SKIPPED: ("#9c9c9c", "–", "Not run")}
+          STOPPED: ("#666666", "■", "Stopped"), SKIPPED: ("#9c9c9c", "–", "Not run")}
 
 
 def esc(s: object) -> str:

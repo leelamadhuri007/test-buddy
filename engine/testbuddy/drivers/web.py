@@ -105,6 +105,7 @@ class WebDriver:
         self._pw = self._browser = self._page = None
         self._errors: list[str] = []
         self._proxy = None                       # netpolicy.EgressProxy: every page and request goes through it
+        self.stop_problem = ""                   # what stop() may have left open
 
     # ------------------------------------------------------------------ worker thread
 
@@ -219,7 +220,7 @@ class WebDriver:
                     elif thing:
                         thing.close()
                 except Exception:
-                    pass
+                    self.stop_problem = "The browser could not be closed and may still be open."
             self._browser = self._pw = self._page = None
             if self._proxy:
                 self._proxy.close()
