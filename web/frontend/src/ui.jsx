@@ -6,6 +6,7 @@ const STATUS = {
   FAILED: { cls: 'bg-fail text-white', icon: '✕', label: 'Failed' },
   BLOCKED: { cls: 'bg-block text-neutral-950', icon: '!', label: 'Blocked' },
   ERROR: { cls: 'bg-err text-neutral-950', icon: '!', label: 'Error' },
+  STOPPED: { cls: 'bg-neutral-600 text-white', icon: '■', label: 'Stopped' },
   SKIPPED: { cls: 'bg-neutral-300 text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200', icon: '–', label: 'Not run' },
   QUEUED: { cls: 'bg-neutral-300 text-neutral-800 dark:bg-neutral-700 dark:text-neutral-100', icon: '…', label: 'Queued' },
   STARTING: { cls: 'bg-indigo-600 text-white', icon: '…', label: 'Starting' },
@@ -13,7 +14,7 @@ const STATUS = {
   WAITING_APPROVAL: { cls: 'bg-block text-neutral-950', icon: '?', label: 'Needs approval' },
 }
 
-export const FINISHED = ['PASSED', 'FAILED', 'BLOCKED', 'ERROR']
+export const FINISHED = ['PASSED', 'FAILED', 'BLOCKED', 'ERROR', 'STOPPED']
 
 export function Badge({ status, big }) {
   const s = STATUS[status] || { cls: 'bg-neutral-300 text-neutral-800', icon: '?', label: status || 'Never run' }

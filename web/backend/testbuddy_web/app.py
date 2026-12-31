@@ -831,15 +831,33 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
         pid = _plan_or_404(plan_id)["project_id"] if plan_id is not None else current_project(db)
         return db.list_runs(limit=max(1, min(limit, 500)), plan_id=plan_id, project_id=pid)
 
+    def _may_stop(run: dict) -> bool:
+        return me()["role"] == "admin" or (me()["role"] == auth.TESTER and run.get("started_by") == me()["username"])
+
     @app.get("/api/runs/{run_id}")
     def get_run(run_id: int):
         r = _run_or_404(run_id)
+        r["stopping"] = manager.stopping(run_id)
+        r["can_stop"] = manager.active(run_id) and not r["stopping"] and _may_stop(r)
         f = Path(r.get("folder") or "") / "integrations.json"
         try:
             r["integrations"] = json.loads(f.read_text(encoding="utf-8")) if r.get("folder") and f.is_file() else {}
         except ValueError:
             r["integrations"] = {}
         return r
+
+    @app.post("/api/runs/{run_id}/stop")
+    def stop_run(run_id: int):
+        """Ask this run to stop; it ends itself (see runner.StopSignal). Asking again is fine."""
+        r = _run_or_404(run_id)
+        if not _may_stop(r):
+            raise HTTPException(403, "Only the person who started this run, or an admin, can stop it.")
+        asked = manager.stop(run_id, me()["username"])
+        if asked is None:
+            raise HTTPException(409, "This run is already finishing or finished.")
+        if asked:
+            audit(db, "run.stop", f"run {run_id}", r["plan_name"])
+        return {"stopping": True}
 
     @app.post("/api/runs/{run_id}/approval")
     def approval(run_id: int, body: Approval):
@@ -1019,7 +1037,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
             note = f"{note} Not compared: {'; '.join(refused)}.".strip()
         data = {"baseline_run_id": base_id, "steps": out, "note": note,
                 "changed": sum(1 for s in out if s["changed"])}
-        if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR"):
+        if r["status"] in ("PASSED", "FAILED", "BLOCKED", "ERROR", "STOPPED"):
             cache.write_text(json.dumps(data), encoding="utf-8")
         return data
 

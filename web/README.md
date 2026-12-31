@@ -142,12 +142,14 @@ folder belongs to this check: leave it there.
 - **Roles:** *viewer* can look at plans, runs and reports. *tester* can also write, record and run tests, use the AI
   agent, approve or block risky steps and share to Jira or Slack. *admin* can also manage people, projects and
   settings. The server checks the role on every request; the page also hides buttons you cannot use.
+- **Stopping a run:** the person who started it, or an admin, can press **Stop** on its page, also while it waits. The
+  current step finishes first. What the test already did (orders, messages) is not undone.
 - **Projects:** plans and runs belong to a project; pick it at the top of the menu. People see only the projects they
   are members of (admins see all). Something in another project answers "not found". Plans and runs made before
   version 0.7 are in the **Default project**.
 - **People & projects** (admins): add people with a first password, change role, projects or password, switch an
   account off (its sessions end at once), add, rename or delete empty projects, and the **activity log**: logins,
-  failed logins, plan changes, runs started (and by whom), approvals and blocks, Jira/Slack shares, settings and
+  failed logins, plan changes, runs started (and by whom), approvals, blocks and stops, Jira/Slack shares, settings and
   account changes. Everyone can change their own password there (**My account**).
 - **Locked out?** After 5 wrong passwords an account waits 15 minutes. On the computer that runs Test Buddy:
   `.venv\Scripts\python -m testbuddy_web --reset-password USERNAME` (from the repository folder; asks for the new

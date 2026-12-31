@@ -69,7 +69,7 @@ export function Share({ run, onChange }) {
   useEffect(() => { api.get('/api/integrations').then(setSt).catch(() => {}) }, [])
   if (!st || !run.folder) return null
   const sent = run.integrations || {}
-  const canJira = st.jira.configured && run.status !== 'PASSED'
+  const canJira = st.jira.configured && !['PASSED', 'STOPPED'].includes(run.status)
   if (!st.jira.configured && !st.slack.configured && !st.teams?.configured) {
     return <p className="mb-5 text-sm muted">Jira, Slack and Teams are not set up. See <Link className="underline" to="/devices">Devices &amp; settings</Link>.</p>
   }

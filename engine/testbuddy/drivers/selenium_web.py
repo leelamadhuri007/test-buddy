@@ -92,6 +92,7 @@ class SeleniumWebDriver:
         self._lock = threading.RLock()            # one WebDriver command at a time
         self._errors: list[str] = []
         self._proxy = None                       # netpolicy.EgressProxy (not with a Grid)
+        self.stop_problem = ""                   # what stop() may have left open
 
     # ------------------------------------------------------------------ session
 
@@ -215,7 +216,7 @@ class SeleniumWebDriver:
                 try:
                     self._d.quit()
                 except Exception:
-                    pass
+                    self.stop_problem = "The browser could not be closed and may still be open."
                 self._d = None
             self._close_proxy()
 

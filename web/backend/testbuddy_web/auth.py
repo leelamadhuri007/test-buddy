@@ -137,6 +137,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/api/runs"): VIEWER,
     ("GET", "/api/runs/{run_id}"): VIEWER,
     ("POST", "/api/runs/{run_id}/approval"): TESTER,
+    ("POST", "/api/runs/{run_id}/stop"): TESTER,   # and only who started it, or an admin
     ("GET", "/api/runs/{run_id}/files/{file_path:path}"): VIEWER,
     ("GET", "/api/integrations"): VIEWER,
     ("POST", "/api/runs/{run_id}/jira"): TESTER,

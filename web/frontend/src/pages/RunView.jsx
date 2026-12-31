@@ -30,6 +30,24 @@ function ApprovalCard({ run, onDone }) {
   )
 }
 
+// Shown only to who may stop this run (the server decides, and checks again). The run ends itself after its current step.
+function StopButton({ run, onDone }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  if (!run.can_stop && !run.stopping) return null
+  const stop = async () => {
+    if (run.status !== 'QUEUED' && !window.confirm('Stop this run?\n\nThe current step finishes first, then the browser or device is closed. Anything the test already did, such as orders or messages, is not undone.')) return
+    setBusy(true); setError(null)
+    try { await api.post(`/api/runs/${run.id}/stop`) } catch (e) { setError(e) }
+    await onDone()
+    setBusy(false)
+  }
+  return <>
+    <button className="btn-danger" disabled={busy || run.stopping} onClick={stop}>{busy || run.stopping ? 'Stopping…' : '■ Stop'}</button>
+    {error && <span role="alert" className="text-sm">{error.message}</span>}
+  </>
+}
+
 // An API step's request and answer (secrets already masked by the engine), shown on demand.
 function Exchange({ runId, file }) {
   const [text, setText] = useState(null)
@@ -96,18 +114,19 @@ export default function RunView() {
   return (
     <>
       <PageTitle actions={<>
+        {live && <StopButton run={run} onDone={reload} />}
         {run.folder && !live && <a className="btn-ghost" href={fileUrl(run.id, 'report.html')} target="_blank" rel="noreferrer">Open report</a>}
         {run.plan_id && !live && <Link className="btn-ghost" to={`/plans/${run.plan_id}`}>Edit plan</Link>}
         {run.plan_id && !live && tester && <button className="btn-primary" onClick={() => startRun(run.plan_id, navigate, setError)}>▶ Run again</button>}
       </>}>{run.plan_name}</PageTitle>
       <ErrorBox error={error || loadError} />
 
-      {run.status === 'WAITING_APPROVAL' && run.approval && <ApprovalCard run={run} onDone={reload} />}
+      {run.status === 'WAITING_APPROVAL' && run.approval && !run.stopping && <ApprovalCard run={run} onDone={reload} />}
 
       <div className="card mb-5">
         <div className="flex flex-wrap items-center gap-3">
           <Badge status={run.status} big />
-          <span className="min-w-0 text-base wrap-any">{run.message || (live ? `Step ${run.current_step || 1} of ${run.steps.length}…` : '')}</span>
+          <span className="min-w-0 text-base wrap-any">{run.stopping && live ? (run.status === 'STARTING' ? 'Stopping: waiting for the browser or device to open, so that it can be closed safely. On a phone this can take several minutes.' : 'Stopping: the current step finishes first, then the browser or device is closed.') : run.message || (live ? `Step ${run.current_step || 1} of ${run.steps.length}…` : '')}</span>
         </div>
         {live && (
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700" role="progressbar" aria-valuemin={0} aria-valuemax={run.steps.length} aria-valuenow={done} aria-label="Steps finished">

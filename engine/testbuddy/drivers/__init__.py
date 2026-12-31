@@ -15,6 +15,10 @@ class StepFailed(Exception):
     """The step ran but its check did not hold (a test failure, not a device problem)."""
 
 
+class StepStopped(Exception):
+    """A person stopped the run during this step, before its check could be judged."""
+
+
 class ElementNotFound(Exception):
     def __init__(self, locator: Locator, waited: float):
         super().__init__(f"element not found: {locator} (waited {waited:.0f}s)")

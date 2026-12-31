@@ -9,17 +9,20 @@ Rules:
   screen shows). A plan may only read the names in TB_PLAN_VARIABLES (envfile.py): a plan that names another one is
   refused before the device, browser or API is used.
 - The device session is always closed, also after errors.
+- A person can stop a run (StopSignal): the action in progress finishes, nothing new starts, the session is closed
+  as usual, and the run is STOPPED, never FAILED.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .drivers import DriverError, ElementNotFound, StepFailed
+from .drivers import DriverError, ElementNotFound, StepFailed, StepStopped
 from .envfile import PlanVariableError, check_plan_variable, plan_variable
 from .locators import parse_locator
 from .plan import Plan, Step
@@ -27,6 +30,45 @@ from .redact import mask_all, mask_known, mask_text
 from .safety import needs_approval
 
 PASSED, FAILED, SKIPPED, BLOCKED, ERROR = "PASSED", "FAILED", "SKIPPED", "BLOCKED", "ERROR"
+STOPPED = "STOPPED"                 # a person stopped the run
+
+
+class StopSignal:
+    """One run's Stop button. Only the run itself acts on it, so stopping can never touch another run's session.
+    The lock decides what came first, the stop or the end: one that comes too late changes nothing."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._asked = threading.Event()
+        self._ended = False
+        self.by = ""
+
+    def request(self, by: str = "") -> bool | None:
+        """True: the run will stop. False: it was already asked to. None: too late, the result is decided."""
+        with self._lock:
+            if self._ended:
+                return None
+            if self._asked.is_set():
+                return False
+            self.by = by
+            self._asked.set()
+            return True
+
+    def requested(self) -> bool:
+        return self._asked.is_set()
+
+    def wait(self, seconds: float) -> bool:
+        """A pause that ends early when the run is stopped (then True)."""
+        return self._asked.wait(seconds)
+
+    def end(self) -> bool:
+        """The run is over: no stop is accepted from here on. True when it was stopped."""
+        with self._lock:
+            self._ended = True
+            return self._asked.is_set()
+
+    def text(self) -> str:
+        return f"Stopped by {self.by or 'a person'}"
 
 
 @dataclass
@@ -157,13 +199,14 @@ def _mask_result(result: "RunResult", known) -> None:
     result.diagnosis = mask_all(result.diagnosis, known)
 
 
-def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
+def _execute(step: Step, driver, timeout: float, res: StepResult, stop: StopSignal | None = None) -> None:
+    stop = stop or StopSignal()
     if step.action in ("check_accessibility", "check_speed", "load_test"):
         from .quality import run_step
 
         def fail(message: str):
             raise _StepFailed(message)
-        run_step(step, driver, res, fail)
+        run_step(step, driver, res, fail, stop.requested)
         return
     if step.action in ("tap", "type", "check", "check_not_shown", "save"):
         loc = parse_locator(step.target)
@@ -230,7 +273,8 @@ def _execute(step: Step, driver, timeout: float, res: StepResult) -> None:
     elif step.action == "hide_keyboard":
         driver.hide_keyboard()
     elif step.action == "wait":
-        time.sleep(float(step.value))
+        if stop.wait(float(step.value)):
+            raise StepStopped("Stopped during this pause.")
     elif step.action == "open":
         driver.open(step.value)
     elif step.action == "press":
@@ -265,11 +309,14 @@ def _optional(driver, name: str, *args, default=None):
 def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float = 10.0,
              approve: Callable[[Step, str], bool] = lambda step, reason: False,
              on_step: Callable[[StepResult], None] | None = None,
-             on_event: Callable[[str, RunResult, int], None] | None = None) -> RunResult:
+             on_event: Callable[[str, RunResult, int], None] | None = None,
+             stop: StopSignal | None = None) -> RunResult:
     """Run the plan and write results.json + screenshots into a new folder under out_root.
 
     on_step(step_result) is called after every finished step; on_event(kind, result, step_number) is called with
-    kind "started" (device ready) and "step" (a step is about to run), for live progress displays."""
+    kind "started" (device ready) and "step" (a step is about to run), for live progress displays. stop: lets
+    another thread end the run early."""
+    stop = stop or StopSignal()
 
     def event(kind: str, number: int = 0) -> None:
         if on_event:
@@ -316,25 +363,34 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                 if on_step:
                     on_step(res)
                 return result                               # "finally" below saves it
-        result.device = driver.start()
+        if stop.requested():
+            return result                                   # nothing was opened
+        result.device = driver.start()                      # not interruptible: see AndroidDriver.start
         snap("00-start.png")
         _optional(driver, "crash_log")                      # start the crash log from here
         event("started")
         for step, res in zip(plan.steps, result.steps):
+            if stop.requested():
+                break
             t0 = time.monotonic()
             event("step", res.number)
             reason = needs_approval(step)
-            if reason and not approve(step, reason):
+            approved = not reason or approve(step, reason)
+            if stop.requested():                            # also when it was approved at the same moment
+                break
+            if not approved:
                 res.status, res.message = BLOCKED, f"needs approval: this step {reason}; it was not approved"
                 result.status, result.message = BLOCKED, f"Stopped before step {res.number}: {res.message}."
                 break
             try:
-                _execute(step, driver, timeout, res)
+                _execute(step, driver, timeout, res, stop)
                 res.status = PASSED
                 if reason:
                     res.message = f"approved by a person ({reason})"
             except (_StepFailed, ElementNotFound) as e:
                 res.status, res.message = FAILED, str(e)
+            except StepStopped as e:                        # cut short: neither passed nor failed
+                res.message = str(e)
             if step.action in SETTLE_AFTER:
                 _optional(driver, "settle")
             res.page_errors = _optional(driver, "page_errors", default=[]) or []
@@ -374,6 +430,11 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
     except DriverError as e:
         result.status, result.message = ERROR, f"Device problem: {e}"
     finally:
+        stopped = stop.end()                                # before the clean-up, which can take a while
+        if stopped:
+            done = sum(s.status in (PASSED, FAILED) for s in result.steps)
+            result.status, result.message = STOPPED, (f"{stop.text()} after {done} of {len(result.steps)} steps. "
+                                                      f"{result.message}").strip()
         if result.status in (FAILED, ERROR):
             try:
                 from .diagnose import diagnose
@@ -382,7 +443,15 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
                 result.diagnosis = {"category": "UNKNOWN", "title": "Could not analyse this failure",
                                     "explanation": str(e), "suggestions": [], "evidence": []}
         known = _secrets(driver)
-        driver.stop()
+        try:
+            driver.stop()
+            problem = getattr(driver, "stop_problem", "")
+        except Exception as e:
+            if not stopped:
+                raise
+            problem = f"Closing the browser or device failed ({e}): it may still be open."
+        if stopped and problem:                             # still stopped, but never hide what may be left open
+            result.message += f" Warning: {problem}"
         _mask_result(result, known)
         result.seconds = round(time.monotonic() - start, 1)
         result.finished = dt.datetime.now().isoformat(timespec="seconds")

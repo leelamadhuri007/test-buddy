@@ -22,6 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .drivers import StepStopped
+
 AXE_FILE = Path(__file__).parent / "vendor" / "axe.min.js"
 AXE_VERSION = "4.14.1"
 IMPACTS = ["minor", "moderate", "serious", "critical"]
@@ -330,12 +332,13 @@ def load_stats(samples: list[tuple[int | None, float]], seconds: float) -> dict:
             "seconds": round(seconds, 2), "per_second": round(len(samples) / seconds, 1) if seconds else 0}
 
 
-def run_load(send, spec: dict) -> dict:
-    """send() -> (status or None, ms). Runs spec['requests'] calls, spec['at_once'] at a time."""
+def run_load(send, spec: dict, stopped=lambda: False) -> dict:
+    """send() -> (status or None, ms). Runs spec['requests'] calls, spec['at_once'] at a time. stopped() is asked
+    before every one: once true, no further request is sent and only those on their way are waited for."""
     t0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=spec["at_once"]) as pool:
-        samples = list(pool.map(lambda _: send(), range(spec["requests"])))
-    return load_stats(samples, time.monotonic() - t0)
+        samples = list(pool.map(lambda _: None if stopped() else send(), range(spec["requests"])))
+    return load_stats([s for s in samples if s is not None], time.monotonic() - t0)
 
 
 def load_verdict(stats: dict, spec: dict) -> list[str]:
@@ -352,8 +355,9 @@ def load_verdict(stats: dict, spec: dict) -> list[str]:
 # ---------------------------------------------------------------- running a step
 
 
-def run_step(step, driver, res, fail) -> None:
-    """Perform a check_accessibility / check_speed / load_test step. fail(message) raises the step failure."""
+def run_step(step, driver, res, fail, stopped=lambda: False) -> None:
+    """Perform a check_accessibility / check_speed / load_test step. fail(message) raises the step failure;
+    stopped() tells a load test that a person stopped the run."""
     import os
     if step.action == "check_accessibility":
         level, ignore = parse_a11y_value(step.value)
@@ -411,13 +415,15 @@ def run_step(step, driver, res, fail) -> None:
         problem = load_target_problem(url, os.environ.get("TB_LOAD_TEST_HOSTS", ""))
         if problem:
             fail(problem)
-        stats = run_load(driver.sender(step.method, step.path, step.headers), spec)
+        stats = run_load(driver.sender(step.method, step.path, step.headers), spec, stopped)
         res.details = {"kind": "load", "method": step.method, "url": driver.mask(url), "at_once": spec["at_once"],
                        "limits": spec["limits"], "allowed_errors": spec["errors"], **stats}
         res.expected = ", ".join([f"at most {spec['errors']} failed"] +
                                  [f"{k} ≤ {v:g} ms" for k, v in spec["limits"].items()])
         res.actual = (f"{stats['errors']} failed; avg {stats['avg']} ms, p95 {stats['p95']} ms, max {stats['max']} ms "
                       f"({stats['per_second']}/s)")
+        if stats["requests"] < spec["requests"]:             # too few to judge the limits by
+            raise StepStopped(f"Stopped after {stats['requests']} of {spec['requests']} requests.")
         broken = load_verdict(stats, spec)
         if broken:
             fail("; ".join(broken))
