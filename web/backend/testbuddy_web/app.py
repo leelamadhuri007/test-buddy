@@ -29,7 +29,8 @@ from .api_recorder import ApiRecorder, ApiRecorderError
 from .db import DatabaseUnavailable, now as _now, open_database
 from .explorer import Explorer, ExplorerError
 from .recorder import Recorder, RecorderError
-from .runs import RunBusy, RunManager
+from .runs import RunBusy, RunManager, ShuttingDown
+from .shutdown import Shutdown
 
 MAX_STEPS = 200
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -291,9 +292,11 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     apps_root = data_dir / "apps"                 # the only app files a run, recording or exploration may install
     driver_factory = appfiles.guard(driver_factory, apps_root)
     manager = RunManager(db, runs_dir, driver_factory)
-    app = FastAPI(title="Test Buddy", version="0.5.0")
     recorder = Recorder(manager._busy, driver_factory)
     explorer = Explorer(manager._busy, driver_factory)
+    shutdown = Shutdown(manager, recorder, explorer)
+    app = FastAPI(title="Test Buddy", version="0.5.0", lifespan=shutdown.lifespan)
+    app.state.shutdown = shutdown
     explorer.on_finish = lambda s: db.add_ai_usage("explore", s["status"] != "error", s.get("usage") or [],
                                                    s.get("provider", ""), s.get("model", ""))
     app.state.explorer = explorer
@@ -302,6 +305,7 @@ def create_app(data_dir: str | Path = None, driver_factory: Callable[[Plan, dict
     app.state.db, app.state.manager, app.state.recorder = db, manager, recorder
     accounts.install(app, db)                     # logins, roles, projects, activity log
     app.add_exception_handler(DatabaseUnavailable, lambda request, e: accounts.database_unavailable())
+    app.add_exception_handler(ShuttingDown, lambda request, e: JSONResponse({"detail": {"errors": [str(e)]}}, 503))
     install_security_headers(app)                 # added last, so it also covers the guard's own answers
 
     # ---------------------------------------------------------------- status

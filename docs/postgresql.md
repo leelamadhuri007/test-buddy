@@ -151,8 +151,8 @@ folder, but Test Buddy does not list them on PostgreSQL.
    or was used by a newer Test Buddy, it refuses to start and changes nothing.
 3. Create the first admin account on the page, or with `--create-admin USERNAME` while the server is stopped.
 
-Stop it with Ctrl+C, before you stop PostgreSQL. Runs that were not finished are shown as an error ("The server stopped
-during this run.") after the next start.
+Stop it with Ctrl+C, before you stop PostgreSQL. It ends when the running tests have closed their browsers and phones. After
+a forced end (Ctrl+C twice, or a crash), runs that were not finished are shown as an error after the next start.
 
 ## One Test Buddy at a time
 

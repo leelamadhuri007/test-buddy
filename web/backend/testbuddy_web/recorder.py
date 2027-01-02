@@ -24,6 +24,8 @@ from testbuddy.redact import MASK, mask_known
 from testbuddy.safety import needs_approval
 from testbuddy.screen import Element, best_locator, element_at, hide, locator_matches, parse
 
+from .runs import ShuttingDown, free_device
+
 IDLE_LIMIT = 15 * 60
 
 
@@ -36,6 +38,7 @@ class Recorder:
         self._device_lock = lock                 # shared with RunManager
         self._lock = threading.RLock()           # one recorder action at a time
         self.driver_factory = driver_factory
+        self.closing = False                     # the server is ending
         self._reset()
         threading.Thread(target=self._watchdog, daemon=True, name="recorder-watchdog").start()
 
@@ -59,6 +62,8 @@ class Recorder:
 
     def start(self, package: str, app_path: str, settings: dict, url: str = "", platform: str = "android") -> dict:
         with self._lock:
+            if self.closing:
+                raise ShuttingDown()
             url = (url or "").strip()
             if self.active:
                 raise RecorderError("A recording is already open. Finish or cancel it first.")
@@ -81,8 +86,13 @@ class Recorder:
                 self.device = self.driver.start()
             except Exception as e:
                 text = mask_known(str(e), getattr(self.driver, "secret_values", None) or ())
-                self.driver = None
-                self._device_lock.release()
+                driver, self.driver = self.driver, None
+                try:                                     # it may have opened a browser before it failed
+                    if driver:
+                        driver.stop()
+                except Exception:
+                    pass
+                free_device(self._device_lock, driver)
                 where = "the website" if url else "the app on the device"
                 raise RecorderError(text if text.startswith("Could not open") else f"Could not open {where}: {text}")                     from None
             self.active, self.steps = True, []
@@ -91,15 +101,18 @@ class Recorder:
             self._snapshot(settle=True)
             return self.state()
 
-    def stop(self) -> None:
+    def stop(self) -> str:
+        """Returns what may still be open, else nothing."""
         with self._lock:
             if not self.active:
-                return
+                return ""
+            driver = self.driver
             try:
-                self.driver.stop()
+                driver.stop()
             finally:
                 self._reset()
-                self._device_lock.release()
+                free_device(self._device_lock, driver)
+            return getattr(driver, "stop_problem", "")
 
     def _watchdog(self) -> None:
         while True:

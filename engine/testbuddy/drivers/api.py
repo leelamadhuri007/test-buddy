@@ -249,9 +249,9 @@ class ApiDriver:
     def url_for(self, path: str) -> str:
         return urljoin(self.base_url, self.fill(path).lstrip("/")) if not re.match(r"^https?://", path)             else self.fill(path)
 
-    def sender(self, method: str, path: str, headers: dict | None = None, body: str = ""):
+    def sender(self, method: str, path: str, headers: dict | None = None, body: str = "", stopped=lambda: False):
         """A function that sends this request once and returns (status or None, ms): for load tests. Saved values
-        and secrets are filled in once; answers are not kept."""
+        and secrets are filled in once; answers are not kept. Once stopped() is true, redirects are not followed."""
         url = self.url_for(path)
         sent = {k: self.fill(v) for k, v in {**self.headers, **(headers or {})}.items()}
         sent.setdefault("Accept", "application/json")
@@ -267,7 +267,7 @@ class ApiDriver:
         if host:
             sent["Host"] = host
 
-        open_checked = netpolicy.opener(secret_header=secret_name).open
+        open_checked = netpolicy.opener(secret_header=secret_name, stopped=stopped).open
 
         def send():
             req = urllib.request.Request(target, data=data, method=method, headers=sent)

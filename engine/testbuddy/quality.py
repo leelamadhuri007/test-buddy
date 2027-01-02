@@ -334,7 +334,8 @@ def load_stats(samples: list[tuple[int | None, float]], seconds: float) -> dict:
 
 def run_load(send, spec: dict, stopped=lambda: False) -> dict:
     """send() -> (status or None, ms). Runs spec['requests'] calls, spec['at_once'] at a time. stopped() is asked
-    before every one: once true, no further request is sent and only those on their way are waited for."""
+    before every one: once true, no further request is sent and only those on their way are waited for (send() does not
+    follow their redirects)."""
     t0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=spec["at_once"]) as pool:
         samples = list(pool.map(lambda _: None if stopped() else send(), range(spec["requests"])))
@@ -415,7 +416,7 @@ def run_step(step, driver, res, fail, stopped=lambda: False) -> None:
         problem = load_target_problem(url, os.environ.get("TB_LOAD_TEST_HOSTS", ""))
         if problem:
             fail(problem)
-        stats = run_load(driver.sender(step.method, step.path, step.headers), spec, stopped)
+        stats = run_load(driver.sender(step.method, step.path, step.headers, stopped=stopped), spec, stopped)
         res.details = {"kind": "load", "method": step.method, "url": driver.mask(url), "at_once": spec["at_once"],
                        "limits": spec["limits"], "allowed_errors": spec["errors"], **stats}
         res.expected = ", ".join([f"at most {spec['errors']} failed"] +

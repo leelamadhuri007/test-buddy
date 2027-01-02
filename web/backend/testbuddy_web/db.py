@@ -217,7 +217,8 @@ class Database:
     def stop_unfinished_runs(self) -> None:
         """A run that was in progress when the server stopped can never finish: say so. Only for a starting server
         (create_app), never a command: another server's runs may be in progress."""
-        self._exec("UPDATE runs SET status='ERROR', message='The server stopped during this run.', "
+        self._exec("UPDATE runs SET status='ERROR', message='The server stopped before this run had ended. If it had "
+                   "opened a browser or phone, that may still be in use.', "
                    "approval=NULL WHERE status IN ('QUEUED','STARTING','RUNNING','WAITING_APPROVAL')")
 
     def close(self) -> None:

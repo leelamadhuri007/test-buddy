@@ -379,8 +379,12 @@ def explore(goal: str, platform: str, app: dict, driver, provider: Provider | No
         update()
         try:
             driver.stop()
-        except Exception:
-            pass
+            problem = getattr(driver, "stop_problem", "")
+        except Exception as e:
+            problem = f"Closing the browser or device failed ({e}), so it may still be open or working."
+        if problem:
+            ex.message = mask_known(f"{ex.message} Warning: {problem}".strip(),
+                                    getattr(driver, "secret_values", None) or ())
     return ex
 
 

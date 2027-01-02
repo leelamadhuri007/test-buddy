@@ -24,6 +24,7 @@ from .db import Database, DatabaseUnavailable, is_database_error, now
 DATABASE_PROBLEM = "Test Buddy could not save this run's results: its database was not available."
 APPROVAL_TIMEOUT = 600          # seconds: no answer in 10 minutes = not approved
 MAX_PARALLEL = 8
+SERVER = "the server shutting down"
 
 
 def needs_device(plan: Plan) -> bool:
@@ -32,6 +33,22 @@ def needs_device(plan: Plan) -> bool:
 
 class RunBusy(Exception):
     pass
+
+
+class ShuttingDown(Exception):
+    def __init__(self):
+        super().__init__("Test Buddy is shutting down, so nothing new can start.")
+
+
+def free_device(lock: threading.Lock, driver) -> None:
+    """Give the device back: at once, or when a session that could not be closed has ended by itself."""
+    wait = getattr(driver, "in_use_for", 0)
+    if not wait:
+        lock.release()
+        return
+    later = threading.Timer(wait, lock.release)
+    later.daemon = True
+    later.start()
 
 
 class RunManager:
@@ -45,6 +62,7 @@ class RunManager:
         self._approvals: dict[int, tuple[threading.Event, list]] = {}
         self._stops: dict[int, StopSignal] = {}          # every run not finished yet
         self.threads: list[threading.Thread] = []
+        self.closing = False
 
     def busy(self) -> bool:
         return self._busy.locked()
@@ -63,6 +81,8 @@ class RunManager:
               queue: bool = False) -> int:
         """Start a run in the background. An app run refuses when the device is busy (RunBusy), unless queue=True:
         then it waits for the device. Website and API runs wait for a free place when the limit is reached."""
+        if self.closing:
+            raise ShuttingDown()
         plan = plan_from_dict(plan_body)                    # raises PlanError for a bad plan
         device = needs_device(plan)
         steps = [{"number": i, "summary": s.summary(), "action": s.action, "target": s.target,
@@ -76,6 +96,8 @@ class RunManager:
             run_id = self.db.create_run(plan_id, plan.name, steps, project_id, started_by,
                                         test_data=plan.extra.get("test_data"))
             self._stops[run_id] = StopSignal()
+            if self.closing:                                 # close() may just have missed it
+                self.stop(run_id, SERVER)
             t = threading.Thread(target=self._work, args=(run_id, plan, device, held), daemon=True,
                                  name=f"run-{run_id}")
             t.start()
@@ -122,6 +144,15 @@ class RunManager:
                 self._slots.notify_all()
         return asked
 
+    def close(self) -> None:
+        """The server is ending: no new runs, and every unfinished one is asked to stop."""
+        self.closing = True
+        for run_id in self.unfinished():
+            self.stop(run_id, SERVER)
+
+    def unfinished(self) -> list[int]:
+        return list(self._stops)
+
     # ------------------------------------------------------------------ the background run
 
     def _work(self, run_id: int, plan: Plan, device: bool, held: bool) -> None:
@@ -145,7 +176,7 @@ class RunManager:
                     while not self._busy.acquire(timeout=0.5):
                         if stop.requested():
                             return self._never_started(run_id, stop)
-            self._run(run_id, plan, self._busy.release, stop)
+            self._run(run_id, plan, lambda driver: free_device(self._busy, driver), stop)
             return
         with self._slots:
             if self._running >= self.limit():
@@ -157,13 +188,13 @@ class RunManager:
                 self._slots.wait(5)                       # also notices a changed setting
             self._running += 1
 
-        def free():
+        def free(driver):
             with self._slots:
                 self._running -= 1
                 self._slots.notify_all()
         self._run(run_id, plan, free, stop)
 
-    def _run(self, run_id: int, plan: Plan, done: Callable[[], None], stop: StopSignal) -> None:
+    def _run(self, run_id: int, plan: Plan, done: Callable[[object], None], stop: StopSignal) -> None:
         driver = None
         live = {}                                            # the engine's RunResult, once the device is ready
         try:
@@ -221,13 +252,17 @@ class RunManager:
             except DatabaseUnavailable:                      # still unreachable: the next start marks it ERROR
                 pass
         finally:
-            done()
+            done(driver)
 
     def _problem(self, run_id: int, stop: StopSignal, message: str, result=None) -> None:
-        """The run broke off: ERROR, or STOPPED when a person had already stopped it."""
+        """The run broke off: ERROR, or STOPPED when it had already been stopped and its session was closed."""
         status = "ERROR"
         if stop.end():
-            status, message = STOPPED, f"{stop.text()}. {message}"
+            message = f"{stop.text()}. {message}"
+            if stop.unconfirmed:
+                message += " The stop is not confirmed: the browser or device may still be open or working."
+            else:
+                status = STOPPED
             if result:                                       # its results were saved: they need a report to open
                 try:
                     write_report(result)

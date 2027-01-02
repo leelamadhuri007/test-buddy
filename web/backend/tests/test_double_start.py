@@ -152,7 +152,8 @@ class DoubleStartTests(unittest.TestCase):
         for run in db.list_runs():
             run = db.get_run(run["id"])
             self.assertEqual((run["status"], run["message"], run["approval"]),
-                             ("ERROR", "The server stopped during this run.", None))
+                             ("ERROR", "The server stopped before this run had ended. If it had opened a browser "
+                                       "or phone, that may still be in use.", None))
 
     def test_servers_with_different_data_folders_run_together(self):
         other = self.folder()

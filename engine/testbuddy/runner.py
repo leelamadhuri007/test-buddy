@@ -42,6 +42,7 @@ class StopSignal:
         self._asked = threading.Event()
         self._ended = False
         self.by = ""
+        self.unconfirmed = False        # closing gave no answer: it may still be working, so never call it stopped
 
     def request(self, by: str = "") -> bool | None:
         """True: the run will stop. False: it was already asked to. None: too late, the result is decided."""
@@ -449,14 +450,17 @@ def run_plan(plan: Plan, driver, out_root: str | Path = "runs", timeout: float =
         except Exception as e:
             if not stopped:
                 raise
-            problem = f"Closing the browser or device failed ({e}): it may still be open."
-        if stopped and problem:                             # still stopped, but never hide what may be left open
-            result.message += f" Warning: {problem}"
+            stop.unconfirmed, problem = True, ""
+            result.status = ERROR
+            result.message += (f" The stop is not confirmed: closing the browser or device failed ({e}), so it may still "
+                               "be open or working.")
+        warning = f" Warning: {problem}" if problem else ""   # whatever the result: never hide what may be left open
+        result.message = (result.message + warning).strip()
         _mask_result(result, known)
         result.seconds = round(time.monotonic() - start, 1)
         result.finished = dt.datetime.now().isoformat(timespec="seconds")
         (folder / "results.json").write_text(result.to_json(), encoding="utf-8")
     if result.status == PASSED:
-        result.message = f"All {len(plan.steps)} steps passed."
+        result.message = f"All {len(plan.steps)} steps passed.{mask_known(warning, known)}"
         (folder / "results.json").write_text(result.to_json(), encoding="utf-8")
     return result

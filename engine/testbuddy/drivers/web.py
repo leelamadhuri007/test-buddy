@@ -155,7 +155,8 @@ class WebDriver:
                 self.browser_name = profile.pop("default_browser_type", self.browser_name)
                 self.viewport = profile["viewport"]
             launcher = getattr(self._pw, self.browser_name)
-            launch = {"headless": self.headless}
+            # Ctrl+C: Playwright's helper would close the browser and end itself; Test Buddy closes both, in order
+            launch = {"headless": self.headless, "handle_sigint": False}
             # all browser traffic goes through the checking proxy, in local and hosted mode (see netpolicy)
             self._proxy = netpolicy.EgressProxy(blocked=self._blocked)
             launch["proxy"] = {"server": self._proxy.url, "bypass": ""}

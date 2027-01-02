@@ -13,6 +13,8 @@ from testbuddy.ai.agents import explore
 from testbuddy.plan import Plan
 from testbuddy.redact import mask_known
 
+from .runs import ShuttingDown, free_device
+
 APPROVAL_TIMEOUT = 600
 
 
@@ -28,6 +30,8 @@ class Explorer:
         self.state_ = {"active": False, "status": "", "version": 0}
         self.png = b""
         self._stop = False
+        self.closing = False                     # the server is ending
+        self.thread: threading.Thread | None = None
         self._approval: tuple[threading.Event, list] | None = None
         self.on_finish: Callable[[dict], None] | None = None
 
@@ -49,6 +53,8 @@ class Explorer:
         if platform == "ios" and not package:
             raise ExplorerError("Enter the app's bundle id (for example com.saucelabs.mydemo.app.ios).")
         with self._lock:
+            if self.closing:
+                raise ShuttingDown()
             if self.active:
                 raise ExplorerError("An exploration is already running. Stop it first.")
             device = platform in ("android", "ios")
@@ -70,8 +76,9 @@ class Explorer:
                            "approval": None, "provider": getattr(provider, "name", ""),
                            "model": getattr(provider, "model", ""), "mock": bool(getattr(provider, "mock", False)),
                            "usage": [], "started_by": started_by, "version": self.state_.get("version", 0) + 1}
-            threading.Thread(target=self._run, args=(goal, platform, app, driver, provider, device, max_steps),
-                             daemon=True).start()
+            self.thread = threading.Thread(target=self._run, args=(goal, platform, app, driver, provider, device,
+                                                                   max_steps), daemon=True)
+            self.thread.start()
             return self.state()
 
     def _run(self, goal, platform, app, driver, provider, device, max_steps):
@@ -87,6 +94,8 @@ class Explorer:
             event, answer = threading.Event(), []
             with self._lock:
                 self._approval = (event, answer)
+                if self._stop or self.closing:                   # asked just before this wait was known
+                    event.set()
                 self.state_.update(approval={"summary": step.summary(), "description": step.description,
                                              "reason": reason}, version=self.state_["version"] + 1)
             try:
@@ -99,14 +108,14 @@ class Explorer:
 
         try:
             ex = explore(goal, platform, app, driver, provider, approve=approve, max_steps=max_steps,
-                         on_update=update, should_stop=lambda: self._stop)
+                         on_update=update, should_stop=lambda: self._stop or self.closing)
             final = ex.to_dict()
         except Exception as e:                                   # never leave the explorer stuck as running
             final = {"status": "error", "message": f"The exploration stopped: {e}", "steps": [], "plan": {},
                      "usage": [], "log": self.state_.get("log", [])}
         finally:
             if device:
-                self._device_lock.release()
+                free_device(self._device_lock, driver)
         message = mask_known(final.get("message", ""), getattr(driver, "secret_values", None) or ())
         with self._lock:
             self.state_.update(active=False, status=final["status"], message=message,
@@ -131,6 +140,10 @@ class Explorer:
             event, answer = self._approval
             answer.append(bool(yes))
             event.set()
+
+    def close(self) -> None:
+        self.closing = True
+        self.stop()
 
     def stop(self) -> None:
         self._stop = True
