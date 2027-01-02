@@ -50,7 +50,8 @@ later, and these lines last only for this window: set them again each time you s
 .venv\Scripts\python -m testbuddy_web
 ```
 
-The page opens in your browser. Keep the window open while you use Test Buddy. Press Ctrl+C in it to stop Test Buddy.
+The page opens in your browser. Keep the window open while you use Test Buddy. Press Ctrl+C in it to stop Test Buddy:
+it first closes the browsers and phones of tests that are running ([details](web/README.md#stopping-test-buddy)).
 
 **5. Create the first account.** On the first start, the page asks you to **Create the first account**: a username
 and a password of at least 10 characters. This account is the administrator (admin) and can add other people later.

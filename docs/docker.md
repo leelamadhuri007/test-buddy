@@ -124,6 +124,15 @@ in the volume.
 Docker's own "secrets" (mounted as files) or a secrets manager would keep values out of `docker inspect`; Test
 Buddy reads its secrets from environment variables, so that needs a later change.
 
+## Stopping
+
+`docker compose stop` (or `down`) asks Test Buddy to end as one Ctrl+C does in a normal install: running tests are asked
+to stop, and they close their browsers and save their results. The difference is the time limit: after 75 seconds
+(`stop_grace_period` in `compose.yaml`) **Docker ends the container by force**. Runs that had not ended by then are
+shown as an error after the next start, never as *Stopped*. A normal install has no such limit.
+
+With `docker stop` or `docker run` without Compose the limit is Docker's own 10 seconds: use `docker stop --time 75`.
+
 ## Data and backups
 
 Everything Test Buddy keeps (the database, run reports and screenshots, app files) is in the Docker volume

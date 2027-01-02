@@ -334,12 +334,15 @@ class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
     Authorization and Cookie headers, and headers that look secret) to another site."""
     max_redirections = MAX_REDIRECTS
 
-    def __init__(self, policy: Policy, secret_header=None):
+    def __init__(self, policy: Policy, secret_header=None, stopped=lambda: False):
         super().__init__()
         self.policy = policy
         self.secret_header = secret_header
+        self.stopped = stopped
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self.stopped():                               # following it would be one more request
+            raise urllib.error.HTTPError(newurl, code, "redirect not followed: stopped", headers, fp)
         try:
             check_url(newurl, self.policy, resolve=False)
         except NetworkPolicyError as e:
@@ -402,12 +405,12 @@ def browser_guard(policy: Policy | None = None, blocked=None):
     return handle
 
 
-def opener(policy: Policy | None = None, secret_header=None) -> urllib.request.OpenerDirector:
+def opener(policy: Policy | None = None, secret_header=None, stopped=lambda: False) -> urllib.request.OpenerDirector:
     """A urllib opener that only connects to addresses the policy allows (checked at connection time, including
-    after every redirect)."""
+    after every redirect). Redirects are followed until stopped() is true."""
     policy = policy or current()
     return urllib.request.build_opener(_CheckedHTTPHandler(policy), _CheckedHTTPSHandler(policy),
-                                       _CheckedRedirects(policy, secret_header))
+                                       _CheckedRedirects(policy, secret_header, stopped))
 
 
 

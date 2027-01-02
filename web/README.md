@@ -132,6 +132,20 @@ Only one Test Buddy can run with the same data folder: a second one stops with *
 folder*, and changes nothing. `--data-dir` gives another one its own folder. The small `server.lock` file in the data
 folder belongs to this check: leave it there.
 
+### Stopping Test Buddy
+
+Press **Ctrl+C once**. Test Buddy starts nothing new, asks every run, recording and AI exploration to stop, and waits
+until each has closed its browser or phone. A run shows *Stopped* only after that. There is no time limit: after 60
+seconds, and every minute after that, the terminal says what is still open.
+
+Press **Ctrl+C again** to end everything at once. Runs that had not ended are then shown as an error after the next
+start, never as *Stopped*, because nothing could confirm it. Browsers are closed, but a phone can stay in use for some
+minutes, and a request that was already sent may still take effect on the tested server. Closing the terminal window
+can end Test Buddy the same way.
+
+When a phone session cannot be closed, Test Buddy keeps the phone reserved for 5 minutes, until Appium ends that session
+itself. Docker has its own time limit: see [docs/docker.md](../docs/docker.md#stopping).
+
 **Docker** (website and API tests, and the first step towards hosting): see
 [docs/docker.md](../docs/docker.md). It runs separately from this install and never uses its `web/data` folder.
 

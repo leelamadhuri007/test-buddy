@@ -44,6 +44,7 @@ class AndroidDriver:
         self.device = None
         self.session = ""
         self.stop_problem = ""                                # what stop() may have left open
+        self.in_use_for = 0                                   # seconds a session it could not close may stay open
 
     # ------------------------------------------------------------------ HTTP
 
@@ -105,6 +106,7 @@ class AndroidDriver:
         session's id, so it cannot close it, and closing one it cannot tell apart from someone else's would be worse."""
         if path != "/session":
             return ""
+        self.in_use_for = self.idle_timeout
         if self.cloud:                                  # the cloud's own rules end it: promise no time
             name = self.cloud.label
             return (f" {name} may still open the app later. If it does, the device stays in use until {name} ends "
@@ -175,6 +177,7 @@ class AndroidDriver:
             if getattr(e, "error", "") != "invalid session id":      # that one is closed already
                 until = (f"{self.cloud.label} ends it" if self.cloud else
                          f"Appium closes it after {self.idle_timeout} seconds without commands")
+                self.in_use_for = self.idle_timeout
                 self.stop_problem = f"The device session could not be closed: the device may stay in use until {until}."
         self.session = ""
 

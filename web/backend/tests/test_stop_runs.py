@@ -261,14 +261,14 @@ class StopTests(unittest.TestCase):
         self.assertEqual(self.stop(run_id).status_code, 409)
         self.assertEqual((self.get(run_id)["can_stop"], self.get(run_id)["stopping"]), (False, False))
 
-    def test_the_device_is_free_after_a_clean_up_that_failed(self):
+    def test_a_clean_up_without_an_answer_is_an_error_and_the_next_run_can_start(self):
         d, run_id = self.held("tap")
         d.stop = mock.Mock(side_effect=DriverError("The browser did not answer in time."))
         self.stop(run_id)
         d.go.set()
         r = self.wait(run_id)
-        self.assertEqual(r["status"], "STOPPED")
-        self.assertIn("Warning: ", r["message"])
+        self.assertEqual(r["status"], "ERROR")                       # it may still work: never called stopped
+        self.assertIn("The stop is not confirmed: ", r["message"])
         self.assertEqual(self.admin.get(f"/api/runs/{run_id}/files/report.html").status_code, 200)
         self.assertEqual(self.wait(self.start(GOOD, many=True))["status"], "PASSED")
 

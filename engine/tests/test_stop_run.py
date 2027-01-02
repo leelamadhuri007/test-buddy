@@ -127,8 +127,8 @@ class RunnerTests(Case):
         self.assertLess(time.monotonic() - t0, 5)
         self.assertEqual((r.status, r.steps[0].status, r.steps[0].message), ("STOPPED", "SKIPPED", "Stopped during this pause."))
 
-    def test_a_failed_clean_up_is_said_and_the_run_is_still_stopped(self):
-        for problem in ("raises", "noted"):
+    def test_a_failed_clean_up_is_said_and_without_an_answer_it_is_not_called_stopped(self):
+        for problem, status in (("raises", "ERROR"), ("noted", "STOPPED")):
             with self.subTest(problem):
                 self.stop = StopSignal()
                 d = FakeDriver(APP)
@@ -137,13 +137,16 @@ class RunnerTests(Case):
                 else:
                     d.stop_problem = "The browser may still be open."
                 r = self.run_it(plan(TAP, TAP), d, on_step=lambda s: self.stop.request())
-                self.assertEqual(r.status, "STOPPED")
-                self.assertIn("Warning: ", r.message)
+                self.assertEqual((r.status, self.stop.unconfirmed), (status, problem == "raises"))
+                self.assertIn("The stop is not confirmed: " if problem == "raises" else "Warning: ", r.message)
                 self.assertIn("still be open", r.message)
 
     def test_a_run_nobody_stopped_is_as_before(self):
         d = FakeDriver(APP)
         self.assertEqual(run_plan(plan(TAP), d, out_root=self.out).message, "All 1 steps passed.")
+        d.stop_problem = "The browser may still be open."
+        r = run_plan(plan(TAP), d, out_root=self.out)
+        self.assertEqual((r.status, r.message), ("PASSED", "All 1 steps passed. Warning: The browser may still be open."))
         d.stop = mock.Mock(side_effect=DriverError("no answer"))
         with self.assertRaises(DriverError):
             run_plan(plan(TAP), d, out_root=self.out)
@@ -179,6 +182,57 @@ class LoadTests(Case):
         self.assertEqual(len(sent), 4)
         self.assertEqual([s.status for s in r.steps], ["SKIPPED", "SKIPPED"])      # too few answers to judge
         self.assertEqual((r.status, r.steps[0].message), ("STOPPED", "Stopped after 4 of 500 requests."))
+
+    def test_a_redirect_is_not_followed_after_the_stop(self):
+        test, sent = self, []
+
+        class Site(BaseHTTPRequestHandler):
+            def do_GET(self):
+                sent.append(self.path)
+                if self.path == "/load":
+                    test.stop.request("tess")                # while this answer is on its way
+                    self.send_response(302)
+                    self.send_header("Location", "/next")
+                else:
+                    self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        url = self.serve(Site)
+        body = plan_from_dict({"name": "Load", "platform": "api", "app": {"url": url}, "steps": [
+            {"action": "load_test", "target": "GET /load", "value": "requests=50 at_once=1"}]})
+        r = self.run_it(body, ApiDriver(url))
+        self.assertEqual([p for p in sent if p != "/"], ["/load"])
+        self.assertEqual((r.status, r.steps[0].message), ("STOPPED", "Stopped after 1 of 50 requests."))
+        self.assertEqual(r.steps[0].details["statuses"], {"302": 1})               # what it really answered
+        sent.clear()
+        ApiDriver(url).sender("GET", "/load")()
+        self.assertEqual(sent, ["/load", "/next"])                                 # without a stop: as before
+
+    def test_a_slow_answer_is_waited_for(self):
+        test, ended = self, []
+
+        class Site(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                if self.path == "/load":
+                    test.stop.request("tess")
+                    for _ in range(4):
+                        time.sleep(0.25)
+                        self.wfile.write(b"x")
+                    ended.append(1)
+
+            def log_message(self, *a):
+                pass
+        url = self.serve(Site)
+        body = plan_from_dict({"name": "Load", "platform": "api", "app": {"url": url}, "steps": [
+            {"action": "load_test", "target": "GET /load", "value": "requests=50 at_once=1"}]})
+        r = self.run_it(body, ApiDriver(url))
+        self.assertEqual((ended, r.steps[0].details["statuses"]), ([1], {"200": 1}))
 
     def test_stopped_before_the_first_request(self):
         send = mock.Mock()
@@ -245,11 +299,19 @@ class PhoneTests(Case):
                 self.stop = StopSignal()
                 url, _, let_open, calls = self.appium(close)
                 let_open.set()
+                d = self.drivers(url)["android"]
                 r = self.run_it(plan({"action": "wait", "value": "0.1"}, {"action": "wait", "value": "0.1"}),
-                                self.drivers(url)["android"], on_step=lambda s: self.stop.request())
+                                d, on_step=lambda s: self.stop.request())
+                self.assertEqual(d.in_use_for, 300 if warned else 0)       # how long the server keeps the phone
                 self.assertEqual(r.status, "STOPPED")
                 self.assertEqual("may stay in use until Appium closes it after 300 seconds" in r.message, warned, r.message)
                 self.assertEqual(calls.count(("DELETE", "/session/mine")), 1)
+
+    def test_a_session_that_may_open_later_keeps_the_phone_reserved(self):
+        d = self.drivers("http://127.0.0.1:1")["ios"]
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError()), self.assertRaises(DriverError):
+            d.start()
+        self.assertEqual(d.in_use_for, 300)
 
     def test_an_opening_that_is_given_up_keeps_its_warning(self):
         d = FakeDriver(APP)
@@ -264,6 +326,12 @@ class PhoneTests(Case):
 
 
 class BrowserCloseTests(unittest.TestCase):
+    def test_a_browser_whose_driver_program_is_gone_is_noted(self):
+        d = SeleniumWebDriver("http://127.0.0.1:1/")                # not Windows: there the job object ends it
+        d._d = mock.Mock(**{"service.process.poll.return_value": 1})       # quit() would report success
+        d.stop()
+        self.assertIn("may still be open", d.stop_problem)
+
     def test_a_browser_that_does_not_close_is_noted(self):
         broken = mock.Mock(**{"close.side_effect": OSError("x"), "quit.side_effect": OSError("x")})
         web = WebDriver("http://127.0.0.1:1/")

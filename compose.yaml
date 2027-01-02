@@ -26,6 +26,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    stop_grace_period: 75s             # time to close browsers and save results; then Docker ends it by force
     restart: unless-stopped
 
 volumes:
