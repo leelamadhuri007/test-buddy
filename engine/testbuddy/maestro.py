@@ -21,6 +21,7 @@ from .hints import python
 from .locators import parse_locator
 from .plan import Plan, PlanError, Step, plan_from_dict
 from .safety import needs_approval
+from .untrusted import TooComplex, load_yaml
 
 
 class MaestroError(ValueError):
@@ -208,12 +209,13 @@ def flow_to_plan(text: str, name: str = "") -> tuple[dict, list[str]]:
     """A Maestro flow (YAML) as a Test Buddy plan dict, plus notes on what was not converted."""
     try:
         import yaml
+        docs = load_yaml(text)
     except ImportError:
         raise MaestroError("Reading Maestro flows needs PyYAML: in the Test Buddy folder run  "
                            f"{python()} -m pip install pyyaml") from None
-    try:
-        docs = [d for d in yaml.safe_load_all(text)]
-    except yaml.YAMLError as e:
+    except TooComplex as e:
+        raise MaestroError(str(e)) from None
+    except (yaml.YAMLError, ValueError) as e:        # ValueError: e.g. a number with thousands of digits
         raise MaestroError(f"This is not valid YAML: {str(e).splitlines()[0]}") from None
     if len(docs) == 1 and isinstance(docs[0], list):
         config, commands = {}, docs[0]
@@ -221,6 +223,15 @@ def flow_to_plan(text: str, name: str = "") -> tuple[dict, list[str]]:
         config, commands = docs[0], docs[1]
     else:
         raise MaestroError("This does not look like a Maestro flow (appId, then --- and a list of commands).")
+    try:
+        return _convert(config, commands, name)
+    except (MaestroError, PlanError):
+        raise
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):    # a word where a number belongs, ...
+        raise MaestroError("This Maestro flow is not laid out as expected: a part of it has the wrong type.") from None
+
+
+def _convert(config: dict, commands: list, name: str) -> tuple[dict, list[str]]:
     notes: list[str] = []
     steps: list[dict] = []
     field = ""                                   # the element tapped last: inputText types into it
