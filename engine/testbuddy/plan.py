@@ -320,7 +320,7 @@ def _check_api_step(i: int, step: Step, problems: list[str]) -> None:
         if step.value and "{{" not in step.value:
             try:
                 json.loads(step.value)
-            except ValueError:
+            except (ValueError, RecursionError):              # RecursionError: nested too deeply
                 problems.append(f"step {i} (request): the body is not valid JSON.")
     elif a == "check_status":
         if not re.match(r"^[1-5](\d\d|xx)$", step.value.strip()):

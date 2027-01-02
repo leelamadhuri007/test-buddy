@@ -21,8 +21,15 @@ from urllib.parse import urlsplit
 
 from .hints import python
 from .testdata import SECRET_COLUMN, _typed
+from .untrusted import TooComplex, load_json, load_yaml
 
 MAX_OPERATIONS = 300
+# A small file can ask for a huge plan (an object whose 50 fields each refer to that object again): stop there.
+MAX_VALUES = 100_000                # values made up from schemas, in one document
+MAX_PLAN_TEXT = 20_000_000          # characters in the plans made from one document
+MAX_ADDRESS = 2000
+LONG_ADDRESS = f"The server address in this document is too long (at most {MAX_ADDRESS} characters)."
+MAX_TITLE = 200                     # it is repeated in every plan
 _METHODS = ("get", "post", "put", "patch", "delete")
 _FAKE_BY_NAME = [(r"e[-_]?mail", "{{fake:email}}"), (r"^first[-_]?name$", "{{fake:first_name}}"),
                  (r"^last[-_]?name$|^surname$", "{{fake:last_name}}"), (r"^(full[-_]?)?name$|^username$", "{{fake:name}}"),
@@ -56,33 +63,45 @@ def parse(text: str, filename: str = ""):
     """JSON or YAML text as data."""
     text = text.lstrip("﻿")
     try:
-        return json.loads(text)
+        return load_json(text)
+    except TooComplex as e:
+        raise ImportError_(str(e)) from None
     except ValueError:
         if filename.lower().endswith(".json"):
             raise ImportError_(f"{filename or 'The file'} is not valid JSON.") from None
     try:
         import yaml
+        docs = load_yaml(text)
     except ImportError:
         raise ImportError_("This looks like YAML. Reading YAML needs PyYAML: in the Test Buddy folder run  "
                            f'{python()} -m pip install -e "engine[maestro]"  '
                            "(or save the file as JSON).") from None
-    try:
-        return yaml.safe_load(text)
-    except yaml.YAMLError as e:
+    except TooComplex as e:
+        raise ImportError_(str(e)) from None
+    except (yaml.YAMLError, ValueError) as e:                # ValueError: e.g. a number with thousands of digits
         raise ImportError_(f"{filename or 'The file'} is not valid YAML or JSON: {e}") from None
+    if len(docs) > 1:
+        raise ImportError_(f"{filename or 'The file'} holds {len(docs)} YAML documents (separated by ---); an API "
+                           "description is one.")
+    return docs[0] if docs else None
 
 
 def detect(text: str, filename: str = "") -> str:
     """'openapi', 'postman' or 'maestro' (raises ImportError_ when it is none of them)."""
-    if re.search(r"^appId\s*:", text, re.M) and not re.search(r"^\s*(openapi|swagger)\s*:", text, re.M):
-        return "maestro"
+    return _detect(text, filename)[0]
+
+
+def _detect(text: str, filename: str) -> tuple[str, dict | None]:
+    """(kind, the document), so a large file is read once. Maestro flows are read by maestro.py."""
+    if re.search(r"^appId\s*:", text, re.M) and not re.search(r"^[ \t]*(openapi|swagger)[ \t]*:", text, re.M):
+        return "maestro", None
     data = parse(text, filename)
     if isinstance(data, dict):
         if "openapi" in data or "swagger" in data:
-            return "openapi"
+            return "openapi", data
         schema = str((data.get("info") or {}).get("schema", "")) if isinstance(data.get("info"), dict) else ""
         if "postman" in schema or ("item" in data and "info" in data):
-            return "postman"
+            return "postman", data
         if "requests" in data and "order" in data:
             raise ImportError_("This is a Postman collection in the old v1 format. In Postman, export it again as "
                                "Collection v2.1.")
@@ -92,7 +111,7 @@ def detect(text: str, filename: str = "") -> str:
 
 def import_text(text: str, filename: str = "", base_url: str = "") -> tuple[str, list[dict], list[str]]:
     """(kind, plans, notes) for any file Test Buddy can import."""
-    kind = detect(text, filename)
+    kind, data = _detect(text, filename)
     if kind == "maestro":
         from .maestro import MaestroError, flow_to_plan
         stem = re.sub(r"\.[^.]+$", "", filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]) or "Imported flow"
@@ -101,11 +120,19 @@ def import_text(text: str, filename: str = "", base_url: str = "") -> tuple[str,
         except MaestroError as e:
             raise ImportError_(str(e)) from None
         return kind, [plan], notes
-    data = parse(text, filename)
-    plans, notes = (openapi_to_plans if kind == "openapi" else postman_to_plans)(data, base_url)
+    try:
+        plans, notes = (openapi_to_plans if kind == "openapi" else postman_to_plans)(data, base_url)
+    except ImportError_:
+        raise
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):       # a list where an object belongs, ...
+        raise ImportError_(f"{filename or 'The file'} is not laid out like "
+                           f"{'an OpenAPI description' if kind == 'openapi' else 'a Postman collection'}: a part of "
+                           "it has the wrong type.") from None
+    budget = _Budget()
     from .plan import PlanError, plan_from_dict
     from .testdata import check
     for p in plans:                                          # what we write must be a valid plan
+        budget.add(p)
         try:
             plan_from_dict(p)
         except PlanError as e:
@@ -115,11 +142,32 @@ def import_text(text: str, filename: str = "", base_url: str = "") -> tuple[str,
     return kind, plans, notes
 
 
+class _Budget:
+    """How much text the plans of one document may hold. Counted piece by piece, so it stops early."""
+    def __init__(self):
+        self.used = 0
+
+    def add(self, value) -> None:
+        for piece in json.JSONEncoder(default=str).iterencode(value):
+            self.used += len(piece)
+            if self.used > MAX_PLAN_TEXT:
+                raise ImportError_("This file would make plans that are far too large (it uses the same parts over "
+                                   "and over). Import a smaller part of the API.")
+
+
 # ---------------------------------------------------------------------------------------------- OpenAPI
 
 class _Spec:
     def __init__(self, doc: dict):
         self.doc = doc
+        self.budget = _Budget()
+        self.values = 0
+
+    def spend(self, values: int) -> None:
+        self.values += values
+        if self.values > MAX_VALUES:
+            raise ImportError_("This API description is too large to import at once (its objects refer to each other "
+                               "too often). Import a smaller part of it.")
 
     def ref(self, node, depth=0):
         """Follow local $refs (#/components/schemas/X, #/definitions/X)."""
@@ -136,9 +184,13 @@ class _Spec:
             seen += 1
         return node if isinstance(node, dict) else {}
 
-    def example(self, schema, prop: str = "", depth: int = 0):
-        """A value for a schema: its example, default or first enum, else made up from the type and field name."""
+    def example(self, schema, prop: str = "", depth: int = 0, combined: int = 0):
+        """A value for a schema: its example, default or first enum, else made up from the type and field name.
+        combined: how many allOf / oneOf / anyOf led here without a field between them (they can form a loop)."""
         s = self.ref(schema)
+        self.spend(1 + len(s.get("allOf") or ()) + len(s.get("properties") or ()))
+        if combined > 20:
+            return {}
         for key in ("example", "default"):
             if key in s:
                 return s[key]
@@ -152,8 +204,8 @@ class _Spec:
                         part = self.ref(part)
                         merged["properties"].update(part.get("properties") or {})
                         merged["required"] += part.get("required") or []
-                    return self.example(merged, prop, depth)
-                return self.example(s[combo][0], prop, depth)
+                    return self.example(merged, prop, depth, combined + 1)
+                return self.example(s[combo][0], prop, depth, combined + 1)
         typ = s.get("type")
         if isinstance(typ, list):
             typ = next((t for t in typ if t != "null"), "string")
@@ -194,10 +246,15 @@ def _base_url(doc: dict, given: str, notes: list[str]) -> str:
         server = doc["servers"][0] if isinstance(doc["servers"][0], dict) else {}
         url = str(server.get("url", ""))
         for var, spec in (server.get("variables") or {}).items():
-            url = url.replace("{" + var + "}", str((spec or {}).get("default", "")))
+            value = str((spec or {}).get("default", ""))
+            if max(len(url), len(value)) > MAX_ADDRESS:       # values may name other variables, and grow
+                raise ImportError_(LONG_ADDRESS)
+            url = url.replace("{" + var + "}", value)
     elif doc.get("host"):
         scheme = (doc.get("schemes") or ["https"])[0]
         url = f"{scheme}://{doc['host']}{doc.get('basePath', '')}"
+    if len(url) > MAX_ADDRESS:
+        raise ImportError_(LONG_ADDRESS)
     if not re.match(r"^https?://", url):
         notes.append("The document has no full server address" + (f" (only '{url}')" if url else "")
                      + ": the plans use http://localhost/ — change the API address in each plan, or import again "
@@ -241,7 +298,7 @@ def openapi_to_plans(doc: dict, base_url: str = "") -> tuple[list[dict], list[st
         raise ImportError_("This OpenAPI document has no 'paths': nothing to test.")
     notes: list[str] = []
     spec = _Spec(doc)
-    title = str((doc.get("info") or {}).get("title") or "API").strip()
+    title = str((doc.get("info") or {}).get("title") or "API").strip()[:MAX_TITLE]
     url = _base_url(doc, base_url, notes)
     app_headers = _security_headers(doc, spec, notes)
     groups: dict[str, dict] = {}
@@ -264,7 +321,9 @@ def openapi_to_plans(doc: dict, base_url: str = "") -> tuple[list[dict], list[st
             g = groups.setdefault(tag, {"steps": [], "deletes": [], "row": {}, "secured": False})
             security = op["security"] if "security" in op else doc.get("security")
             g["secured"] |= any(bool(req) for req in security or [])
+            before = len(notes)
             steps = _operation_steps(spec, path, method, op, shared, g["row"], notes)
+            spec.budget.add([steps, notes[before:]])
             (g["deletes"] if method == "delete" else g["steps"]).extend(steps)
     if count > MAX_OPERATIONS:
         notes.append(f"The document has {count} operations; the first {MAX_OPERATIONS} were imported.")
@@ -296,11 +355,12 @@ def _operation_steps(spec: _Spec, path: str, method: str, op: dict, shared: list
                      notes: list[str]) -> list[dict]:
     label = str(op.get("summary") or op.get("operationId") or f"{method.upper()} {path}").strip()
     params = {}
+    spec.spend(len(shared) + len(op.get("parameters") or ()))
     for p in list(shared) + list(op.get("parameters") or []):
         p = spec.ref(p)
         if p.get("name"):
             params[(p.get("in"), p["name"])] = p
-    target = re.sub(r"\{([^}]+)\}", lambda m: "{{" + _name(m.group(1)) + "}}", path)
+    target = re.sub(r"\{([^{}]+)\}", lambda m: "{{" + _name(m.group(1)) + "}}", path)
     query, headers, body = [], {}, None
     for (where, pname), p in params.items():
         col = _name(pname)
@@ -347,6 +407,7 @@ def _operation_steps(spec: _Spec, path: str, method: str, op: dict, shared: list
                      "sends JSON).")
     step = {"action": "request", "target": f"{method.upper()} {target}", "description": label}
     if body is not None:
+        spec.budget.add(body)                                 # before it is copied
         login = bool(re.search(r"log-?in|sign-?in|session|auth|token", path, re.I))
         body, found = _secret_fields(body, login)
         if found and login:
@@ -369,6 +430,7 @@ def _operation_steps(spec: _Spec, path: str, method: str, op: dict, shared: list
         schema = spec.ref(schema or {})
         if schema.get("allOf"):
             merged = {"properties": {}, "required": []}
+            spec.spend(len(schema["allOf"]))
             for part in schema["allOf"]:
                 part = spec.ref(part)
                 merged["properties"].update(part.get("properties") or {})
@@ -402,7 +464,7 @@ def _secret_fields(body, login: bool):
 
 # ---------------------------------------------------------------------------------------------- Postman
 
-_VAR = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+_VAR = re.compile(r"\{\{([^{}]+)\}\}")                   # the name may have spaces around it: strip() it
 
 
 def _pm_items(items, folder=""):
@@ -471,6 +533,9 @@ def _pm_tests(script: str, label: str, notes: list[str]) -> list[dict]:
     steps, unknown = [], 0
     for raw in script.splitlines():
         line = raw.strip().rstrip(";")
+        if len(line) > 1000:                                  # the patterns below are slow on very long lines
+            unknown += 1
+            continue
         if not line or line.startswith("//") or re.fullmatch(r"[})\];,\s]*", line):
             continue
         m = (re.search(r"pm\.response\.to\.have\.status\((\d{3})\)", line)
@@ -514,7 +579,7 @@ def _pm_tests(script: str, label: str, notes: list[str]) -> list[dict]:
 
 def postman_to_plans(coll: dict, base_url: str = "") -> tuple[list[dict], list[str]]:
     notes: list[str] = []
-    title = str((coll.get("info") or {}).get("name") or "Postman collection").strip()
+    title = str((coll.get("info") or {}).get("name") or "Postman collection").strip()[:MAX_TITLE]
     variables = {str(v.get("key")): v.get("value") for v in coll.get("variable") or []
                  if isinstance(v, dict) and v.get("key")}
     coll_auth = _pm_auth_headers(coll.get("auth"), notes, title)
@@ -537,7 +602,10 @@ def postman_to_plans(coll: dict, base_url: str = "") -> tuple[list[dict], list[s
         else:
             parts = urlsplit(first)
             base = f"{parts.scheme}://{parts.netloc}/" if parts.scheme else "http://localhost/"
+    if len(base) > MAX_ADDRESS:
+        raise ImportError_(f"The address in this collection is too long (at most {MAX_ADDRESS} characters).")
     base = base if base.endswith("/") else base + "/"
+    budget = _Budget()
     groups: dict[str, list] = {}
     saved: set[str] = set()
     used_vars: set[str] = set()
@@ -564,10 +632,10 @@ def postman_to_plans(coll: dict, base_url: str = "") -> tuple[list[dict], list[s
         if body.get("mode") == "raw" and str(body.get("raw", "")).strip():
             text = str(body["raw"])
             # "qty": {{qty}} (a variable outside quotes) becomes "qty": "{{qty}}"; test data keeps it a number
-            quoted = re.sub(r'([:\[,]\s*)(\{\{\s*[^{}"]+?\s*\}\})(?=\s*[,}\]])', r'\1"\2"', text)
+            quoted = re.sub(r'([:\[,]\s*)(\{\{[^{}"]+\}\})(?=\s*[,}\]])', r'\1"\2"', text)
             try:
                 login = bool(re.search(r"log-?in|sign-?in|session|auth|token", path, re.I))
-                step["body"], found = _secret_fields(json.loads(quoted), login)
+                step["body"], found = _secret_fields(load_json(quoted), login)
                 if found:
                     notes.append(f"{label}: the {', '.join(dict.fromkeys(found))} in its body is not copied; it is "
                                  "read from an environment variable (or made up for a sign-up).")
@@ -586,6 +654,7 @@ def postman_to_plans(coll: dict, base_url: str = "") -> tuple[list[dict], list[s
             steps.append({"action": "check_status", "value": "2xx", "description": f"{label}: answers 2xx"})
         steps += tests
         saved.update(s["value"] for s in tests if s["action"] == "save")
+        budget.add(steps)
         groups.setdefault(folder, []).extend(steps)
         for s in steps:
             for text in [s.get("target", ""), json.dumps(s.get("body", "")), *s.get("headers", {}).values()]:
